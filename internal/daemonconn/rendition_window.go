@@ -81,3 +81,55 @@ func validateRenditionTextWindow(request api.RenditionWindowRequest, result api.
 	}
 	return nil
 }
+
+func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditionsRequest) (api.RenditionResolutionPage, error) {
+	var response *http.Response
+	_, err := c.apiWithResponse(&response).ResolveRenditions(runtime.WithStreamingResponse(ctx), &apiclient.ResolveRenditionsRequestOptions{Body: &q})
+	if err != nil {
+		return api.RenditionResolutionPage{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	var transport struct {
+		api.RenditionResolutionPage
+
+		Schema string `json:"$schema,omitzero"`
+	}
+	if err := decodeCitationResponse(response, &transport, maxRenditionWindowResponseBytes); err != nil {
+		return api.RenditionResolutionPage{}, err
+	}
+	page := transport.RenditionResolutionPage
+	invalid := errors.New("rendition page does not match its selector")
+	limit := q.Limit
+	if limit == 0 {
+		limit = 20
+	}
+	if len(page.Items) > limit || q.NodeID != 0 && (len(page.Items) > 1 || page.NextAfterNodeID != nil) {
+		return api.RenditionResolutionPage{}, invalid
+	}
+	last := q.AfterNodeID
+	for _, item := range page.Items {
+		if item.NodeID <= last || !validUUIDv4(item.ContentVersionID) || !validSHA256Hex(item.ContentSHA256) || item.Size < 0 ||
+			q.NodeID != 0 && (item.NodeID != q.NodeID || item.ContentVersionID != q.ContentVersionID) ||
+			q.SHA256 != "" && (item.ContentSHA256 != q.SHA256 || q.Size == nil || item.Size != *q.Size) {
+			return api.RenditionResolutionPage{}, invalid
+		}
+		last = item.NodeID
+		r := item.Reference
+		switch item.State {
+		case "ready":
+			if r == nil || r.NodeID != item.NodeID || r.ContentVersionID != item.ContentVersionID || r.ContentSHA256 != item.ContentSHA256 || !validUUIDv4(r.VaultUID) || !validSHA256Hex(r.RenditionAttachmentID) || !validSHA256Hex(r.BuildID) || !validSHA256Hex(r.RenditionSHA256) || (item.Completeness != "complete" && item.Completeness != "partial" && item.Completeness != "degraded_provenance") {
+				return api.RenditionResolutionPage{}, invalid
+			}
+		case "processing", "missing", "stale":
+			if r != nil || item.Completeness != "" || len(item.Warnings) != 0 {
+				return api.RenditionResolutionPage{}, invalid
+			}
+		default:
+			return api.RenditionResolutionPage{}, invalid
+		}
+	}
+	if page.NextAfterNodeID != nil && (len(page.Items) == 0 || *page.NextAfterNodeID != last) {
+		return api.RenditionResolutionPage{}, invalid
+	}
+	return page, nil
+}

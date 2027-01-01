@@ -44,12 +44,18 @@
     cancelPendingHostedUpload,
     hostedSessionOptions,
     isHostedBlockingError,
-    providerHostLabel,
+    servicePlace,
     type HostedBlockingProblem,
     type HostedVaultTarget,
   } from "./hostedVault.js";
   import type { PickerKind } from "./localFiles.js";
-  import { orderRows, reconcileSearchView, type SortDirection, type SortField } from "./rows.js";
+  import {
+    folderOrder,
+    orderRows,
+    reconcileSearchView,
+    type SortDirection,
+    type SortField,
+  } from "./rows.js";
   import { selectedSourceFromNode, type LiveSelectedSource } from "./selectedSource.js";
   import { isAppShortcutSuppressed, moveInspection } from "./shortcuts.js";
   import type { UploadTransport } from "./upload.js";
@@ -125,6 +131,7 @@
   let verifyController: AbortController | undefined;
   let handledRootTick = untrack(() => rootNavigationTick);
   let rootLoaded = false;
+  let requestedFolderID: number | undefined;
 
   const sortedRows = $derived(orderRows(rows, sortField, sortDirection));
 
@@ -135,6 +142,10 @@
       sortField = field;
       sortDirection = field === "modified" || field === "size" ? "desc" : "asc";
     }
+    // A cut folder list holds the first entries of one order, so it is read again.
+    // A folder still loading was asked for in the old order.
+    if (!activeQuery && !searchPending && requestedFolderID && (truncated || loading))
+      void loadDirectory(requestedFolderID, selectedID);
   }
 
   const effectiveBlocking = $derived(discoveryBlocking ?? blockingProblem);
@@ -143,6 +154,10 @@
     selectedDetail && selectedDetail.id === selectedRow?.node.id
       ? selectedDetail
       : (selectedRow?.node ?? null),
+  );
+  // A result belongs to the version it checked, whichever arrives first: it or newer details.
+  const shownVerification = $derived(
+    verification?.version_id === inspectedNode?.current_version_id ? verification : null,
   );
   function liveSourceFor(node: Node | null, path: string): LiveSelectedSource | null {
     if (
@@ -210,6 +225,7 @@
       return;
     }
     const { id, controller } = startRequest();
+    requestedFolderID = undefined;
     loading = true;
     error = "";
     activeQuery = "";
@@ -231,6 +247,8 @@
 
   async function loadPath(targetPath: string): Promise<void> {
     const { id, controller } = startRequest();
+    // Another order chosen meanwhile applies to the folder at this path, not to the last one.
+    requestedFolderID = undefined;
     loading = true;
     error = "";
     activeQuery = "";
@@ -251,13 +269,14 @@
 
   async function loadDirectory(nodeID: number, preferredSelectedID?: number): Promise<void> {
     const { id, controller } = startRequest();
+    requestedFolderID = nodeID;
     loading = true;
     error = "";
     textCoverage = null;
     try {
       const page = await generated.listChildren(
         nodeID,
-        { limit: 1000, offset: 0 },
+        { limit: 1000, offset: 0, ...folderOrder(sortField, sortDirection) },
         hostedSessionOptions(session, vault, controller.signal),
       );
       if (id !== requestGeneration || controller.signal.aborted) return;
@@ -399,7 +418,7 @@
         { "If-Match": `"${node.revision}"` },
         hostedSessionOptions(session, vault, controller.signal),
       );
-      if (controller.signal.aborted || inspectedNode?.id !== node.id) return;
+      if (controller.signal.aborted) return;
       verification = result;
     } catch (cause) {
       if (controller.signal.aborted) return;
@@ -578,7 +597,7 @@
 
   {#if effectiveBlocking}
     <HostedVaultState
-      provider={vault.provider}
+      provider={vault.service}
       vaultName={vault.name}
       browserOrigin={vault.browserOrigin}
       problem={effectiveBlocking}
@@ -586,10 +605,11 @@
       onretry={discoveryBlocking ? () => void onrefreshvaults() : () => void loadRoot()}
       {onrefreshvaults}
       {onbacktolocal}
-      oncancelupload={effectiveBlocking.code === "approval_required" &&
-      effectiveBlocking.pendingUpload
-        ? () => void cancelPendingUploadAndRetry()
-        : undefined}
+      oncancelupload={
+        effectiveBlocking.code === "approval_required" && effectiveBlocking.pendingUpload
+          ? () => void cancelPendingUploadAndRetry()
+          : undefined
+      }
     />
   {:else}
     <div class="hosted-toolbar">
@@ -621,7 +641,7 @@
         {/if}
         <Chip size="xs" tone="neutral" uppercase={false}>
           <CloudIcon size="11" aria-hidden="true" />
-          {providerHostLabel(vault.origin)}
+          {servicePlace(vault.service, vault.origin)}
         </Chip>
       </div>
       <div class="hosted-toolbar-right">
@@ -663,9 +683,11 @@
             {#if activeQuery}
               <EmptyState
                 title={`No documents matching "${activeQuery}"`}
-                description={textCoverage && textCoverage.pending > 0
-                  ? `${textCoverage.pending} file${textCoverage.pending === 1 ? "" : "s"} still awaiting text extraction.`
-                  : "Try a different word or clear search to browse folders."}
+                description={
+                  textCoverage && textCoverage.pending > 0
+                    ? `${textCoverage.pending} file${textCoverage.pending === 1 ? "" : "s"} still awaiting text extraction.`
+                    : "Try a different word or clear search to browse folders."
+                }
               >
                 <Button size="sm" surface="soft" onclick={clearSearch}>Clear search</Button>
               </EmptyState>
@@ -782,11 +804,13 @@
             source={selectedSource ?? undefined}
             authorizationRevision={inspectedNode.revision}
             previewAvailable={inspectedNode.kind === "file" && Boolean(selectedSource)}
-            onopen={inspectedNode.kind === "dir"
-              ? () => activateRow(selectedRow)
-              : selectedSource && hasDocumentReader(selectedSource)
-                ? () => (reader = { source: selectedSource, revision: inspectedNode.revision })
-                : undefined}
+            onopen={
+              inspectedNode.kind === "dir"
+                ? () => activateRow(selectedRow)
+                : selectedSource && hasDocumentReader(selectedSource)
+                  ? () => (reader = { source: selectedSource, revision: inspectedNode.revision })
+                  : undefined
+            }
             onversions={inspectedNode.kind === "file" ? () => (versionsOpen = true) : undefined}
             {onauthfailure}
             onhostederror={handleHostedError}
@@ -803,15 +827,15 @@
                   <ShieldCheckIcon size="14" aria-hidden="true" />
                 </Button>
               {/if}
-              {#if verification}
+              {#if shownVerification}
                 <Chip
                   size="xs"
-                  tone={verification.verified ? "success" : "danger"}
+                  tone={shownVerification.verified ? "success" : "danger"}
                   uppercase={false}
                 >
-                  {verification.verified
+                  {shownVerification.verified
                     ? "Integrity verified"
-                    : `Integrity failed (${verification.problem || "mismatch"})`}
+                    : `Integrity failed (${shownVerification.problem || "mismatch"})`}
                 </Chip>
               {:else if verifyError}
                 <Chip size="xs" tone="danger" uppercase={false}>{verifyError}</Chip>

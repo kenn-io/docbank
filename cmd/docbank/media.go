@@ -11,12 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 var (
@@ -33,7 +36,8 @@ var (
 
 var mediaCmd = &cobra.Command{
 	Example: `  docbank media list`,
-	Long: `Retain recordings and transcripts. Output: JSON receipts and pages.
+	Long: `Supply text for scans and photos, or retain recordings and transcripts.
+Output: JSON receipts and pages.
 source ID: recording identity from submit or list.
 occurrence: one caller's reference and revision for that recording.
 origin: registered acquisition site from origins.
@@ -45,7 +49,7 @@ profile, submit only retains the bytes); acquisition-plan -> consent grant
 before acquiring a remote reference.`,
 	GroupID:     groupSources,
 	Use:         "media",
-	Short:       "Retain and inspect recordings",
+	Short:       "Supply text for scans and photos, or manage recordings",
 	Args:        cobra.NoArgs,
 	Annotations: map[string]string{helpOnlyAnnotation: helpOnlyMarker},
 	RunE:        func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
@@ -190,7 +194,7 @@ var mediaRetryCmd = &cobra.Command{
 	}}
 
 var mediaImportCmd = &cobra.Command{
-	Example: `  docbank media import-artifact <source-id> --file ./captions.vtt --kind caption --occurrence-id <occurrence-id> --operation-id <uuidv4>`,
+	Example: `  docbank media import-artifact <source-id> --file ./captions.srt --kind caption --occurrence-id <occurrence-id> --operation-id <uuidv4>`,
 	Use:     "import-artifact <source-id>",
 	Short:   "Retain a bounded original input artifact",
 	Args:    cobra.ExactArgs(1),
@@ -426,7 +430,7 @@ func init() {
 	mediaConsentRevokeCmd.Flags().StringVar(&mediaOrigin, "origin", "", "registered origin ID")
 	mediaOccurrencesCmd.AddCommand(mediaOccurrencesListCmd, mediaOccurrencesDeclareCmd, mediaOccurrencesRevokeCmd)
 	mediaConsentCmd.AddCommand(mediaConsentGrantCmd, mediaConsentRevokeCmd)
-	mediaCmd.AddCommand(mediaSubmitCmd, mediaListCmd, mediaStatusCmd, mediaOperationCmd, mediaTranscriptCmd, mediaRetryCmd, mediaImportCmd,
+	mediaCmd.AddCommand(newMediaImportTextCmd(), mediaSubmitCmd, mediaListCmd, mediaStatusCmd, mediaOperationCmd, mediaTranscriptCmd, mediaRetryCmd, mediaImportCmd,
 		mediaOccurrencesCmd, mediaOriginsCmd, mediaAcquisitionPlanCmd, mediaConsentCmd)
 	rootCmd.AddCommand(mediaCmd)
 }
@@ -509,4 +513,52 @@ func readPrivateReference(path string) (string, error) {
 		return "", errors.New("private media reference is empty")
 	}
 	return value, nil
+}
+
+func newMediaImportTextCmd() *cobra.Command {
+	var file, provider string
+	command := &cobra.Command{
+		Use:     "import-text <path-or-id>",
+		Example: "  docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude",
+		Short:   "Supply or replace searchable text for a PDF or image",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if file == "" || provider == "" {
+				return usageError(errors.New("import-text requires --file and --provider"))
+			}
+			f, err := os.Open(file)
+			if err != nil {
+				return err
+			}
+			data, readErr := io.ReadAll(io.LimitReader(f, processing.MaxSuppliedDocumentBytes+1))
+			if err := errors.Join(readErr, f.Close()); err != nil {
+				return err
+			}
+			if len(data) > processing.MaxSuppliedDocumentBytes {
+				return usageError(errors.New("text exceeds 1,000,000 bytes"))
+			}
+			if !utf8.Valid(data) {
+				return usageError(errors.New("text file must be UTF-8"))
+			}
+			c, err := daemonconn.Ensure(cmd.Context())
+			if err != nil {
+				return err
+			}
+			selector, err := resolveProcessingSelector(cmd, c, args[0], "")
+			if err != nil {
+				return err
+			}
+			receipt, err := c.API().SupplyDocumentText(cmd.Context(), &apiclient.SupplyDocumentTextRequestOptions{
+				PathParams: &apiclient.SupplyDocumentTextPath{VersionID: selector.ContentVersionID},
+				Body:       &api.SupplyDocumentTextBody{Provider: provider, Text: string(data)},
+			})
+			if err != nil {
+				return err
+			}
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
+		},
+	}
+	command.Flags().StringVar(&file, "file", "", "text file in UTF-8")
+	command.Flags().StringVar(&provider, "provider", "", "name of the text source (lowercase letters, digits, periods, underscores, and hyphens)")
+	return command
 }

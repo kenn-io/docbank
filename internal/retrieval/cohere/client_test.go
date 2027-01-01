@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/internal/retrieval"
 )
@@ -25,7 +26,7 @@ func TestRerankSendsOnlyBoundedTextAndMapsIndicesLocally(t *testing.T) {
 	profile := testProfile(ModelPro)
 	profile.MaxExcerptBytes = 8192
 	profile.MaxTokensPerDocument = 1024
-	client := testClient(t, profile, testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		assert.Equal(t, http.MethodPost, request.Method)
 		assert.Equal(t, "https://api.cohere.com/v2/rerank", request.URL.String())
 		assert.Equal(t, "Bearer synthetic-key", request.Header.Get("Authorization"))
@@ -64,7 +65,7 @@ func TestRerankSendsOnlyBoundedTextAndMapsIndicesLocally(t *testing.T) {
 }
 
 func TestRerankAcceptsDistinctBilledAndTotalUsage(t *testing.T) {
-	client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(ModelPro), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := []byte(`{"id":"response-id","results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}],"meta":{"billed_units":{"input_tokens":7,"output_tokens":3},"tokens":{"input_tokens":8,"output_tokens":4}}}`)
 		return jsonResponse(request, http.StatusOK, body), nil
 	}))
@@ -76,7 +77,7 @@ func TestRerankAcceptsDistinctBilledAndTotalUsage(t *testing.T) {
 }
 
 func TestRerankAcceptsDocumentedFractionalUsageAndPreservesItInReceipt(t *testing.T) {
-	client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(ModelPro), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := []byte(`{"id":"response-id","results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}],"meta":{"billed_units":{"images":0.0,"input_tokens":1.5,"image_tokens":0.0,"output_tokens":3.5,"search_units":4.25,"classifications":5.5,"pages":6.75},"tokens":{"input_tokens":1.5,"output_tokens":3.5},"cached_tokens":0.75}}`)
 		return jsonResponse(request, http.StatusOK, body), nil
 	}))
@@ -103,7 +104,7 @@ func TestRerankRejectsNonzeroImageBillingForTextOnlyRequest(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(ModelPro), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				body := []byte(`{"id":"response-id","results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}],"meta":{"billed_units":` + test.billedUnits + `}}`)
 				return jsonResponse(request, http.StatusOK, body), nil
 			}))
@@ -115,7 +116,7 @@ func TestRerankRejectsNonzeroImageBillingForTextOnlyRequest(t *testing.T) {
 }
 
 func TestRerankAcceptsDocumentedResponseWithoutOptionalID(t *testing.T) {
-	client := testClient(t, testProfile(ModelFast), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(ModelFast), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := []byte(`{"results":[{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.4}]}`)
 		return jsonResponse(request, http.StatusOK, body), nil
 	}))
@@ -129,7 +130,7 @@ func TestRerankAcceptsDocumentedResponseWithoutOptionalID(t *testing.T) {
 func TestRerankRejectsBlankQueryBeforeSecretOrEgress(t *testing.T) {
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, testProfile(ModelPro), secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(ModelPro), secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -156,7 +157,7 @@ func TestRerankRejectsStrictResponseDriftAndInvalidScores(t *testing.T) {
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
-			client := testClient(t, testProfile(ModelFast), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(ModelFast), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return jsonResponse(request, http.StatusOK, []byte(body)), nil
 			}))
 			_, err := client.Rerank(context.Background(), rerankingRequest())
@@ -179,7 +180,7 @@ func TestRerankClassifiesSanitizedHTTPFailures(t *testing.T) {
 		{http.StatusTemporaryRedirect, ErrPermanentResponse},
 	}
 	for _, test := range tests {
-		client := testClient(t, testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client := testClient(t, testProfile(ModelPro), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			response := jsonResponse(request, test.status, []byte(`{"private":"provider body"}`))
 			response.Header.Set("Retry-After", "7200")
 			return response, nil
@@ -209,11 +210,11 @@ func TestRerankClassifiesTransportFailures(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// The real transport rejects this DNS answer outside the profile's CIDR.
-			client, err := New(testProfile(ModelPro), testSecrets{"secret:cohere-rerank": "synthetic-key"},
-				testResolver{netip.MustParseAddr("198.51.100.1")}, &http.Client{})
+			client, err := New(testProfile(ModelPro), mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"},
+				mediatest.Resolver{netip.MustParseAddr("198.51.100.1")}, &http.Client{})
 			require.NoError(t, err)
 			if test.cause != nil {
-				client.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				client.http.Transport = mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					return nil, fmt.Errorf("synthetic transport detail: %w", test.cause)
 				})
 			}
@@ -234,15 +235,9 @@ func rerankingRequest() retrieval.RerankingRequest {
 	}}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
-}
-
 func testClient(t *testing.T, profile Profile, secrets SecretResolver, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := New(profile, secrets, testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, secrets, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	client.http.Transport = transport
 	return client

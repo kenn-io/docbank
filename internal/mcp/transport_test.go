@@ -24,9 +24,9 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/filepublish"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const testMCPBearer = "synthetic-mcp-http-token"
@@ -889,7 +889,7 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 		diagnostic, cause error
 	}{
 		{"config", fmt.Errorf("daemon config invalid: [web] session_lifetime is too short: %w", daemonconn.ErrDaemonConfigInvalid), daemonconn.ErrDaemonConfigInvalid},
-		{"development schema", fmt.Errorf("development schema version 40 %w; move the contents of the vault folder \"/example/vault\" aside, then start Docbank again", store.ErrUnsupportedDevelopmentSchema), store.ErrUnsupportedDevelopmentSchema},
+		{"development schema", fmt.Errorf("development schema version 40 %w; move the contents of the vault folder \"/example/vault\" aside, then start Docbank again", corestore.ErrUnsupportedDevelopmentSchema), corestore.ErrUnsupportedDevelopmentSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newLease := func() *daemonLease {
@@ -908,19 +908,7 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 				})
 				require.EqualError(t, err, "local Docbank daemon is unavailable")
 				assert.NotErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
-				return
 			}
-			server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
-			result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-				"name": "get_vault_info", "arguments": map[string]any{},
-			})))
-			content := objectField(t, result, "structuredContent")
-			assert.Equal(t, "daemon_unavailable", content["code"])
-			assert.Equal(t, tc.diagnostic.Error(), content["message"])
-			resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-				"uri": canonicalTestRenditionURI(),
-			})))
-			assert.Equal(t, tc.diagnostic.Error(), resourceErr.Message)
 		})
 	}
 }

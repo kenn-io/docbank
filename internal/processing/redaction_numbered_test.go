@@ -10,22 +10,20 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 //nolint:paralleltest // Real PDFium work uses the qualified whole-process RSS ceiling.
 func TestNumberedRedactionRetainedSource(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	ns, err := f.catalog.EnsureBatesNamespace(t.Context(), "Q", "", 2)
 	require.NoError(t, err)
 	r := NumberedReservationRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256,
@@ -37,8 +35,7 @@ func TestNumberedRedactionRetainedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Q01", reserved.Pages[0].Label)
 	require.Equal(t, "indefinite", reserved.Recipe.OriginalRetention)
-	_, _, err = f.catalog.Trash(t.Context(), f.request.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, corestore.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	replay, err := f.service.ReserveNumberedPDF(t.Context(), r, nil)
@@ -70,19 +67,17 @@ func TestNumberedRedactionRetainedSource(t *testing.T) {
 	require.ErrorContains(t, err, "numbered native PDFs cannot be included")
 	require.Zero(t, loadfileOutput.Len())
 	render.AllocationID = uuid.Nil()
-	require.ErrorIs(t, f.service.RenderNativePDF(t.Context(), render, runtime, sender(&again)), store.ErrNotFound)
+	require.ErrorIs(t, f.service.RenderNativePDF(t.Context(), render, runtime, sender(&again)), corestore.ErrNotFound)
 }
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
 func TestNumberedRedactionUnfitLabelRetainsNothing(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	ns, err := f.catalog.EnsureBatesNamespace(t.Context(), strings.Repeat("M", 128), "", 6)
 	require.NoError(t, err)
 	request := NumberedReservationRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256,
@@ -96,13 +91,12 @@ func TestNumberedRedactionUnfitLabelRetainsNothing(t *testing.T) {
 	plan, err := recipe.PlanRequest(uuid.Nil())
 	require.NoError(t, err)
 	_, err = f.catalog.ReplaySnapshotBatesRange(t.Context(), plan)
-	require.ErrorIs(t, err, store.ErrNotFound)
-	_, _, err = f.catalog.Trash(t.Context(), f.request.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, corestore.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	_, err = f.catalog.ContentVersionViewByID(t.Context(), f.request.Selection.NodeID, f.request.Selection.Source.VersionID)
-	require.ErrorIs(t, err, store.ErrNotFound, "a rejected label must not retain the original")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a rejected label must not retain the original")
 }
 
 func TestPlainRedactionWithoutRuntimeDoesNotCompeteForSlot(t *testing.T) {

@@ -25,7 +25,10 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -270,7 +273,7 @@ func buildPackagePreflight(ctx context.Context, d Deps, g *gate, owner string, r
 // remain coordinated with every other in-process operation.
 func PreflightPackage(ctx context.Context, d Deps, g PackageMutationGate, owner string, request PackagePreflightRequest) (PackagePreflight, error) {
 	if request.SourceKind != "root" || request.SourceRef == "" {
-		return PackagePreflight{}, store.ErrPackageConflict
+		return PackagePreflight{}, querystore.ErrPackageConflict
 	}
 	return buildPackagePreflightFromRoot(ctx, d, g, owner, request, request.SourceRef, request.SourceRef)
 }
@@ -415,10 +418,13 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 		if profileErr != nil {
 			return PackagePreflight{}, profileErr
 		}
-		pageMapProfile.Encoding = request.Encoding
 		opt, openErr := resolver.Open(pageMapVolume, pageMapRel)
 		if openErr != nil {
 			return PackagePreflight{}, openErr
+		}
+		pageMapProfile.Encoding, openErr = loadfile.FileEncoding(request.Encoding, opt.SectionReader)
+		if openErr != nil {
+			return PackagePreflight{}, errors.Join(fmt.Errorf("page map %s: %w", pageMapRel, openErr), opt.Close())
 		}
 		pageMapDigest := sha256.New()
 		pageMapSource := io.TeeReader(opt, pageMapDigest)
@@ -460,7 +466,16 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 	if err := memoryBudget.add(packageManifestFilesMemory(records, images, loadFileCount)); err != nil {
 		return PackagePreflight{}, err
 	}
-	files, validated, err := loadfile.Validate(ctx, loadfile.ValidateInput{Records: records, Images: images, Volumes: volumes, Resolver: resolver, PageCount: func(file io.ReadSeeker) (int, error) {
+	datVolume, datRel, err = packagePathReference(resolver.Root, datPath, volumes, mapping.VolumeRoots)
+	if err != nil {
+		return PackagePreflight{}, err
+	}
+	loadFiles := []loadfile.FileRef{{Role: "raw_load_file", Volume: datVolume.Name, RelPath: datRel, Declared: datRel,
+		SHA256: hex.EncodeToString(datDigest.Sum(nil)), Size: datSize, Status: "available"}}
+	if pageMapPath != "" {
+		loadFiles = append(loadFiles, pageMapFile)
+	}
+	files, validated, err := loadfile.Validate(ctx, loadfile.ValidateInput{Records: records, Images: images, Volumes: volumes, LoadFiles: loadFiles, Resolver: resolver, PageCount: func(file io.ReadSeeker) (int, error) {
 		// A nil configuration makes pdfcpu create and read config.yml in the
 		// user's config directory, which panics when another process races it.
 		return pdfapi.PageCount(ctx, file, model.NewStatelessConfiguration())
@@ -473,15 +488,7 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 	if err != nil {
 		return PackagePreflight{}, err
 	}
-	datVolume, datRel, err = packagePathReference(resolver.Root, datPath, volumes, mapping.VolumeRoots)
-	if err != nil {
-		return PackagePreflight{}, err
-	}
-	files = append(files, loadfile.FileRef{Role: "raw_load_file", Volume: datVolume.Name, RelPath: datRel, Declared: datRel,
-		SHA256: hex.EncodeToString(datDigest.Sum(nil)), Size: datSize, Status: "available"})
-	if pageMapPath != "" {
-		files = append(files, pageMapFile)
-	}
+	files = append(files, loadFiles...)
 	manifest := loadfile.Manifest{ProfileSHA256: profileSHA, MappingSHA256: mappingSHA, Mapping: mapping, Volumes: volumes, Records: records, Images: images, Files: files}
 	manifestSHA, err := manifest.SHA256()
 	if err != nil {
@@ -617,7 +624,7 @@ func persistPackagePreflight(ctx context.Context, d Deps, owner, sourceLocator s
 	if err != nil {
 		return PackagePreflight{}, err
 	}
-	record := store.PackagePreflightRecord{
+	record := productionstore.PackagePreflightRecord{
 		PreflightID: out.PreflightID, Owner: owner, SourceKind: out.SourceKind,
 		SourceRef: out.SourceRef, SourceLocator: sourceLocator,
 		ProfileSHA256: out.ProfileSHA256, ProfileJSON: string(profileJSON),
@@ -673,7 +680,7 @@ func recordPackagePreflightBlob(ctx context.Context, catalog *store.Store, recei
 	if err != nil {
 		return err
 	}
-	return catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created})
+	return catalog.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created})
 }
 
 func logicalPackageVolumes(discovered []loadfile.Volume, mapping loadfile.Mapping) ([]loadfile.Volume, error) {
@@ -752,7 +759,7 @@ func packageDiagnostics(values []loadfile.Diagnostic) []PackageDiagnostic {
 	return result
 }
 
-func packagePreflightFromRecord(record store.PackagePreflightRecord) (PackagePreflight, error) {
+func packagePreflightFromRecord(record productionstore.PackagePreflightRecord) (PackagePreflight, error) {
 	var result PackagePreflight
 	if err := json.Unmarshal(record.CanonicalJSON, &result); err != nil {
 		return PackagePreflight{}, fmt.Errorf("decode package preflight summary: %w", err)

@@ -493,7 +493,7 @@ func (policy responsePolicy) RoundTrip(request *http.Request) (*http.Response, e
 			}
 			return nil, ErrUnauthorized
 		}
-		if !validSecret(secret) {
+		if !ValidSecret(secret) {
 			return nil, ErrUnauthorized
 		}
 		request.Header.Set("Authorization", "Bearer "+secret)
@@ -520,7 +520,7 @@ func (policy responsePolicy) RoundTrip(request *http.Request) (*http.Response, e
 	if response.StatusCode == http.StatusRequestEntityTooLarge {
 		return nil, &ProviderError{Kind: ErrCapacityResponse, StatusCode: response.StatusCode}
 	}
-	if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
 		delay, set := openAIRetryAfter(response.Header.Get("Retry-After"), time.Now().UTC())
 		return nil, &ProviderError{Kind: ErrTransientResponse, StatusCode: response.StatusCode,
 			RetryDelay: delay, RetrySet: set}
@@ -844,7 +844,8 @@ func validRevisionHeader(name string) bool {
 	}
 }
 
-func validSecret(secret string) bool {
+// ValidSecret reports whether secret is a usable bearer token.
+func ValidSecret(secret string) bool {
 	if secret == "" || len(secret) > maxSecretBytes {
 		return false
 	}

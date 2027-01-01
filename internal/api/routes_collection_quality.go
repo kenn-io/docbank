@@ -4,25 +4,37 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type collectionProfileSelection struct {
 	Name     string
 	Names    []string
-	Coverage store.CoverageSelection
+	Coverage photostore.CoverageSelection
 }
 
 func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfileSelection, error) {
+	return selectProfile(d, name, builtin, false)
+}
+
+// selectCoverageProfile is selectCollectionProfile for coverage counts, which never
+// default to a photo reader: it cannot read the documents being counted.
+func selectCoverageProfile(d Deps, name string) (collectionProfileSelection, error) {
+	return selectProfile(d, name, false, true)
+}
+
+func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfileSelection, error) {
 	cfg := d.Cfg
-	selected := collectionProfileSelection{Names: []string{}, Coverage: store.CoverageSelection{Configuration: "unconfigured"}}
+	selected := collectionProfileSelection{Names: []string{}, Coverage: photostore.CoverageSelection{Configuration: "unconfigured"}}
 	if len(cfg.ProcessingProfiles) > 64 {
 		return selected, NewError(http.StatusServiceUnavailable, "processing_unavailable", "Too many processing profiles to inspect.")
 	}
@@ -30,11 +42,11 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 		selected.Names = append(selected.Names, key)
 	}
 	sort.Strings(selected.Names)
-	if d.Processing != nil && (name != "" || builtin && len(selected.Names) == 0) {
+	if _, configured := cfg.ProcessingProfiles[name]; !configured && d.Processing != nil && (name != "" || builtin && len(selected.Names) == 0) {
 		for _, profile := range d.Processing.Profiles() {
-			if profile.Name == processing.PDFTextProfileName && (profile.Name == name || name == "") {
+			if profile.Name == name || name == "" && profile.Name == processing.PDFTextProfileName {
 				selected.Name = profile.Name
-				selected.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
+				selected.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 				if len(selected.Names) == 0 {
 					selected.Names = []string{profile.Name}
 				}
@@ -43,11 +55,17 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 		}
 	}
 	if name == "" {
-		switch names := defaultCollectionProfiles(cfg, selected.Names); len(names) {
+		defaults := defaultCollectionProfiles(cfg, selected.Names)
+		if coverage {
+			defaults = slices.DeleteFunc(defaults, func(key string) bool {
+				return cfg.RenditionProfiles[cfg.ProcessingProfiles[key].Rendition].AdapterContract == document.VisionAdapterContract
+			})
+		}
+		switch len(defaults) {
 		case 0:
 			return selected, nil
 		case 1:
-			name = names[0]
+			name = defaults[0]
 		default:
 			selected.Coverage.Configuration = "profile_required"
 			return selected, nil
@@ -61,7 +79,7 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 		return selected, err
 	}
 	selected.Name = name
-	selected.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
+	selected.Coverage = photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
 	return selected, nil
 }
 
@@ -91,11 +109,11 @@ func configuredProfileFingerprint(cfg config.Config, name string) (string, error
 
 func collectionQualityError(err error) error {
 	switch {
-	case errors.Is(err, store.ErrInvalidQualityFields), errors.Is(err, store.ErrInvalidCoverageSelection):
+	case errors.Is(err, querystore.ErrInvalidQualityFields), errors.Is(err, photostore.ErrInvalidCoverageSelection):
 		return NewError(http.StatusUnprocessableEntity, "invalid_quality", err.Error())
-	case errors.Is(err, store.ErrQualityTooLarge):
+	case errors.Is(err, querystore.ErrQualityTooLarge):
 		return NewError(http.StatusRequestEntityTooLarge, "quality_too_large", "Collection quality exceeds its bounded census limit.")
-	case errors.Is(err, store.ErrQualityUnavailable), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, querystore.ErrQualityUnavailable), errors.Is(err, context.DeadlineExceeded):
 		return NewError(http.StatusServiceUnavailable, "quality_unavailable", "Collection quality could not finish within its resource budget.")
 	default:
 		return FromStoreError(err)
@@ -108,7 +126,7 @@ func registerCollectionQualityRoutes(api huma.API, d Deps) {
 		Profile string `query:"profile" maxLength:"128"`
 		Fields  string `query:"fields" maxLength:"256"`
 	}) (*struct{ Body CollectionQuality }, error) {
-		selection, err := selectCollectionProfile(d, in.Profile, false)
+		selection, err := selectCoverageProfile(d, in.Profile)
 		if err != nil {
 			return nil, err
 		}

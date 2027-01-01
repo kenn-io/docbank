@@ -16,6 +16,10 @@ func TestPackageImportWorkerPostgres(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerCommitsOneVerifiedRootRecord(t, openCatalog)
 	})
+	t.Run("ReclaimsInterruptedImportOnStartup", func(t *testing.T) {
+		t.Parallel()
+		checkPackageImportWorkerReclaimsInterruptedImportOnStartup(t, openCatalog)
+	})
 	t.Run("ResumesAfterCommittedRecord", func(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerResumesAfterCommittedRecord(t, openCatalog)
@@ -23,6 +27,10 @@ func TestPackageImportWorkerPostgres(t *testing.T) {
 	t.Run("RecoversStagedNodeWithoutRecordReceipt", func(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerRecoversStagedNodeWithoutRecordReceipt(t, openCatalog)
+	})
+	t.Run("FinishesPackagesPreflightAccepts", func(t *testing.T) {
+		t.Parallel()
+		checkPackageImportWorkerFinishesPackagesPreflightAccepts(t, openCatalog)
 	})
 	t.Run("AcceptsMissingPostPreflightFileAsPartial", func(t *testing.T) {
 		t.Parallel()

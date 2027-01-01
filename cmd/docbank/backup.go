@@ -1,21 +1,27 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
-	"text/tabwriter"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var backupCmd = &cobra.Command{
@@ -200,6 +206,11 @@ var backupCreateCmd = &cobra.Command{
 		if backupCreateJSON {
 			return writeBackupJSON(cmd.OutOrStdout(), snapshot)
 		}
+		if snapshot.RepositoryWarning != "" {
+			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", snapshot.RepositoryWarning); err != nil {
+				return fmt.Errorf("writing backup folder warning: %w", err)
+			}
+		}
 		parent := snapshot.ParentID
 		if parent == "" {
 			parent = "initial"
@@ -353,7 +364,7 @@ The target must be empty unless --overwrite.`,
 		}
 		storeMap := ""
 		if backupRestoreStoreMap != "" {
-			storeMap, err = filepath.Abs(backupRestoreStoreMap)
+			storeMap, err = home.AbsolutePath(backupRestoreStoreMap)
 			if err != nil {
 				return usageError(fmt.Errorf(
 					"resolving restore store map %q: %w", backupRestoreStoreMap, err,
@@ -373,10 +384,21 @@ The target must be empty unless --overwrite.`,
 		if len(args) == 1 {
 			opts.SnapshotID = args[0]
 		}
+		interrupt, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
+		// Restore default signal handling before disconnecting so a second
+		// interrupt can exit even if writing progress is blocked.
+		stopWatching := context.AfterFunc(interrupt, func() {
+			stop()
+			cancel()
+		})
+		defer stopWatching()
 		var report api.BackupRestoreReport
 		if backupRestoreJSON {
-			response, requestErr := c.API().RestoreBackupSnapshot(cmd.Context(), &apiclient.RestoreBackupSnapshotRequestOptions{Body: &apiclient.RestoreBackupSnapshotBody{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}})
-			err = requestErr
+			response, requestErr := c.API().RestoreBackupSnapshot(ctx, &apiclient.RestoreBackupSnapshotRequestOptions{Body: &apiclient.RestoreBackupSnapshotBody{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}})
+			err = daemonconn.RestoreRequestError(requestErr)
 			if err == nil {
 				report = *response
 			}
@@ -388,7 +410,7 @@ The target must be empty unless --overwrite.`,
 			}
 			renderer := newBackupProgressRenderer(cmd.ErrOrStderr(), mode)
 			defer renderer.finish()
-			report, err = c.BackupRestoreStream(cmd.Context(), opts, renderer.handle)
+			report, err = c.BackupRestoreStream(ctx, opts, renderer.handle)
 		}
 		if err != nil {
 			return err
@@ -404,7 +426,7 @@ func absoluteBackupRepo(repo string) (string, error) {
 	if repo == "" {
 		return "", nil
 	}
-	abs, err := filepath.Abs(repo)
+	abs, err := home.AbsolutePath(repo)
 	if err != nil {
 		return "", fmt.Errorf("resolving backup repository %q: %w", repo, err)
 	}
@@ -415,7 +437,7 @@ func absoluteBackupTarget(target string) (string, error) {
 	if target == "" {
 		return "", errors.New("backup restore: --target is required")
 	}
-	abs, err := filepath.Abs(target)
+	abs, err := home.AbsolutePath(target)
 	if err != nil {
 		return "", fmt.Errorf("resolving backup restore target %q: %w", target, err)
 	}
@@ -437,10 +459,7 @@ func writeBackupList(w io.Writer, snapshots []api.BackupSnapshot) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "SNAPSHOT\tCREATED\tFILES\tBLOBS\tBLOB BYTES\tBYTES ADDED\tPHOTO ASSETS/FILES/BYTES\tALBUMS/MEMBERS\tHIDDEN/TRASHED\tCHECKOUTS/ENTRIES\tRECEIPTS\tTAG"); err != nil {
-		return fmt.Errorf("writing backup list header: %w", err)
-	}
+	rows := [][]string{{"SNAPSHOT", "CREATED", "FILES", "BLOBS", "BLOB BYTES", "BYTES ADDED", "PHOTO ASSETS/FILES/BYTES", "ALBUMS/MEMBERS", "HIDDEN/TRASHED", "CHECKOUTS/ENTRIES", "RECEIPTS", "TAG"}}
 	var warnings []string
 	var exclusions []string
 	for _, snapshot := range snapshots {
@@ -448,25 +467,31 @@ func writeBackupList(w io.Writer, snapshots []api.BackupSnapshot) error {
 		if tag == "" {
 			tag = "-"
 		}
-		coverage := "unrecorded\t-\t-\t-\t-"
+		coverage := []string{"unrecorded", "-", "-", "-", "-"}
 		if snapshot.CoverageWarning != "" {
-			coverage = "unsupported\t-\t-\t-\t-"
+			coverage[0] = "unsupported"
 			warnings = append(warnings, snapshot.ID+": "+snapshot.CoverageWarning)
 		}
 		if snapshot.Coverage != nil {
 			c := snapshot.Coverage.Included
-			coverage = fmt.Sprintf("%d/%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d", c.PhotoAssets, c.PhotoFiles, c.PhotoBlobBytes, c.Albums, c.AlbumMembers, c.HiddenPhotos, c.TrashedPhotos, c.CheckoutDefinitions, c.CheckoutEntries, c.RetainedReceipts)
+			coverage = []string{
+				fmt.Sprintf("%d/%d/%d", c.PhotoAssets, c.PhotoFiles, c.PhotoBlobBytes),
+				fmt.Sprintf("%d/%d", c.Albums, c.AlbumMembers),
+				fmt.Sprintf("%d/%d", c.HiddenPhotos, c.TrashedPhotos),
+				fmt.Sprintf("%d/%d", c.CheckoutDefinitions, c.CheckoutEntries),
+				strconv.FormatInt(c.RetainedReceipts, 10),
+			}
 			for _, exclusion := range snapshot.Coverage.Excluded {
 				if !slices.Contains(exclusions, exclusion) {
 					exclusions = append(exclusions, exclusion)
 				}
 			}
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n", snapshot.ID, snapshot.CreatedAt, snapshot.Files, snapshot.Blobs, snapshot.BlobBytes, snapshot.BytesAdded, coverage, tag); err != nil {
-			return fmt.Errorf("writing backup list row: %w", err)
-		}
+		row := []string{snapshot.ID, snapshot.CreatedAt, strconv.FormatInt(snapshot.Files, 10), strconv.FormatInt(snapshot.Blobs, 10), strconv.FormatInt(snapshot.BlobBytes, 10), strconv.FormatInt(snapshot.BytesAdded, 10)}
+		row = append(row, coverage...)
+		rows = append(rows, append(row, tag))
 	}
-	if err := tw.Flush(); err != nil {
+	if err := termtext.WriteTable(w, rows); err != nil {
 		return fmt.Errorf("writing backup list: %w", err)
 	}
 	for _, warning := range warnings {

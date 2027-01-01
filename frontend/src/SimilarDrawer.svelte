@@ -178,8 +178,8 @@
       {:else if report}
         {#if report.coverage.complete_documents < report.coverage.scoped_documents}
           <p class="muted">
-            {report.coverage.complete_documents} of {report.coverage.scoped_documents} files in this view
-            are indexed.
+            {report.coverage.complete_documents} of {report.coverage.scoped_documents} files in this
+            view are indexed.
           </p>
         {/if}
         {#if report.results.length === 0}
@@ -189,9 +189,9 @@
             {#each report.results as result (result.rank)}
               <li>
                 <span class="path" title={result.path}>{result.path}</span>
-                {#if result.duplicate_count > 0}<Chip size="xs"
-                    >+{result.duplicate_count} identical</Chip
-                  >{/if}
+                {#if result.duplicate_count > 0}
+                  <Chip size="xs">+{result.duplicate_count} identical</Chip>
+                {/if}
                 <span class="score">{result.score.toFixed(2)}</span>
               </li>
             {/each}

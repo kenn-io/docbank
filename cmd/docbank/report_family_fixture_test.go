@@ -15,6 +15,10 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -127,7 +131,7 @@ func (w familyFixtureWriter) mail(
 	encoding, err := receipt.EncodingName()
 	require.NoError(t, err)
 	written, err := w.catalog.CreateFileWithReceipt(t.Context(), w.catalog.RootID(),
-		source.filename, receipt.Hash, receipt.Size, "message/rfc822", store.BlobPhysical{
+		source.filename, receipt.Hash, receipt.Size, "message/rfc822", corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible,
 			MD5: receipt.MD5, Created: receipt.Created,
 		})
@@ -136,7 +140,7 @@ func (w familyFixtureWriter) mail(
 	version, err := w.catalog.ContentVersionByID(t.Context(), parent.CurrentVersionID)
 	require.NoError(t, err)
 	view, err := processing.EnsureEmailTarget(t.Context(), w.catalog, w.blobs,
-		filepath.Join(w.fixture.root, "spools"), store.EmailTarget{Version: version})
+		filepath.Join(w.fixture.root, "spools"), peoplestore.EmailTarget{Version: version})
 	require.NoError(t, err)
 	dir, err := w.catalog.NodeByID(t.Context(), w.catalog.RootID())
 	require.NoError(t, err)
@@ -170,13 +174,13 @@ func (w familyFixtureWriter) mail(
 }
 
 func (w familyFixtureWriter) retain(
-	t *testing.T, key string, node store.Node, content []byte, text string,
+	t *testing.T, key string, node corestore.Node, content []byte, text string,
 ) {
 	t.Helper()
 	for _, term := range []string{"alpha", "beta"} {
 		require.NotContains(t, strings.ToLower(node.Name), term)
 	}
-	require.Equal(t, sha256HexBytes(content), node.BlobHash)
+	require.Equal(t, modelruntimetest.SHA256HexBytes(content), node.BlobHash)
 	stream, size, err := w.blobs.OpenStreamContext(t.Context(), node.BlobHash)
 	require.NoError(t, err)
 	actual, err := io.ReadAll(stream)
@@ -238,7 +242,7 @@ func (f *familyReportFixture) start(t *testing.T, root string) func() {
 	require.NoError(t, err)
 	require.Equal(t, f.profile, fingerprints.Profile)
 	t.Setenv("DOCBANK_HOME", root)
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	return stop
 }

@@ -24,11 +24,17 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	internalconfig "go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -59,26 +65,26 @@ var (
 	// limit, cursor, or preview size, is invalid.
 	ErrInvalidArgument = errors.New("docbank invalid argument")
 
-	ErrNotFound                 = store.ErrNotFound
-	ErrExists                   = store.ErrExists
-	ErrNotDirectory             = store.ErrNotDir
-	ErrNotFile                  = store.ErrNotFile
-	ErrStaleRevision            = store.ErrStaleRevision
-	ErrCycle                    = store.ErrCycle
-	ErrInvalidName              = store.ErrInvalidName
-	ErrInvalidBatchMove         = store.ErrInvalidBatchMove
-	ErrNotTrashed               = store.ErrNotTrashed
-	ErrIsRoot                   = store.ErrIsRoot
-	ErrAuditMutationUnsupported = store.ErrAuditMutationUnsupported
+	ErrNotFound                 = corestore.ErrNotFound
+	ErrExists                   = corestore.ErrExists
+	ErrNotDirectory             = corestore.ErrNotDir
+	ErrNotFile                  = corestore.ErrNotFile
+	ErrStaleRevision            = corestore.ErrStaleRevision
+	ErrCycle                    = corestore.ErrCycle
+	ErrInvalidName              = vaultrecord.ErrInvalidName
+	ErrInvalidBatchMove         = corestore.ErrInvalidBatchMove
+	ErrNotTrashed               = corestore.ErrNotTrashed
+	ErrIsRoot                   = corestore.ErrIsRoot
+	ErrAuditMutationUnsupported = corestore.ErrAuditMutationUnsupported
 	// ErrProvenanceMismatch reports a provenance correction whose predecessor
 	// is missing, belongs to another node, or is already superseded.
-	ErrProvenanceMismatch        = store.ErrProvenanceMismatch
-	ErrEmailPending              = store.ErrEmailPending
-	ErrEmailNotSupported         = store.ErrEmailNotSupported
-	ErrEmailDerivativeSuppressed = store.ErrEmailDerivativeSuppressed
-	ErrEmailCorrupt              = store.ErrEmailCorrupt
-	ErrEmailPartUnavailable      = store.ErrEmailPartUnavailable
-	ErrInvalidEmailPart          = store.ErrInvalidEmailPart
+	ErrProvenanceMismatch        = corestore.ErrProvenanceMismatch
+	ErrEmailPending              = photostore.ErrEmailPending
+	ErrEmailNotSupported         = photostore.ErrEmailNotSupported
+	ErrEmailDerivativeSuppressed = photostore.ErrEmailDerivativeSuppressed
+	ErrEmailCorrupt              = processingstore.ErrEmailCorrupt
+	ErrEmailPartUnavailable      = peoplestore.ErrEmailPartUnavailable
+	ErrInvalidEmailPart          = peoplestore.ErrInvalidEmailPart
 )
 
 const (
@@ -145,10 +151,13 @@ type Vault struct {
 	processingErrMu   sync.Mutex
 	processingErr     error
 	emailSpoolParent  string
+	// owned is set when a PostgreSQL lock, not the root's, makes this process
+	// the vault's only owner.
+	owned *store.PostgresVaultLock
 
-	lifecycle    store.WaitRWMutex
-	mutation     store.WaitRWMutex
-	preservation store.WaitRWMutex
+	lifecycle    corestore.WaitRWMutex
+	mutation     corestore.WaitRWMutex
+	preservation corestore.WaitRWMutex
 	closed       bool
 
 	// testAfterRepairPublication exercises the non-cancelable authority handoff
@@ -182,7 +191,7 @@ func normalizeVaultConfig(
 	}
 	driver := config.SQLite
 	if driver == nil {
-		driver = store.DefaultSQLiteDriver()
+		driver = corestore.DefaultSQLiteDriver()
 	}
 	if err := docsqlite.Validate(driver); err != nil {
 		return Config{}, blob.Options{}, err
@@ -246,11 +255,12 @@ func openVaultWithRootOpener(
 			return nil, err
 		}
 		return store.Open(ctx, layout.DBPath(), config.SQLite)
-	})
+	}, nil)
 }
 
 // The catalog opener runs while the root lock is held. After it succeeds, the
-// Vault owns the catalog, blob storage, upload directory, and workers.
+// Vault owns the catalog, blob storage, upload directory, and workers. owned is
+// set when a PostgreSQL lock makes this process the vault's only owner.
 func openVaultWithCatalog(
 	ctx context.Context,
 	config Config,
@@ -258,6 +268,7 @@ func openVaultWithCatalog(
 	layout home.Layout,
 	openRoot func() (*os.Root, *home.Lock, error),
 	openCatalog func(context.Context) (*store.Store, error),
+	owned *store.PostgresVaultLock,
 ) (_ *Vault, retErr error) {
 	root, lock, err := openRoot()
 	if err != nil {
@@ -302,7 +313,9 @@ func openVaultWithCatalog(
 	blobOptions.Registry = blob.NewRegistry(ctx, metadata.VaultID(), bindings, specs)
 	packCatalog := store.NewPackCatalog(metadata)
 	var blobs *blob.Store
-	if metadata.SQLiteDriver() == nil {
+	if blobOptions.Objects != nil {
+		blobs, err = blob.NewWithObjects(ctx, packCatalog, layout.BlobsDir(), blobOptions.Objects, blobOptions.Registry)
+	} else if metadata.SQLiteDriver() == nil {
 		blobs, err = blob.NewExistingWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
 	} else {
 		blobs, err = blob.NewWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
@@ -345,7 +358,8 @@ func openVaultWithCatalog(
 	vault := &Vault{
 		vaultRoot: config.Root, root: root, lock: lock, spoolLock: spoolLock, metadata: metadata, blobs: blobs,
 		emailSpoolParent: layout.BlobTmpDir(),
-		lifecycle:        store.NewWaitRWMutex(), mutation: store.NewWaitRWMutex(), preservation: store.NewWaitRWMutex(),
+		owned:            owned,
+		lifecycle:        corestore.NewWaitRWMutex(), mutation: corestore.NewWaitRWMutex(), preservation: corestore.NewWaitRWMutex(),
 	}
 	profiles := make(map[string]internalprocessing.ProfileConfig, len(config.Processing.Profiles))
 	for name, profile := range config.Processing.Profiles {
@@ -440,7 +454,7 @@ func openVaultWithCatalog(
 				return nil, 0, err
 			}
 			if container.Format != "zip" || container.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
+				return nil, 0, corestore.ErrMailboxConflict
 			}
 			reader, err := packageMailbox.ReaderAt(ctx, container)
 			return reader, container.Size, err
@@ -449,11 +463,11 @@ func openVaultWithCatalog(
 	if err != nil {
 		return nil, err
 	}
-	mediaContinuations := &internalprocessing.Backfill[store.MediaPublicationReceipt]{
+	mediaContinuations := &internalprocessing.Backfill[processingstore.MediaPublicationReceipt]{
 		Name: "media-continuations", Page: 50, IdleDelay: 25 * time.Millisecond,
 		WriteRevision: metadata.WriteRevision,
 		List:          processingService.MediaProcessingTargets,
-		Key:           func(receipt store.MediaPublicationReceipt) string { return receipt.OperationID },
+		Key:           func(receipt processingstore.MediaPublicationReceipt) string { return receipt.OperationID },
 		Process:       processingService.ContinueMediaProcessing,
 	}
 	indexWorker, err := internalprocessing.NewIndexWorker(internalprocessing.IndexWorkerConfig{
@@ -461,7 +475,7 @@ func openVaultWithCatalog(
 		Retryable: func(err error) bool {
 			return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
 		},
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 			return metadata.ReadVectorIndexVectorSet(ctx, blobs, member)
 		},
 		Owner: "embedded-vector-index-" + metadata.VaultID(), BuildLease: 30 * time.Minute,
@@ -499,7 +513,31 @@ func (v *Vault) startProcessingWorker(ctx context.Context, run func(context.Cont
 
 type embeddedMutationGate struct{ vault *Vault }
 
+// MutateContext runs one change to the vault. On the local disk changes wait
+// for each other, because the cleanup after a refused write can delete content
+// that another write is about to record. Nothing deletes from an object store,
+// and storing there takes a network request, so changes overlap and only the
+// catalog puts their transactions in order.
 func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() error) error {
+	if !gate.vault.blobs.UsesObjects() {
+		return gate.exclusive(ctx, fn)
+	}
+	if err := gate.vault.mutation.RLock(ctx); err != nil {
+		return err
+	}
+	defer gate.vault.mutation.RUnlock()
+	return fn()
+}
+
+func (gate embeddedMutationGate) MaintainContext(ctx context.Context, fn func() error) error {
+	return gate.exclusive(ctx, fn)
+}
+
+func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() error) error {
+	return gate.exclusive(ctx, fn)
+}
+
+func (gate embeddedMutationGate) exclusive(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -511,14 +549,6 @@ func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() er
 		return err
 	}
 	return fn()
-}
-
-func (gate embeddedMutationGate) MaintainContext(ctx context.Context, fn func() error) error {
-	return gate.MutateContext(ctx, fn)
-}
-
-func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() error) error {
-	return gate.MutateContext(ctx, fn)
 }
 
 // Close waits for active operations and readers, then releases storage and
@@ -550,7 +580,11 @@ func (v *Vault) Close() error {
 	v.processingErrMu.Lock()
 	workerErr := v.processingErr
 	v.processingErrMu.Unlock()
-	return errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	closeErr := errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	if v.owned != nil {
+		closeErr = errors.Join(closeErr, v.owned.Release())
+	}
+	return closeErr
 }
 
 // SQLiteDriver reports the adapter selected for this vault. PostgreSQL vaults
@@ -680,7 +714,7 @@ func (v *Vault) EnsureSourceMetadata(ctx context.Context, versionID string) (Sou
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return SourceMetadata{}, err
 	}
-	_, err = internalprocessing.BackfillSourceMetadataTargets(ctx, v.metadata, v.blobs, v.emailSpoolParent, []store.SourceMetadataTarget{{
+	_, err = internalprocessing.BackfillSourceMetadataTargets(ctx, v.metadata, v.blobs, v.emailSpoolParent, []photostore.SourceMetadataTarget{{
 		SourceSHA256: version.BlobHash,
 		Size:         version.Size,
 	}})
@@ -754,7 +788,7 @@ func (v *Vault) OpenVisualPreview(ctx context.Context, versionID string) (*Visua
 	return v.openVisualPreviewView(ctx, versionID, view)
 }
 
-func (v *Vault) openVisualPreviewView(ctx context.Context, versionID string, view store.VisualPreviewView) (*VisualPreviewContent, error) {
+func (v *Vault) openVisualPreviewView(ctx context.Context, versionID string, view photostore.VisualPreviewView) (*VisualPreviewContent, error) {
 	preview := fromStoreVisualPreview(view)
 	if view.Generation.Preview.State != document.VisualPreviewReady {
 		v.lifecycle.RUnlock()
@@ -873,7 +907,7 @@ func (v *Vault) AppendProvenance(
 	if opts.IfRevision < 0 {
 		return ProvenanceAppendReceipt{}, errors.New("docbank provenance revision must not be negative")
 	}
-	ifRevision := store.UnconditionalRev
+	ifRevision := corestore.UnconditionalRev
 	if opts.IfRevision > 0 {
 		ifRevision = opts.IfRevision
 	}
@@ -884,7 +918,7 @@ func (v *Vault) AppendProvenance(
 	if err := ctx.Err(); err != nil {
 		return ProvenanceAppendReceipt{}, err
 	}
-	result, err := v.metadata.AppendNodeProvenance(ctx, store.ProvenanceAppendInput{
+	result, err := v.metadata.AppendNodeProvenance(ctx, corestore.ProvenanceAppendInput{
 		NodeID: nodeID, IfRevision: ifRevision, SourceKind: opts.Source.Kind,
 		SourceDescription: opts.Source.Description, OriginalPath: opts.Source.Reference,
 		OriginalMTime: provenanceStringPtr(opts.Source.ModifiedAt), Supersedes: opts.Supersedes,
@@ -1052,7 +1086,7 @@ func storeRevision(opts RevisionOptions) (int64, error) {
 		return 0, errors.New("docbank revision must not be negative")
 	}
 	if opts.IfRevision == 0 {
-		return store.UnconditionalRev, nil
+		return corestore.UnconditionalRev, nil
 	}
 	return opts.IfRevision, nil
 }
@@ -1111,6 +1145,9 @@ func (v *Vault) RepairContent(
 		return RepairReceipt{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return RepairReceipt{}, ErrObjectStorageUnsupported
+	}
 	if trusted == nil {
 		return RepairReceipt{}, errors.New("docbank trusted repair reader is required")
 	}
@@ -1141,8 +1178,8 @@ func (v *Vault) RepairContent(
 				identity.SHA256, membership.Size, identity.Size)
 		}
 		existing, err := v.metadata.PhysicalContent(ctx, identity.SHA256)
-		if errors.Is(err, store.ErrPhysicalAuthorityMissing) {
-			existing = store.PhysicalContent{LogicalBytes: membership.Size}
+		if errors.Is(err, corestore.ErrPhysicalAuthorityMissing) {
+			existing = corestore.PhysicalContent{LogicalBytes: membership.Size}
 		} else if err != nil {
 			return err
 		}
@@ -1268,7 +1305,7 @@ func (v *Vault) writeHeld(
 			return PutReceipt{}, lookupErr
 		}
 		if existing.IsDir() {
-			return PutReceipt{}, fmt.Errorf("virtual path %q: %w", canonicalPath, store.ErrNotFile)
+			return PutReceipt{}, fmt.Errorf("virtual path %q: %w", canonicalPath, corestore.ErrNotFile)
 		}
 		if existing.Revision != opts.IfRevision {
 			return PutReceipt{}, fmt.Errorf(
@@ -1280,19 +1317,25 @@ func (v *Vault) writeHeld(
 	var receipt PutReceipt
 	var physicalCreated bool
 	err = v.blobs.WithMutation(ctx, func() (resultErr error) {
-		written, writeErr := v.blobs.WriteDetailedContext(ctx, content)
-		if writeErr != nil {
-			return writeErr
+		staged, stageErr := v.blobs.Stage(ctx, content)
+		if stageErr != nil {
+			return stageErr
 		}
-		hash, size := written.Hash, written.Size
-		physical, physicalErr := blobPhysical(written)
-		if physicalErr != nil {
-			return physicalErr
+		hash, size := staged.Identity()
+		// Publish last, so that a refused write stores nothing in an object store.
+		publish := func() (corestore.BlobPhysical, error) {
+			written, err := staged.Publish(ctx)
+			if err != nil {
+				return corestore.BlobPhysical{}, err
+			}
+			physical, err := blobPhysical(written)
+			physicalCreated = physical.Created
+			return physical, err
 		}
-		physicalCreated = physical.Created
 		defer func() {
+			discardErr := staged.Discard()
 			if resultErr != nil {
-				resultErr = errors.Join(resultErr, v.removeUnrecordedLoose(ctx, hash))
+				resultErr = errors.Join(resultErr, discardErr, v.removeUnrecordedLoose(ctx, hash))
 				return
 			}
 			if receipt.Physical.Kind == "" {
@@ -1325,11 +1368,15 @@ func (v *Vault) writeHeld(
 
 		existing, lookupErr := v.metadata.NodeByPath(ctx, canonicalPath)
 		switch {
-		case errors.Is(lookupErr, store.ErrNotFound):
+		case errors.Is(lookupErr, corestore.ErrNotFound):
 			if opts.IfRevision > 0 {
 				return lookupErr
 			}
-			var created store.ContentWriteReceipt
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
+			}
+			var created corestore.ContentWriteReceipt
 			var createErr error
 			if provenance == nil {
 				created, createErr = v.metadata.CreateFileWithReceipt(
@@ -1364,13 +1411,17 @@ func (v *Vault) writeHeld(
 			if immutable {
 				return fmt.Errorf("virtual path %q names a directory: %w", canonicalPath, ErrContentConflict)
 			}
-			return fmt.Errorf("virtual path %q: %w", canonicalPath, store.ErrNotFile)
+			return fmt.Errorf("virtual path %q: %w", canonicalPath, corestore.ErrNotFile)
 		case existing.BlobHash == hash && existing.Size == size && existing.MimeType == opts.MediaType:
 			revision := existing.Revision
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
 			}
-			var confirmed store.ContentWriteReceipt
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
+			}
+			var confirmed corestore.ContentWriteReceipt
 			var confirmErr error
 			if provenance == nil {
 				confirmed, confirmErr = v.metadata.ConfirmContentWithReceipt(
@@ -1384,7 +1435,7 @@ func (v *Vault) writeHeld(
 				)
 			}
 			if confirmErr != nil {
-				if errors.Is(confirmErr, store.ErrProvenanceMismatch) {
+				if errors.Is(confirmErr, corestore.ErrProvenanceMismatch) {
 					return fmt.Errorf("virtual path %q has different provenance: %w",
 						canonicalPath, ErrContentConflict)
 				}
@@ -1402,6 +1453,10 @@ func (v *Vault) writeHeld(
 			revision := existing.Revision
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
+			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
 			}
 			updated, replaceErr := v.metadata.ReplaceContentWithReceipt(
 				ctx, existing.ID, revision, hash, size, opts.MediaType, physical,
@@ -1460,12 +1515,12 @@ func provenanceModifiedAt(source *ProvenanceSource) string {
 	return source.ModifiedAt.UTC().Format(time.RFC3339Nano)
 }
 
-func blobPhysical(receipt blob.WriteReceipt) (store.BlobPhysical, error) {
+func blobPhysical(receipt blob.WriteReceipt) (corestore.BlobPhysical, error) {
 	encoding, err := receipt.EncodingName()
 	if err != nil {
-		return store.BlobPhysical{}, err
+		return corestore.BlobPhysical{}, err
 	}
-	return store.BlobPhysical{
+	return corestore.BlobPhysical{
 		Encoding: encoding, StoredBytes: receipt.StoredSize,
 		PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created,
 	}, nil
@@ -1485,6 +1540,10 @@ func (v *Vault) LooseBacklog(ctx context.Context) (LooseBacklog, error) {
 }
 
 func (v *Vault) removeUnrecordedLoose(ctx context.Context, hash string) error {
+	if v.blobs.UsesObjects() {
+		// Published objects are never deleted. See blob.Objects.
+		return nil
+	}
 	// Cleanup runs after a failed put, including one failed by cancellation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -1521,7 +1580,7 @@ func (v *Vault) OpenContent(ctx context.Context, virtualPath string) (*Content, 
 	}
 	if node.IsDir() {
 		v.lifecycle.RUnlock()
-		return nil, fmt.Errorf("virtual path %q: %w", virtualPath, store.ErrNotFile)
+		return nil, fmt.Errorf("virtual path %q: %w", virtualPath, corestore.ErrNotFile)
 	}
 	reader, size, err := v.blobs.OpenStreamContext(ctx, node.BlobHash)
 	if err != nil {
@@ -1582,12 +1641,12 @@ func (v *Vault) OpenVersionContent(ctx context.Context, versionID string) (*Vers
 }
 
 // OpenVersionContentRange opens a bounded decoded logical byte range from one
-// exact immutable content version. Raw loose content uses native offsets;
-// compressed loose content decodes to a temporary file and packed content
-// decodes into memory in full before the range is served. A range outside the
-// version returns ErrInvalidContentRange; a stream that ends early returns
-// io.ErrUnexpectedEOF. A partial range proves catalog authorization and slice
-// bounds, not whole-object integrity.
+// exact immutable content version. An object store sends only the range. Raw
+// loose content uses native offsets; compressed loose content decodes to a
+// temporary file and packed content decodes into memory in full before the
+// range is served. A range outside the version returns ErrInvalidContentRange;
+// a stream that ends early returns io.ErrUnexpectedEOF. A partial range proves
+// catalog authorization and slice bounds, not whole-object integrity.
 func (v *Vault) OpenVersionContentRange(
 	ctx context.Context, versionID string, opts ContentRangeOptions,
 ) (*VersionContentRange, error) {
@@ -1609,29 +1668,13 @@ func (v *Vault) OpenVersionContentRange(
 			ErrInvalidContentRange,
 		)
 	}
-	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
+	reader, err := v.openContentRange(ctx, version, opts)
 	if err != nil {
 		v.lifecycle.RUnlock()
 		return nil, fmt.Errorf(
 			"opening content version range %q: %w: %w",
 			versionID, ErrContentUnavailable, err,
 		)
-	}
-	if size != version.Size {
-		closeErr := reader.Close()
-		v.lifecycle.RUnlock()
-		return nil, errors.Join(fmt.Errorf(
-			"physical size %d does not match version size %d: %w",
-			size, version.Size, ErrContentUnavailable,
-		), closeErr)
-	}
-	if _, err := reader.Seek(opts.Offset, io.SeekStart); err != nil {
-		closeErr := reader.Close()
-		v.lifecycle.RUnlock()
-		return nil, errors.Join(fmt.Errorf(
-			"seeking content version range %q: %w: %w",
-			versionID, ErrContentUnavailable, err,
-		), closeErr)
 	}
 	return &VersionContentRange{
 		Version: fromStoreVersion(version),
@@ -1643,8 +1686,31 @@ func (v *Vault) OpenVersionContentRange(
 	}, nil
 }
 
+// openContentRange returns the version's content starting at opts.Offset. It
+// can continue past opts.Length, so the caller limits it.
+func (v *Vault) openContentRange(
+	ctx context.Context, version corestore.ContentVersion, opts ContentRangeOptions,
+) (io.ReadCloser, error) {
+	if reader, ok := v.blobs.OpenObjectRange(ctx, version.BlobHash, opts.Offset, opts.Length); ok {
+		return reader, nil
+	}
+	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf(
+			"physical size %d does not match version size %d", size, version.Size,
+		), reader.Close())
+	}
+	if _, err := reader.Seek(opts.Offset, io.SeekStart); err != nil {
+		return nil, errors.Join(fmt.Errorf("seeking to offset %d: %w", opts.Offset, err), reader.Close())
+	}
+	return reader, nil
+}
+
 type leasedLimitedReader struct {
-	source   io.ReadSeekCloser
+	source   io.ReadCloser
 	limited  *io.LimitedReader
 	release  func()
 	once     sync.Once
@@ -1652,7 +1718,7 @@ type leasedLimitedReader struct {
 }
 
 func newLeasedLimitedReader(
-	source io.ReadSeekCloser, length int64, release func(),
+	source io.ReadCloser, length int64, release func(),
 ) *leasedLimitedReader {
 	return &leasedLimitedReader{
 		source:  source,
@@ -1692,6 +1758,9 @@ func (v *Vault) Pack(ctx context.Context, opts PackOptions) (PackReport, error) 
 		return PackReport{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return PackReport{}, ErrObjectStorageUnsupported
+	}
 	if err := v.preservation.Lock(ctx); err != nil {
 		return PackReport{}, err
 	}
@@ -1700,7 +1769,7 @@ func (v *Vault) Pack(ctx context.Context, opts PackOptions) (PackReport, error) 
 		return PackReport{}, err
 	}
 	defer v.mutation.Unlock()
-	report, err := internalprocessing.Pack(ctx, v.metadata, v.blobs, opts.MaxBytes)
+	report, err := maintenance.Pack(ctx, v.metadata, v.blobs, opts.MaxBytes)
 	out := fromPackStats(report.Stats)
 	out.More = report.More
 	return out, err
@@ -1717,6 +1786,10 @@ func (v *Vault) begin(ctx context.Context) error {
 		v.lifecycle.RUnlock()
 		return ErrClosed
 	}
+	if v.owned.Lost() {
+		v.lifecycle.RUnlock()
+		return ErrOwnershipLost
+	}
 	return nil
 }
 
@@ -1729,7 +1802,7 @@ func normalizeVirtualFilePath(value string) (parent, name, canonical string, err
 		if part == "" {
 			return "", "", "", errors.New("docbank file path contains an empty segment")
 		}
-		parts[i], err = store.NormalizeName(part)
+		parts[i], err = vaultrecord.NormalizeName(part)
 		if err != nil {
 			return "", "", "", fmt.Errorf("docbank file path %q: %w", value, err)
 		}

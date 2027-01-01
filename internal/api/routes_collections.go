@@ -7,8 +7,7 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type collectionOutput struct{ Body Collection }
@@ -122,7 +121,7 @@ func registerCollectionRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func collectionLabelResponse(label store.CollectionLabel) *collectionLabelOutput {
+func collectionLabelResponse(label querystore.CollectionLabel) *collectionLabelOutput {
 	return &collectionLabelOutput{
 		ETag: revisionETag(label.Revision), Body: fromStoreCollectionLabel(label),
 	}

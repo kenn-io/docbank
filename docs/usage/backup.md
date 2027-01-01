@@ -72,9 +72,10 @@ only at daemon startup.
 
 ## Schedule backups
 
-In the web app, choose a **Schedule** in **Settings → Backups**. Turning on a
-schedule with no retention count set keeps 14 scheduled backups. Or initialize
-the repository, then add a schedule in `config.toml`:
+**Settings → Backups** shows the current schedule and retention count.
+To change them, use the CLI on the computer running Docbank or edit
+`config.toml` there. Initialize the backup repository before enabling a
+schedule. For example, to keep the last 14 daily backups, use these settings:
 
 ```toml
 [backup]
@@ -153,9 +154,10 @@ the restored copy must [claim the repository](#adopt-an-existing-repository)
 before it captures. The source-independent embedded initializer leaves an
 empty repository unassigned until its first vault capture.
 
-Initialization refuses a destination that is already initialized as a
-repository. An empty unmarked repository binds to this vault on its first
-capture. You must configure the repository or supply it explicitly. The CLI
+Initialization refuses a folder that is not
+[outside the vault](#repository-placement), and a destination that is already
+initialized as a repository. An empty unmarked repository binds to this vault on
+its first capture. You must configure the repository or supply it explicitly. The CLI
 resolves a relative `--repo` path from your invoking shell's working directory
 before sending it to the daemon.
 
@@ -451,7 +453,8 @@ host, not on the caller's host. Mapping-file read and parse errors never
 include the file contents.
 
 Because the daemon opens and writes those server-local paths, the restore API
-and explicit `repo` paths accept only loopback clients. A network client of a
+and explicit `repo` paths accept only direct loopback requests, without
+forwarding headers. A network client of a
 daemon bound to a non-loopback address can create, list, and verify snapshots
 in the configured `[backup] repo`; run restores on the daemon host, for
 example with `docker exec`.
@@ -468,6 +471,10 @@ authority after restart. An existing target configuration is preserved and
 must already define the same mappings exactly.
 
 ### What does the restore report mean?
+
+If you cancel before receiving the report, check the target before retrying.
+The daemon may already have installed the database. Cancellation won't undo
+a completed restore.
 
 Interactive restore shows `metadata`, `attachments`, `extras`, `integrity`,
 and `statistics` progress as separate stages. Passing `--json` suppresses
@@ -507,7 +514,21 @@ restoring a vault without those records.
 ## Repository placement
 
 Keep the repository outside `$DOCBANK_HOME`. It is independent archive state,
-not a live-vault subdirectory. Because its files are write-once, a completed
-repository is suitable for `rsync`, `rclone`, cloud-drive sync, filesystem
+not a live-vault subdirectory: whatever destroys the vault would destroy a
+backup kept with it. `backup init` and **Settings → Backups** refuse a folder
+that is inside `$DOCBANK_HOME`, contains it, or overlaps its `blobs` folder or
+a filesystem [store binding](../configuration.md#store-bindings), including
+through a link.
+
+If you already have a repository in such a place, manual and scheduled backups
+still run. `backup create` and the web app warn about it, and so do
+`docbank jobs` and the daemon log for a schedule. Set up a new repository
+outside the vault and point `[backup] repo` or `--repo` at it.
+
+Because its files are write-once, a completed repository is suitable for `rsync`, `rclone`, cloud-drive sync, filesystem
 snapshots, or removable media. Sync after `backup create` completes, and never
 edit repository packs, indexes, manifests, locks, or configuration by hand.
+
+On macOS, Docbank cannot set up a new backup repository on an exFAT drive, or
+restore a vault onto one. Use a drive formatted as APFS or Mac OS Extended. A
+finished repository that you copy there can still be listed and restored.

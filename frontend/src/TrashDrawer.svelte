@@ -155,13 +155,15 @@
                 </span>
                 <div class="tool-row-main">
                   <strong title={node.name}>{node.name}</strong>
-                  <span
-                    >Trashed {formatDate(
-                      node.trashed_at ?? "",
-                    )}{#if node.kind === "file"}{` · ${formatBytes(node.size)}`}{/if}{#if node.photo_asset_id}{" · "}<span
-                        >{`Photo · ${node.photo_file_count} trashed file${node.photo_file_count === 1 ? "" : "s"}`}</span
-                      >{/if}</span
-                  >
+                  <span>
+                    Trashed {formatDate(node.trashed_at ?? "")}{#if node.kind === "file"}
+                      {` · ${formatBytes(node.size)}`}
+                    {/if}{#if node.photo_asset_id}
+                      {" · "}<span>
+                        {`Photo · ${node.photo_file_count} trashed file${node.photo_file_count === 1 ? "" : "s"}`}
+                      </span>
+                    {/if}
+                  </span>
                 </div>
               </div>
               <Button
@@ -181,13 +183,17 @@
             <Button
               size="sm"
               disabled={loading || restoring !== 0 || pageIndex === 0}
-              onclick={() => void refresh(pageIndex - 1)}>Previous</Button
+              onclick={() => void refresh(pageIndex - 1)}
             >
+              Previous
+            </Button>
             <Button
               size="sm"
               disabled={loading || restoring !== 0 || !page.next_id}
-              onclick={nextPage}>Next</Button
+              onclick={nextPage}
             >
+              Next
+            </Button>
           </div>
         {/if}
       {/if}

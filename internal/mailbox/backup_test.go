@@ -5,7 +5,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
 	"io"
@@ -18,13 +20,13 @@ func TestMailboxPortableBackupRetainsSourceChildrenAndTombstone(t *testing.T) {
 	ctx := t.Context()
 	message := separator + "Subject: Synthetic attachment\nContent-Type: multipart/mixed; boundary=m\n\n--m\nContent-Type: text/plain\n\nSynthetic body.\n--m\nContent-Type: text/csv\nContent-Disposition: attachment; filename=table.csv\n\nname,count\nsynthetic,2\n--m--\n"
 	raw := syntheticZIP(t, "messages.mbox", 0600, message)
-	c := store.MailboxContainerRequest{ID: "backup-source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "zip"}
+	c := productionstore.MailboxContainerRequest{ID: "backup-source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: "zip"}
 	_, err := f.Store.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
 	require.NoError(t, f.UploadChunk(ctx, c.Owner, c.ID, 0, c.SHA256, c.Size, bytes.NewReader(raw)))
 	_, err = f.Seal(ctx, c.Owner, c.ID)
 	require.NoError(t, err)
-	_, err = f.Store.BeginMailboxJob(ctx, c.Owner, store.MailboxJobRequest{ID: "backup-job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: store.MailboxSettings{DestinationID: f.Store.RootID()}})
+	_, err = f.Store.BeginMailboxJob(ctx, c.Owner, productionstore.MailboxJobRequest{ID: "backup-job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: f.Store.RootID()}})
 	require.NoError(t, err)
 	job, err := f.Store.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
@@ -36,7 +38,7 @@ func TestMailboxPortableBackupRetainsSourceChildrenAndTombstone(t *testing.T) {
 	require.Len(t, children.Relations, 1)
 	_, _, err = f.Store.Trash(ctx, receipt.Target.NodeID, receipt.TargetRevision)
 	require.NoError(t, err)
-	require.ErrorIs(t, f.Store.RemoveEmailDocumentPublication(ctx, children.OperationID, children.RequestDigest), store.ErrMailboxConflict)
+	require.ErrorIs(t, f.Store.RemoveEmailDocumentPublication(ctx, children.OperationID, children.RequestDigest), corestore.ErrMailboxConflict)
 	repository, err := backup.Init(filepath.Join(t.TempDir(), "repository"))
 	require.NoError(t, err)
 	_, err = backupapp.Create(ctx, repository, "mailbox", f.Store, f.Blobs, backup.CreateOptions{Jobs: 2})
@@ -47,13 +49,13 @@ func TestMailboxPortableBackupRetainsSourceChildrenAndTombstone(t *testing.T) {
 	destination := filepath.Join(t.TempDir(), "restored")
 	_, err = backupapp.Restore(ctx, repository, "mailbox", backup.RestoreOptions{TargetDir: destination, Jobs: 2})
 	require.NoError(t, err)
-	restored, err := store.OpenForRestore(t.Context(), filepath.Join(destination, "docbank.db"), store.DefaultSQLiteDriver())
+	restored, err := store.OpenForRestore(t.Context(), filepath.Join(destination, "docbank.db"), corestore.DefaultSQLiteDriver())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	bs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(destination, "blobs"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, bs.Close()) })
-	_, err = processing.GarbageCollect(ctx, restored, bs, processing.GCOptions{})
+	_, err = maintenance.GarbageCollect(ctx, restored, bs, maintenance.GCOptions{})
 	require.NoError(t, err)
 	spool, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)

@@ -57,6 +57,10 @@ func TestSupervisedInspectReportsWhatStampingWouldRefuse(t *testing.T) {
 	_, err = InspectSupervised(t.Context(), bytes.NewReader(syntheticAnnotated(t)))
 	require.ErrorIs(t, err, ErrStampEngineFailure)
 	require.ErrorContains(t, err, "flatten annotations before stamping")
+	var refusal *SourceRefusalError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, "annotations", refusal.Reason)
+	require.Equal(t, 1, refusal.Page)
 }
 
 func TestRunWorkerRejectsMalformedFraming(t *testing.T) {

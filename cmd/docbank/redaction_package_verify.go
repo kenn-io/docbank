@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -127,9 +128,9 @@ func writeRecipientPackageVerification(output io.Writer, result recipientPackage
 	for _, doc := range result.Receipt.Documents {
 		first := doc.Labels[0]
 		last := doc.Labels[len(doc.Labels)-1]
-		labelRange := first
+		labelRange := strconv.QuoteToASCII(first)
 		if last != first {
-			labelRange = first + "–" + last
+			labelRange += "–" + strconv.QuoteToASCII(last)
 		}
 		unit := "pages"
 		if doc.PageCount == 1 {

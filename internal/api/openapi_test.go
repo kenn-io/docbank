@@ -14,7 +14,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestOpenAPIDocumentOffline(t *testing.T) {
@@ -25,6 +25,7 @@ func TestOpenAPIDocumentOffline(t *testing.T) {
 	doc := string(out)
 	for _, op := range []string{"getNode", "resolvePath", "listChildren", "getNodeContent", "verifyNodeContent",
 		"listContentVersions", "getContentVersion", "getContentVersionBytes", "pruneNodeContentVersions",
+		"listZIPEntries", "getZIPEntryContent",
 		"lookupContentReferences", "getVersionDates", "getVersionPeople",
 		"listCollections", "getCollection", "listCollectionMembers", "getCollectionLabel", "setCollectionLabel",
 		"rebuildDocumentPeople", "getPeopleRebuild", "getPeopleCoverage",
@@ -429,6 +430,7 @@ func TestOpenAPIDeclaresPackageBrowseContract(t *testing.T) {
 		"/api/v1/packages":                                    "listPackages",
 		"/api/v1/packages/by-id/{package_id}":                 "getPackage",
 		"/api/v1/packages/by-id/{package_id}/members":         "listPackageMembers",
+		"/api/v1/packages/by-id/{package_id}/receipts":        "listPackageImportReceipts",
 		"/api/v1/packages/label-candidates":                   "listPackageLabelCandidates",
 		"/api/v1/packages/field-catalog":                      "listPackageFieldCatalog",
 		"/api/v1/packages/by-id/{package_id}/timeline-inputs": "listPackageTimelineInputs",
@@ -440,6 +442,7 @@ func TestOpenAPIDeclaresPackageBrowseContract(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/packages", "/api/v1/packages/by-id/{package_id}/members",
+		"/api/v1/packages/by-id/{package_id}/receipts",
 		"/api/v1/packages/label-candidates",
 		"/api/v1/packages/by-id/{package_id}/timeline-inputs",
 	} {
@@ -795,7 +798,7 @@ func TestOpenAPIPhotoBrowseContract(t *testing.T) {
 	schemas := doc.Components.Schemas.Map()
 	require.True(t, schemas["PhotoBrowseRow"].Properties["capture_time"].Nullable)
 	pageSize := schemas["PhotoBrowseRequest"].Properties["page_size"]
-	require.InDelta(t, float64(store.MaxPhotoMapPageSize), *pageSize.Maximum, 0)
+	require.InDelta(t, float64(querystore.MaxPhotoMapPageSize), *pageSize.Maximum, 0)
 	require.ElementsMatch(t, []any{"missing", "ready", "unsupported", "failed"}, schemas["PhotoPreviewSlot"].Properties["state"].Enum)
 	for _, field := range []string{"kinds", "cameras", "lenses", "locations", "iso_min", "iso_max", "capture_after", "capture_before", "gps_bounds", "asset_ids", "set_ids"} {
 		require.Contains(t, schemas["SavedQueryFiltersSchema"].Properties, field)

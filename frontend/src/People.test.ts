@@ -418,14 +418,6 @@ it("opens unlocked Hidden counts in Hidden and conceals them on lock", async () 
 
 const stubImages = () => {
   vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.stubGlobal(
     "Image",
     class {
       src = "";

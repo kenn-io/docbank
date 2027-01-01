@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"go.kenn.io/docbank/internal/blob"
 )
 
@@ -110,7 +112,7 @@ func compileExclusions(values, patterns []string) (exclusions, error) {
 		if raw == "" {
 			return exclusions{}, errors.New("exclude rule must not be empty")
 		}
-		converted := filepath.FromSlash(raw)
+		converted := norm.NFC.String(filepath.FromSlash(raw))
 		if !filepath.IsLocal(converted) {
 			return exclusions{}, fmt.Errorf("exclude rule %q must be relative", raw)
 		}
@@ -147,6 +149,7 @@ func (e exclusions) matchRelative(rel string) bool {
 }
 
 func (e exclusions) matchNameAndRelative(name, rel string) bool {
+	name, rel = norm.NFC.String(name), norm.NFC.String(rel)
 	for _, rule := range e.rules {
 		if rule.name != "" && name == rule.name {
 			return true
@@ -197,6 +200,10 @@ func PreflightWithSelection(ctx context.Context, sources []string, selection Sel
 		}
 		if selection.excluded(source, source) {
 			report.addFinding(source, "excluded", "matched an exclusion rule")
+			continue
+		}
+		if err := selection.checkSource(source); err != nil {
+			report.addFinding(source, "error", err.Error())
 			continue
 		}
 		walkRoot := source
@@ -293,6 +300,10 @@ func preflightTree(
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if entry.IsDir() && selection.isVault(path) {
+			report.addFinding(sourcePath, "excluded", "vault storage")
+			return fs.SkipDir
 		}
 		switch {
 		case entry.IsDir():

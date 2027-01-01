@@ -13,26 +13,26 @@ person, you pass the revision returned by the preceding read.
 
 ## Read a document's people
 
-Read derived people, assertions, and unresolved names for a document with
-`docbank document people <path-or-id>`.
-
-You can also use `GET /api/v1/versions/{version_id}/people`. Only API keys can use
+To inspect derived people, assertions, and unresolved names for a document, run
+`docbank document people <path-or-id>`, or call
+`GET /api/v1/versions/{version_id}/people` over HTTP. Only API keys can pass
 `disclosure=full`; safe reads omit Bcc and unsupported provisional people.
 
-People reads stay pending until dates and the first people result are ready.
-Pending or failed reads withhold derived
-people and unresolved names but retain operator assertions. While Hidden is
-locked, a Hidden photo's facts return HTTP 404, even with an API key. Unlock
-Hidden in the browser or send a Hidden unlock cookie over HTTP to read them;
-the CLI and MCP do not unlock Hidden.
+A people read stays pending until dates and the first people result are ready.
+While a read is pending or failed, Docbank withholds derived people and
+unresolved names, though it retains operator assertions.
 
-Each unresolved source occurrence includes its evidence kind and ID and any
-available candidate IDs. The table groups repeated labels with the same role.
-Use `--json` for the individual occurrences and candidate IDs.
+While Hidden is locked, requesting a Hidden photo's facts returns HTTP 404,
+even with an API key. To read those facts, unlock Hidden in the browser or send
+a Hidden unlock cookie over HTTP; the CLI and MCP do not unlock Hidden.
+
+Each unresolved source occurrence includes its evidence kind and ID, along with
+any available candidate IDs. Table output groups repeated labels with the same
+role; to see the individual occurrences and candidate IDs, pass `--json`.
 
 After a person split moves an assertion, a name-only occurrence from an older
-link decision can appear as unresolved alongside the assertion's new owner. The
-saved decision identifies the previous owner and role.
+link decision can appear as unresolved alongside the assertion's new owner,
+while the saved decision identifies the previous owner and role.
 
 ## People in Photos
 
@@ -117,7 +117,11 @@ intact. Faces that the model cannot align remain available for manual naming and
 do not appear in suggestions.
 
 In **Photos → People**, **Suggestions** shows likely matches and groups of
-similar unnamed faces. Open a card to review its crops:
+similar unnamed faces. Each new card for unnamed faces needs faces from at least
+three photos, with a RAW and its paired JPEG counting as one. The card shows the
+largest face first. Groups of more than 48 faces are split across several cards.
+
+Open a card to review its crops:
 
 - For a named group, choose **Not X** on the sheet to reject the group and close
   the sheet. Rejecting a named group keeps that exact group rejected.
@@ -172,7 +176,9 @@ their previews.
 
 Previews crop the assigned face from its exact current source version, including
 a paired RAW with different framing. Replacing a source member removes its old
-face evidence from the chooser and from the person Library filter. When identity
+face evidence from the chooser and from the person Library filter, and the
+inspector's **People** panel offers those people, and people marked on the
+paired file, under **Marked on another file or version**. When identity
 details distinguish the choices, **Whole photo** labels evidence without a face
 box. When details tie, only matching face crops appear, and **Preview
 unavailable** means no assigned crop could be prepared.

@@ -13,12 +13,15 @@ const MaxPhotoRecordsPerVersion = 1000
 const FaceDetectionProviderID = "compatible-vision.detect-faces-v1"
 
 // FaceBox uses normalized coordinates in the EXIF-oriented preview before authored rotation.
-type FaceBox struct { //nolint:recvcheck // JSON decoding needs a pointer; validation preserves value semantics.
+type FaceBox struct {
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 	Width  float64 `json:"width"`
 	Height float64 `json:"height"`
 }
+
+// Area returns the fraction of the preview covered by the face.
+func (b FaceBox) Area() float64 { return b.Width * b.Height }
 
 // UnmarshalJSONFrom requires all coordinates, preserving an explicit zero while
 // refusing missing and null coordinates at every JSON input boundary.

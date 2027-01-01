@@ -7,7 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -20,7 +21,7 @@ func BenchmarkEmbeddingWorkerIdleScan(b *testing.B) {
 			}
 			b.Run(fmt.Sprintf("%s/generations=%d", mode, n), func(b *testing.B) {
 				f, _, worker, request := newRealEmbeddingWorker(b, document.EmbeddingInputOriginalFile)
-				db, err := store.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+				db, err := corestore.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 				require.NoError(b, err)
 				b.Cleanup(func() { require.NoError(b, db.Close()) })
 				// These generation copies only exist to scale the sweep.
@@ -37,9 +38,8 @@ func BenchmarkEmbeddingWorkerIdleScan(b *testing.B) {
 				worker.clock = func() time.Time { return now }
 				pass := func() {
 					for {
-						_, err := worker.ScanOnce(b.Context())
-						require.NoError(b, err)
-						if worker.reconcileAfter == "" && worker.imageAfter == (store.ImageReconcilePosition{}) {
+						mustScanOnce(b, worker)
+						if worker.reconcileAfter == "" && worker.imageAfter == (processingstore.ImageReconcilePosition{}) {
 							break
 						}
 					}

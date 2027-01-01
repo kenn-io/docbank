@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -34,8 +35,7 @@ func abPackageWithFaults(t *testing.T) ValidateInput {
 	t.Helper()
 	root := syntheticRoot(t)
 	require.NoError(t, os.Remove(filepath.Join(root, "VOL001", "IMAGES", "001", "DOC-A-2.tif")))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	return ValidateInput{
 		Records: []Record{
@@ -56,10 +56,42 @@ func abPackageWithFaults(t *testing.T) ValidateInput {
 	}
 }
 
+// rowDiagnostics drops the package summaries that a test triggers only because
+// its records use part of the fixture directory.
+func rowDiagnostics(diagnostics []Diagnostic) []Diagnostic {
+	return slices.DeleteFunc(diagnostics, func(d Diagnostic) bool {
+		return d.Code == "unimported_files" || d.Code == "no_importable_records"
+	})
+}
+
 func diagnosticCodes(diagnostics []Diagnostic) []string {
 	codes := make([]string, len(diagnostics))
 	for i := range diagnostics {
 		codes[i] = diagnostics[i].Code
 	}
 	return codes
+}
+
+// The must helpers are setup steps that tests share. Each one fails the test when
+// its step fails. Call the operation directly when its error is what is checked.
+
+func mustResolver(tb testing.TB, path string) *Resolver {
+	tb.Helper()
+	result, err := NewResolver(tb.Context(), path, nil)
+	require.NoError(tb, err)
+	return result
+}
+
+func mustParseDAT(tb testing.TB, source io.Reader, profile Profile) ([]Record, []Diagnostic) {
+	tb.Helper()
+	result1, result2, err := ParseDAT(source, profile)
+	require.NoError(tb, err)
+	return result1, result2
+}
+
+func mustReadProfile(tb testing.TB, id string) Profile {
+	tb.Helper()
+	result, err := ReadProfile(id)
+	require.NoError(tb, err)
+	return result
 }

@@ -98,7 +98,7 @@ describe("email PDF exact selection", () => {
     ];
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockImplementation(async () => new Response(JSON.stringify(responses.shift()))),
+      vi.fn().mockImplementation(async () => Response.json(responses.shift())),
     );
     const signal = new AbortController().signal;
 

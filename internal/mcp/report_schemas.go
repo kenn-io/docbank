@@ -97,8 +97,9 @@ func getReportSummarySchemas() (schema, schema) {
 		"warnings": arraySchema(stringSchema(0), 0),
 	}, "scoped", "searchable", "missing_text", "incomplete_families", "fallback_dates")
 	summary := objectSchema(schema{
-		"id":        reportIDSchema(),
-		"parent_id": reportIDSchema(),
+		"id":           reportIDSchema(),
+		"parent_id":    reportIDSchema(),
+		"imports_only": schema{"type": "boolean"},
 		"state": enumSchema("complete",
 			"needs_review"),
 		"observed_at":      dateTimeSchema(),

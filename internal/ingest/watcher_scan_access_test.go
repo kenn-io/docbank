@@ -20,11 +20,10 @@ func TestWatcherReportsCheckingDuringOpenAndScan(t *testing.T) {
 		ing := newTestIngester(t)
 		source := t.TempDir()
 		require.NoError(t, os.Mkdir(filepath.Join(source, "folder"), 0o700))
-		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 			Name: "access", Source: source, Destination: "/archive",
 			ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
 		entered, release := make(chan struct{}), make(chan struct{})
 		calls := 0
 		watcher.beforeDescend = func(string) {

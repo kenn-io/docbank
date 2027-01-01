@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -37,7 +38,7 @@ type resourceFixture struct {
 	root     string
 	metadata *store.Store
 	blobs    *blob.Store
-	nodes    []store.Node
+	nodes    []corestore.Node
 	closed   bool
 }
 
@@ -61,12 +62,10 @@ func newResourceFixture(b *testing.B, sizes ...int64) *resourceFixture {
 func newEmptyResourceFixture(b *testing.B) *resourceFixture {
 	b.Helper()
 	root := b.TempDir()
-	metadata, err := store.Open(b.Context(), filepath.Join(root, "docbank.db"))
-	require.NoError(b, err)
+	metadata := mustOpenStore(b, filepath.Join(root, "docbank.db"))
 	blobsDir := filepath.Join(root, "blobs")
 	require.NoError(b, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
-	blobs, err := blob.New(store.NewPackCatalog(metadata), blobsDir)
-	require.NoError(b, err)
+	blobs := mustBlobs(b, store.NewPackCatalog(metadata), blobsDir)
 	fixture := &resourceFixture{root: root, metadata: metadata, blobs: blobs}
 	b.Cleanup(func() { require.NoError(b, fixture.Close()) })
 	return fixture

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"crypto/sha256"
@@ -9,6 +9,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/auditstore"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/kit/packstore/packstoretest"
@@ -19,22 +23,22 @@ func checkPackCatalogContractPostgres(t *testing.T) {
 	t.Parallel()
 	packstoretest.RunCatalogContract(t, func(t *testing.T) packstoretest.CatalogHarness {
 		t.Helper()
-		return &docbankPackHarness{t: t, store: newPostgresQueryStore(t)}
+		return &docbankPackHarness{t: t, store: storetest.NewPostgresQueryStore(t)}
 	}, packstoretest.ContractOptions{Now: time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC), NewPackID: pack.NewPackID})
 }
 
 func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	s := newPostgresQueryStore(t)
+	s := storetest.NewPostgresQueryStore(t)
 	ctx := t.Context()
-	catalog := NewPackCatalog(s)
+	catalog := store.NewPackCatalog(s)
 	layout, err := packstore.NewLayout(t.TempDir(), packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(t, err)
 	maintainer, err := packstore.NewMaintainer(catalog, layout, packstore.MaintainerOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, maintainer.Close()) })
-	var nodes []Node
+	var nodes []corestore.Node
 	var hashes []packstore.Hash
 	contents := []string{"first retained document", "second retained document", "surviving document"}
 	for i, content := range contents {
@@ -42,8 +46,7 @@ func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.MkdirAll(filepath.Dir(layout.LoosePath(hash)), 0o700))
 		require.NoError(t, os.WriteFile(layout.LoosePath(hash), []byte(content), 0o600))
-		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("document-%d.txt", i), hash.String(), int64(len(content)), "text/plain")
-		require.NoError(t, err)
+		node := storetest.MustFile(t, s, s.RootID(), fmt.Sprintf("document-%d.txt", i), hash.String(), int64(len(content)), "text/plain")
 		nodes = append(nodes, node)
 		hashes = append(hashes, hash)
 	}
@@ -62,13 +65,12 @@ func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 		require.NoFileExists(t, layout.LoosePath(hash))
 	}
 	for _, node := range nodes[:2] {
-		_, _, err := s.Trash(ctx, node.ID, -1)
-		require.NoError(t, err)
+		storetest.MustTrash(t, s, node.ID, -1)
 	}
 	_, err = s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
-	pending := GCPackRetirement{StoreID: string(catalog.PrimaryStoreID()), PackID: usage[0].PackID}
-	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{hashes[0].String(), hashes[1].String()}, nil, []GCPackRetirement{pending}))
+	pending := store.GCPackRetirement{StoreID: string(catalog.PrimaryStoreID()), PackID: usage[0].PackID}
+	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{hashes[0].String(), hashes[1].String()}, nil, []store.GCPackRetirement{pending}))
 	usage, err = catalog.ListPackUsage(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, usage[0].LiveEntries)
@@ -100,37 +102,36 @@ func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 	retirements, err = s.PendingDerivativePackRetirements(ctx, 1, nil)
 	require.NoError(t, err)
 	require.Empty(t, retirements)
-	checkRetentionMetadata(t, s)
+	storetest.CheckRetentionMetadata(t, s)
 }
 
 func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	s := newPostgresQueryStore(t)
+	s := storetest.NewPostgresQueryStore(t)
 	ctx := t.Context()
-	orphan, err := packstore.ParseHash(fakeHash("aa"))
+	orphan, err := packstore.ParseHash(storetest.FakeHash("aa"))
 	require.NoError(t, err)
-	liveHash := fakeHash("bb")
-	_, err = s.CreateFile(ctx, s.RootID(), "live.txt", liveHash, 13, "text/plain")
-	require.NoError(t, err)
+	liveHash := storetest.FakeHash("bb")
+	storetest.MustFile(t, s, s.RootID(), "live.txt", liveHash, 13, "text/plain")
 	h := &docbankPackHarness{t: t, store: s}
 	h.SetMember(orphan, true)
-	receipt := GCLooseRetirement{StoreID: s.primaryStoreID, Hash: orphan, Encoding: packstore.LooseEncodingRaw}
+	receipt := store.GCLooseRetirement{StoreID: s.PrimaryStoreID, Hash: orphan, Encoding: packstore.LooseEncodingRaw}
 	// The first deletion succeeds, the retained original fails: membership and
 	// the cleanup receipt must roll back together.
-	require.Error(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String(), liveHash}, []GCLooseRetirement{receipt}, nil))
+	require.Error(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String(), liveHash}, []store.GCLooseRetirement{receipt}, nil))
 	exists, err := s.HasBlob(ctx, orphan.String())
 	require.NoError(t, err)
 	require.True(t, exists)
 	pending, err := s.PendingGCLooseRetirements(ctx, 10)
 	require.NoError(t, err)
 	require.Empty(t, pending)
-	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String()}, []GCLooseRetirement{receipt}, nil))
+	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String()}, []store.GCLooseRetirement{receipt}, nil))
 	// Replaying the transaction after a lost reply records no duplicate work.
-	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String()}, []GCLooseRetirement{receipt}, nil))
+	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{orphan.String()}, []store.GCLooseRetirement{receipt}, nil))
 	pending, err = s.PendingGCLooseRetirements(ctx, 1)
 	require.NoError(t, err)
-	require.Equal(t, []GCLooseRetirement{receipt}, pending)
+	require.Equal(t, []store.GCLooseRetirement{receipt}, pending)
 	for range 2 {
 		retire, err := s.PrepareGCLooseRetirement(ctx, receipt)
 		require.NoError(t, err)
@@ -138,8 +139,7 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	}
 	// A new native ingest reauthorizes the same loose bytes. Retrying the old
 	// cleanup consumes its receipt without authorizing deletion.
-	_, err = s.CreateFile(ctx, s.RootID(), "returned.txt", orphan.String(), 13, "text/plain")
-	require.NoError(t, err)
+	storetest.MustFile(t, s, s.RootID(), "returned.txt", orphan.String(), 13, "text/plain")
 	retire, err := s.PrepareGCLooseRetirement(ctx, receipt)
 	require.NoError(t, err)
 	require.False(t, retire)
@@ -150,32 +150,32 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, authorized)
 	// Completing one encoding does not consume a different exact object.
-	other, err := packstore.ParseHash(fakeHash("cc"))
+	other, err := packstore.ParseHash(storetest.FakeHash("cc"))
 	require.NoError(t, err)
 	h.SetMember(other, true)
-	raw := GCLooseRetirement{StoreID: s.primaryStoreID, Hash: other, Encoding: packstore.LooseEncodingRaw}
+	raw := store.GCLooseRetirement{StoreID: s.PrimaryStoreID, Hash: other, Encoding: packstore.LooseEncodingRaw}
 	compressed := raw
 	compressed.Encoding = packstore.LooseEncodingZstd
-	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{other.String()}, []GCLooseRetirement{raw, compressed}, nil))
+	require.NoError(t, s.DeleteBlobRowsWithGCRetirements(ctx, []string{other.String()}, []store.GCLooseRetirement{raw, compressed}, nil))
 	require.NoError(t, s.CompleteGCLooseRetirement(ctx, raw))
 	pending, err = s.PendingGCLooseRetirements(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, []GCLooseRetirement{compressed}, pending)
-	require.ErrorIs(t, s.CompleteGCLooseRetirement(ctx, raw), ErrNotFound)
+	require.Equal(t, []store.GCLooseRetirement{compressed}, pending)
+	require.ErrorIs(t, s.CompleteGCLooseRetirement(ctx, raw), corestore.ErrNotFound)
 	require.NoError(t, s.CompleteGCLooseRetirement(ctx, compressed))
-	checkRetentionMetadata(t, s)
+	storetest.CheckRetentionMetadata(t, s)
 }
 
 func checkPackSummaryMutationsPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	s := newPostgresQueryStore(t)
+	s := storetest.NewPostgresQueryStore(t)
 	ctx := t.Context()
 	h := &docbankPackHarness{t: t, store: s}
-	catalog := NewPackCatalog(s)
-	a, err := packstore.ParseHash(fakeHash("aa"))
+	catalog := store.NewPackCatalog(s)
+	a, err := packstore.ParseHash(storetest.FakeHash("aa"))
 	require.NoError(t, err)
-	b, err := packstore.ParseHash(fakeHash("bb"))
+	b, err := packstore.ParseHash(storetest.FakeHash("bb"))
 	require.NoError(t, err)
 	h.SetMember(a, true)
 	h.SetMember(b, true)
@@ -196,7 +196,7 @@ func checkPackSummaryMutationsPostgres(t *testing.T) {
 	require.EqualValues(t, 1, usage[1].LiveEntries)
 	require.EqualValues(t, 5, usage[1].MaxLiveStoredLen)
 	require.NoError(t, catalog.DeleteIndexEntry(ctx, b))
-	refs, err := s.RepairBlobAuthority(ctx, a.String(), 13, BlobPhysical{Encoding: "raw", StoredBytes: 13, PackEligible: true})
+	refs, err := s.RepairBlobAuthority(ctx, a.String(), 13, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 13, PackEligible: true})
 	require.NoError(t, err)
 	require.Zero(t, refs)
 	usage, err = catalog.ListPackUsage(ctx)
@@ -207,7 +207,7 @@ func checkPackSummaryMutationsPostgres(t *testing.T) {
 		require.Zero(t, item.MaxLiveStoredLen)
 	}
 	var key string
-	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT scan_hash FROM blob_packs WHERE store_id=$1 AND pack_id=$2`, s.primaryStoreID, first).Scan(&key))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT scan_hash FROM blob_packs WHERE store_id=$1 AND pack_id=$2`, s.PrimaryStoreID, first).Scan(&key))
 	require.Equal(t, a.String(), key, "removing the lowest mapping must not change a maintenance cursor")
 	dead, more, err := s.DeadPackUsagePage(ctx, 1)
 	require.NoError(t, err)
@@ -229,7 +229,7 @@ func checkPackSummaryMutationsPostgres(t *testing.T) {
 func checkPhysicalMaintenancePagesPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
-	s := newPostgresQueryStore(t)
+	s := storetest.NewPostgresQueryStore(t)
 	ctx := t.Context()
 	h := &docbankPackHarness{t: t, store: s}
 	hashes := make([]packstore.Hash, 4)
@@ -240,8 +240,7 @@ func checkPhysicalMaintenancePagesPostgres(t *testing.T) {
 		hashes[i], err = packstore.ParseHash(fmt.Sprintf("%064x", i+1))
 		require.NoError(t, err)
 		if i < 2 {
-			_, err = s.CreateFile(ctx, s.RootID(), fmt.Sprintf("retained-%d.txt", i), hashes[i].String(), 13, "text/plain")
-			require.NoError(t, err)
+			storetest.MustFile(t, s, s.RootID(), fmt.Sprintf("retained-%d.txt", i), hashes[i].String(), 13, "text/plain")
 		} else {
 			h.SetMember(hashes[i], true)
 		}
@@ -257,7 +256,7 @@ func checkPhysicalMaintenancePagesPostgres(t *testing.T) {
 	second, err := s.UnreachableBlobsPageFrom(ctx, &first.HighWater, 2)
 	require.NoError(t, err)
 	require.False(t, second.More)
-	require.Equal(t, []GCCandidate{{Hash: hashes[2].String()}, {Hash: hashes[3].String()}}, second.Items)
+	require.Equal(t, []store.GCCandidate{{Hash: hashes[2].String()}, {Hash: hashes[3].String()}}, second.Items)
 	inventory, more, err := s.BlobHashesPageFrom(ctx, nil, 2)
 	require.NoError(t, err)
 	require.True(t, more)
@@ -265,7 +264,7 @@ func checkPhysicalMaintenancePagesPostgres(t *testing.T) {
 	blobs, more, err := s.BlobsPage(ctx, inventory[1], 2)
 	require.NoError(t, err)
 	require.False(t, more)
-	require.Equal(t, []BlobInfo{{Hash: hashes[2].String(), Size: 13}, {Hash: hashes[3].String(), Size: 13}}, blobs)
+	require.Equal(t, []auditstore.BlobInfo{{Hash: hashes[2].String(), Size: 13}, {Hash: hashes[3].String(), Size: 13}}, blobs)
 	require.NoError(t, s.DeleteBlobRows(ctx, []string{hashes[2].String(), hashes[3].String()}))
 	mappings, err := s.UnreferencedPackMappingsPage(ctx, nil, 2)
 	require.NoError(t, err)

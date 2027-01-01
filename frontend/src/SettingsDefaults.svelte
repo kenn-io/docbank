@@ -200,7 +200,8 @@
                 { session },
               );
               zone = saved.date_search_timezone;
-            })}
+            })
+          }
         />
       </div>
     </SettingsField>
@@ -210,7 +211,7 @@
     {:else if photos}
       <SettingsField
         label="Display"
-        hint="Automatic shows the RAW file when there is one, else the processed image."
+        hint="Automatic shows the RAW file, unless it's in the trash or Docbank can preview only the processed image."
         error={errorAt === "display" ? error : ""}
       >
         <SegmentedControl
@@ -224,7 +225,8 @@
                 ? { preference: value as generated.SetPhotoSettingsRequestPreference }
                 : { reset_preference: true },
               "display",
-            )}
+            )
+          }
         />
       </SettingsField>
       <SettingsField
@@ -238,7 +240,8 @@
           options={unlockOptions}
           disabled={saving}
           onchange={(value) =>
-            void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")}
+            void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")
+          }
         />
       </SettingsField>
     {/if}
@@ -253,11 +256,13 @@
     {:else if map}
       <SettingsField
         label="Maps"
-        hint={replacesCustomMap
-          ? "Saving replaces the custom map address in config.toml."
-          : mapProvider === "off"
-            ? undefined
-            : "The map provider receives Docbank's IP address and viewed map areas."}
+        hint={
+          replacesCustomMap
+            ? "Saving replaces the custom map address in config.toml."
+            : mapProvider === "off"
+              ? undefined
+              : "The map provider receives Docbank's IP address and viewed map areas."
+        }
         error={errorAt === "map" ? error : ""}
       >
         <div class="row">
@@ -277,8 +282,10 @@
               busy={saving}
               busyLabel="Saving"
               disabled={!canSaveMap}
-              onclick={() => void saveMap()}>Save</Button
+              onclick={() => void saveMap()}
             >
+              Save
+            </Button>
           {/if}
         </div>
         {#if mapProvider === "geoapify"}
@@ -304,24 +311,33 @@
                 type="submit"
                 busy={saving}
                 busyLabel="Saving"
-                disabled={!canSaveMap}>Save</Button
+                disabled={!canSaveMap}
               >
+                Save
+              </Button>
             </form>
           </div>
           <p class="key-note">
-            {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true"
-                >·</span
-              >{/if}
-            <a class="link" href="https://myprojects.geoapify.com/" target="_blank" rel="noreferrer"
-              >Get a key</a
+            {#if map.map_provider === "geoapify"}
+              <span>Key saved</span><span aria-hidden="true">·</span>
+            {/if}
+            <a
+              class="link"
+              href="https://myprojects.geoapify.com/"
+              target="_blank"
+              rel="noreferrer"
             >
+              Get a key
+            </a>
           </p>
         {/if}
       </SettingsField>
-      {#if map.map_restart_required}<div class="restart">
+      {#if map.map_restart_required}
+        <div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           {@render restart()}
-        </div>{/if}
+        </div>
+      {/if}
     {/if}
   {/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}

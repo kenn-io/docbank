@@ -1,15 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
-	"image"
+	"encoding/json/v2"
 	"image/color"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,186 +14,25 @@ import (
 
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/recordtime"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/safefileio"
 )
-
-const imageReaderKey = "synthetic-app-access"
-
-// readerServer is a fake chat endpoint that answers every photo with word.
-type readerServer struct {
-	*httptest.Server
-
-	failPages   atomic.Int64
-	photos      atomic.Int64
-	token       atomic.Value
-	down        atomic.Bool
-	onProbe     func()
-	mu          sync.Mutex
-	pages       [][]byte
-	pageReplies map[[32]byte]string
-}
-
-func newReaderServer(t *testing.T, token, word string) *readerServer {
-	t.Helper()
-	reader := &readerServer{}
-	reader.token.Store(token)
-	reader.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if reader.down.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		token, ok := reader.token.Load().(string)
-		if !assert.True(t, ok) {
-			return
-		}
-		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
-		body, err := io.ReadAll(r.Body)
-		if !assert.NoError(t, err) {
-			return
-		}
-		answer := `{"caption":"A page.","tags":["page"],"visible_text":"` + word + `"}`
-		if mediatest.IsVisionProbe(body) {
-			if reader.onProbe != nil {
-				reader.onProbe()
-			}
-			answer = "red,blue"
-		} else {
-			reader.photos.Add(1)
-			if bytes.Contains(body, []byte("Transcribe the visible text")) && reader.failPages.Add(-1) >= 0 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			if bytes.Contains(body, []byte("Transcribe the visible text")) {
-				var request struct {
-					Messages []struct {
-						Content []struct {
-							ImageURL *struct {
-								URL string `json:"url"`
-							} `json:"image_url"`
-						} `json:"content"`
-					} `json:"messages"`
-				}
-				if !assert.NoError(t, json.Unmarshal(body, &request)) {
-					return
-				}
-				for _, part := range request.Messages[0].Content {
-					if part.ImageURL == nil {
-						continue
-					}
-					data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(part.ImageURL.URL, "data:image/jpeg;base64,"))
-					if !assert.NoError(t, err) {
-						return
-					}
-					_, format, err := image.DecodeConfig(bytes.NewReader(data))
-					assert.NoError(t, err)
-					assert.Equal(t, "jpeg", format)
-					reader.mu.Lock()
-					reader.pages = append(reader.pages, data)
-					pageCount := len(reader.pages)
-					pageReply, known := reader.pageReplies[sha256.Sum256(data)]
-					if reader.pageReplies != nil {
-						assert.True(t, known, "unexpected page image")
-					}
-					reader.mu.Unlock()
-					if known {
-						answer = pageReply
-					} else if pageCount == 1 {
-						answer = `{"text":"first page"}`
-					} else {
-						answer = `{"text":"` + word + `"}`
-					}
-				}
-			} else {
-				assertSmallImage(t, body)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(mediatest.VisionCompletion(answer))
-	}))
-	t.Cleanup(reader.Close)
-	return reader
-}
-
-// assertSmallImage checks that the request carries one JPEG no longer than 512 pixels on a side.
-func assertSmallImage(t *testing.T, body []byte) {
-	t.Helper()
-	var request struct {
-		Messages []struct {
-			Content []struct {
-				ImageURL *struct {
-					URL string `json:"url"`
-				} `json:"image_url"`
-			} `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &request); !assert.NoError(t, err) {
-		return
-	}
-	if !assert.NotEmpty(t, request.Messages) {
-		return
-	}
-	images := 0
-	for _, part := range request.Messages[0].Content {
-		if part.ImageURL == nil {
-			continue
-		}
-		images++
-		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(part.ImageURL.URL, "data:image/jpeg;base64,"))
-		if assert.NoError(t, err) {
-			size, format, err := image.DecodeConfig(bytes.NewReader(data))
-			if assert.NoError(t, err) {
-				assert.Equal(t, "jpeg", format)
-				assert.LessOrEqual(t, max(size.Width, size.Height), 512)
-			}
-		}
-	}
-	assert.Equal(t, 1, images)
-}
-
-func managedReaderTable(endpoint, model string) config.ImageReaderConfig {
-	return config.ImageReaderConfig{Manager: "Example", Provider: "Synthetic", Model: model,
-		Endpoint: endpoint, CredentialEnv: "DOCBANK_TEST_IMAGE_READER_KEY"}
-}
-
-// startImageReaderDaemon serves a daemon whose config.toml holds cfg and the managed reader table.
-func startImageReaderDaemon(t *testing.T, cfg config.Config, reader config.ImageReaderConfig) (stop func(), daemon *daemonconn.Connection) {
-	t.Helper()
-	return startImageReaderDaemonAt(t, t.TempDir(), cfg, reader)
-}
-
-func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, reader config.ImageReaderConfig) (stop func(), daemon *daemonconn.Connection) {
-	t.Helper()
-	cfg.Server.APIKey = "synthetic-reader-daemon-key"
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
-	file, err := os.OpenFile(filepath.Join(root, "config.toml"), os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = file.WriteString("\n[image_reader]\nmanager = \"" + reader.Manager + "\"\nprovider = \"" + reader.Provider +
-		"\"\nmodel = \"" + reader.Model + "\"\nendpoint = \"" + reader.Endpoint + "\"\ncredential_env = \"" + reader.CredentialEnv + "\"\ncredential_file = " + strconv.Quote(reader.CredentialFile) + "\n")
-	require.NoError(t, err)
-	if cfg.Media.PDFPasswordsFile != "" {
-		_, err = file.WriteString("\n[media]\npdf_passwords_file = " + strconv.Quote(cfg.Media.PDFPasswordsFile) + "\n")
-		require.NoError(t, err)
-	}
-	require.NoError(t, file.Close())
-	t.Setenv("DOCBANK_HOME", root)
-	stop = startServe(t)
-	runtime := waitForDaemon(t, root)
-	daemon = daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
-	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
-	return stop, daemon
-}
 
 var photoCount int
 
@@ -211,9 +44,8 @@ func addReaderPhoto(t *testing.T) {
 	name := "photo-" + strconv.Itoa(photoCount) + ".jpg"
 	path := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(path, mediatest.JPEG(1024, 700+photoCount, color.White), 0o600))
-	_, err := runCLI(t, "add", path, "--dest", "/photos")
-	require.NoError(t, err)
-	settleDaemon(t)
+	mustCLI(t, "add", path, "--dest", "/photos")
+	daemonservertest.Settle(t)
 }
 
 func photosWithWord(t *testing.T, daemon *daemonconn.Connection) int {
@@ -223,32 +55,25 @@ func photosWithWord(t *testing.T, daemon *daemonconn.Connection) int {
 	return len(page.Items)
 }
 
-func planImageReader(t *testing.T, daemon *daemonconn.Connection) *apiclient.PlanImageReaderResponse {
-	t.Helper()
-	plan, err := daemon.API().PlanImageReader(t.Context())
-	require.NoError(t, err)
-	return plan
-}
-
 func turnOnImageReader(t *testing.T, daemon *daemonconn.Connection) {
 	t.Helper()
-	plan := planImageReader(t, daemon)
+	plan := daemonservertest.PlanImageReader(t, daemon)
 	_, err := daemon.API().ApplyImageReader(t.Context(), &apiclient.ApplyImageReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
 	require.NoError(t, err)
-	wakeDaemon(t)
-	settleDaemon(t)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
 }
 
 func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	provider := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "RECEIPT")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
 	root := t.TempDir()
-	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	stop, daemon := daemonservertest.StartImageReaderAt(t, root, config.Default(), daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision"))
 	addReaderPhoto(t)
-	require.Zero(t, provider.photos.Load(), "nothing is sent before consent")
+	require.Zero(t, provider.Photos.Load(), "nothing is sent before consent")
 	require.Zero(t, photosWithWord(t, daemon))
 
-	plan := planImageReader(t, daemon)
+	plan := daemonservertest.PlanImageReader(t, daemon)
 	require.Equal(t, "Example", plan.Manager)
 	require.Equal(t, "Synthetic", plan.Provider)
 	require.Equal(t, "synthetic-vision", plan.Model)
@@ -261,77 +86,176 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	}
 	require.Error(t, apply(false, plan.Fingerprint), "consent is required")
 	require.Error(t, apply(true, strings.Repeat("0", 64)), "a changed plan is refused")
-	require.Zero(t, provider.photos.Load())
+	require.Zero(t, provider.Photos.Load())
 
 	turnOnImageReader(t, daemon)
 	require.Equal(t, 1, photosWithWord(t, daemon), "the photo is found by the word printed on it")
-	plan = planImageReader(t, daemon)
+	plan = daemonservertest.PlanImageReader(t, daemon)
 	require.True(t, *plan.Enabled)
 
 	// Consent survives a restart, but a changed model asks again.
 	stop()
-	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
-	require.True(t, *planImageReader(t, daemon).Enabled)
+	stop, daemon = daemonservertest.StartImageReaderAt(t, root, config.Default(), daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision"))
+	require.True(t, *daemonservertest.PlanImageReader(t, daemon).Enabled)
 	stop()
-	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "another-model"))
+	stop, daemon = daemonservertest.StartImageReaderAt(t, root, config.Default(), daemonservertest.ManagedReaderTable(provider.URL, "another-model"))
 	defer stop()
-	require.False(t, *planImageReader(t, daemon).Enabled)
-}
-
-func TestImageReaderWithoutItsVariableOffersNothing(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", "")
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
-	defer stop()
-	plan := planImageReader(t, daemon)
-	require.Nil(t, plan.Enabled)
-	require.Empty(t, plan.Manager)
+	require.False(t, *daemonservertest.PlanImageReader(t, daemon).Enabled)
 }
 
 func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
-	own := newReaderServer(t, "synthetic-vision-key", "HARBOR")
-	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
+	own := daemonservertest.NewReaderServer(t, "synthetic-vision-key", "HARBOR")
+	managed := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "RECEIPT")
 	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, visionProcessingConfig(t, own.URL, vision.ProviderID), managedReaderTable(managed.URL, "synthetic-vision"))
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
+	stop, daemon := daemonservertest.StartImageReader(t, modelruntimetest.VisionProcessingConfig(t, own.URL, vision.ProviderID), daemonservertest.ManagedReaderTable(managed.URL, "synthetic-vision"))
 	defer stop()
-	plan := planImageReader(t, daemon)
+	plan := daemonservertest.PlanImageReader(t, daemon)
 	require.Nil(t, plan.Enabled)
 	require.Empty(t, plan.Manager)
 	addReaderPhoto(t)
-	require.Zero(t, managed.photos.Load())
+	require.Zero(t, managed.Photos.Load())
+}
+
+const scanModel = "ggml-org/GLM-OCR-GGUF:Q8_0"
+
+func separateReaderConfig(t *testing.T, scanURL, photoURL string, own bool) config.Config {
+	t.Helper()
+	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
+	cfg, err := modelruntimetest.VisionProcessingConfig(t, photoURL, vision.ProviderID).WithPDFReader("vision")
+	require.NoError(t, err)
+	const name = "vision-pdf-pages"
+	scan := cfg.RenditionProfiles[name]
+	descriptor, err := vision.Descriptor(document.PDFPagesProviderID, scanModel, document.RenditionTrustOperatorNetwork)
+	require.NoError(t, err)
+	scan.Model, scan.DescriptorFingerprint = scanModel, descriptor.Fingerprint
+	scan.Runtime.Endpoint, scan.Runtime.RequestTimeout = scanURL, config.Duration(vision.MaxRequestTimeout)
+	scan.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, scanURL, scan.DeploymentFingerprint)
+	cfg.RenditionProfiles[name] = scan
+	cfg.ProcessingProfiles["scans"] = cfg.ProcessingProfiles[name]
+	delete(cfg.ProcessingProfiles, name)
+	if own {
+		cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles["vision"]
+	} else {
+		delete(cfg.RenditionProfiles, "vision")
+	}
+	delete(cfg.ProcessingProfiles, "vision")
+	return cfg
+}
+
+func TestSeparatePDFReader(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		name := "managed photos"
+		if own {
+			name = "configured photos"
+		}
+		t.Run(name, func(t *testing.T) {
+			if !packagetest.RunIsolated(t) {
+				return
+			}
+			scan := daemonservertest.NewReaderServer(t, "synthetic-vision-key", "SCANNEEDLE")
+			key := daemonservertest.ImageReaderKey
+			if own {
+				key = "synthetic-vision-key"
+			}
+			photo := daemonservertest.NewReaderServer(t, key, "RECEIPT")
+			cfg := separateReaderConfig(t, scan.URL, photo.URL, own)
+			started, release, described := make(chan struct{}), make(chan struct{}), make(chan struct{}, 2)
+			scan.OnPage = sync.OnceFunc(func() { close(started); <-release })
+			photo.OnPhoto = func() { described <- struct{}{} }
+			stop, daemon := daemonservertest.StartImageReader(t, cfg, daemonservertest.ManagedReaderTable(photo.URL, "managed-vision"))
+			defer stop()
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			addReaderPDF(t, mediatest.PDFScanPages(2), "invoice.pdf")
+			photoPlan := daemonservertest.PlanImageReader(t, daemon)
+			if own {
+				require.Nil(t, photoPlan.Enabled)
+				addReaderPhoto(t)
+				path := "/photos/photo-" + strconv.Itoa(photoCount) + ".jpg"
+				var plan api.ProcessingPlan
+				require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", path, "--profile", "photo-processing", "--json")), &plan))
+				mustCLI(t, "processing", "build", path, "--profile", "photo-processing", "--plan-fingerprint", plan.Fingerprint, "--consent")
+				daemonservertest.Settle(t)
+				require.Equal(t, 1, photosWithWord(t, daemon))
+				<-described
+			} else {
+				require.Equal(t, "managed-vision", photoPlan.Model)
+				turnOnImageReader(t, daemon)
+			}
+			plan, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, strings.TrimPrefix(scan.URL, "http://"), plan.Provider)
+			require.Equal(t, scanModel, plan.Model)
+			require.Empty(t, plan.Manager)
+			require.Zero(t, scan.Photos.Load())
+			_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.NoError(t, err)
+			daemonservertest.Wake(t)
+			select {
+			case <-started:
+			case <-time.After(packagetest.DaemonStartTimeout):
+				t.Fatal("scan did not start")
+			}
+			path := filepath.Join(t.TempDir(), "during.jpg")
+			require.NoError(t, os.WriteFile(path, mediatest.JPEG(1024, 768, color.White), 0600))
+			mustCLI(t, "add", path, "--dest", "/photos")
+			daemonservertest.Wake(t)
+			select {
+			case <-described:
+			case <-time.After(packagetest.DaemonStartTimeout):
+				t.Fatal("photo waited for the scan")
+			}
+			resume()
+			daemonservertest.Settle(t)
+			require.EqualValues(t, 2, scan.Photos.Load())
+			require.Contains(t, mustCLI(t, "search", "SCANNEEDLE"), "invoice.pdf")
+			require.Equal(t, int(photo.Photos.Load()), photosWithWord(t, daemon))
+			photo.Mu.Lock()
+			defer photo.Mu.Unlock()
+			require.Empty(t, photo.Pages)
+		})
+	}
 }
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		own, encrypted bool
+		name                       string
+		own, encrypted, unreadable bool
 	}{
-		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
+		{"managed", false, false, false}, {"own reader", true, false, false}, {"encrypted", false, true, false},
+		{"unreadable page", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
-			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+			if !packagetest.RunIsolated(t) {
+				return
+			}
+			provider := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "SCANNEEDLE")
+			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
 			root := t.TempDir()
 			cfg := config.Default()
-			reader := managedReaderTable(provider.URL, "synthetic-vision")
+			reader := daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision")
 			if tc.own {
-				t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
-				cfg = visionProcessingConfig(t, provider.URL, vision.ProviderID)
+				t.Setenv("DOCBANK_TEST_VISION_KEY", daemonservertest.ImageReaderKey)
+				cfg = modelruntimetest.VisionProcessingConfig(t, provider.URL, vision.ProviderID)
 				cfg.RenditionProfiles["aaa-unused-reader"] = cfg.RenditionProfiles["vision"]
 				cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles["vision"]
 				delete(cfg.ProcessingProfiles, "vision")
 				reader = config.ImageReaderConfig{}
 			}
 			data := mediatest.PDFScanPages(2)
-			provider.mu.Lock()
-			provider.pageReplies = make(map[[32]byte]string)
+			provider.Mu.Lock()
+			provider.PageReplies = make(map[[32]byte]string)
 			for index, word := range []string{"first page", "SCANNEEDLE"} {
 				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
 				require.NoError(t, err)
-				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+				provider.PageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+				if tc.unreadable && index == 0 {
+					provider.PageReplies[sha256.Sum256(pixels)] = "not JSON"
+				}
 			}
-			provider.mu.Unlock()
+			provider.Mu.Unlock()
 			if tc.encrypted {
 				cfg.Media.PDFPasswordsFile = filepath.Join(t.TempDir(), "passwords")
 				require.NoError(t, os.Chmod(filepath.Dir(cfg.Media.PDFPasswordsFile), 0o700))
@@ -343,11 +267,11 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 				data, err = mediatest.EncryptPDF(t.Context(), data, "synthetic-password", "synthetic-owner", 128)
 				require.NoError(t, err)
 			}
-			stop, daemon := startImageReaderDaemonAt(t, root, cfg, reader)
+			stop, daemon := daemonservertest.StartImageReaderAt(t, root, cfg, reader)
 			defer stop()
 			addReaderPDF(t, data, "scan.pdf")
-			settleDaemon(t)
-			require.Zero(t, provider.photos.Load())
+			daemonservertest.Settle(t)
+			require.Zero(t, provider.Photos.Load())
 			plan, err := daemon.API().PlanPDFReader(t.Context())
 			require.NoError(t, err)
 			require.NotNil(t, plan.Enabled)
@@ -356,7 +280,7 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 				require.Empty(t, plan.Manager)
 			} else {
 				turnOnImageReader(t, daemon)
-				require.Zero(t, provider.photos.Load(), "photo consent does not send PDF pages")
+				require.Zero(t, provider.Photos.Load(), "photo consent does not send PDF pages")
 				plan, err = daemon.API().PlanPDFReader(t.Context())
 				require.NoError(t, err)
 				require.False(t, *plan.Enabled)
@@ -366,15 +290,39 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			plan, err = daemon.API().PlanPDFReader(t.Context())
 			require.NoError(t, err)
 			require.True(t, *plan.Enabled)
-			wakeDaemon(t)
-			settleDaemon(t)
-			require.EqualValues(t, 2, provider.photos.Load())
-			provider.mu.Lock()
-			require.NotEqual(t, provider.pages[0], provider.pages[1])
-			provider.mu.Unlock()
-			out, err := runCLI(t, "search", "SCANNEEDLE")
-			require.NoError(t, err)
+			daemonservertest.Wake(t)
+			daemonservertest.Settle(t)
+			require.EqualValues(t, 2, provider.Photos.Load())
+			provider.Mu.Lock()
+			require.NotEqual(t, provider.Pages[0], provider.Pages[1])
+			provider.Mu.Unlock()
+			out := mustCLI(t, "search", "SCANNEEDLE")
 			require.Contains(t, out, "scan.pdf")
+			if tc.unreadable {
+				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, 0, 5000, 1600)
+				require.NoError(t, err)
+				provider.Mu.Lock()
+				provider.PageReplies[sha256.Sum256(pixels)] = `{"text":"REPAIRED"}`
+				provider.Mu.Unlock()
+				daemonservertest.Wake(t)
+				daemonservertest.Settle(t)
+				require.EqualValues(t, 2, provider.Photos.Load(), "background work doesn't resend")
+
+				args := []string{"processing", "build", "/scans/scan.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+				build := func() {
+					var processingPlan api.ProcessingPlan
+					require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+					mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+					daemonservertest.Wake(t)
+					daemonservertest.Settle(t)
+				}
+				build()
+				require.EqualValues(t, 4, provider.Photos.Load(), "building again reads both pages")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+				build()
+				require.EqualValues(t, 4, provider.Photos.Load(), "a whole scan isn't read again")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+			}
 		})
 	}
 }
@@ -383,67 +331,61 @@ func addReaderPDF(t *testing.T, data []byte, name string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(path, data, 0600))
-	_, err := runCLI(t, "add", path, "--dest", "/scans")
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/scans")
 }
 
 func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "unused")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	if !packagetest.RunIsolated(t) {
+		return
+	}
+	provider := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "unused")
+	var heldClock atomic.Int64
+	provider.OnDown = func() { heldClock.CompareAndSwap(0, time.Now().UTC().UnixNano()) }
+	// Keep the failed pages waiting for a retry until after the search.
+	previousClock := daemonserver.RenditionWorkerClock
+	daemonserver.RenditionWorkerClock = func() time.Time {
+		if held := heldClock.Load(); held != 0 {
+			return time.Unix(0, held).UTC()
+		}
+		return time.Now().UTC()
+	}
+	t.Cleanup(func() { daemonserver.RenditionWorkerClock = previousClock })
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
+	stop, daemon := daemonservertest.StartImageReader(t, config.Default(), daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
 	addReaderPDF(t, mediatest.PDFScanPages(1), "first.pdf")
 	addReaderPDF(t, mediatest.PDFScanPages(2), "second.pdf")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	plan, err := daemon.API().PlanPDFReader(t.Context())
 	require.NoError(t, err)
-	provider.down.Store(true)
+	provider.Down.Store(true)
 	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
 	require.NoError(t, err)
-	wakeDaemon(t)
-	settleDaemon(t)
-	out, err := runCLI(t, "search", "ZZZMISSING", "--json")
-	require.NoError(t, err)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
+	require.NotZero(t, heldClock.Load(), "the provider must have received a request")
+	out := mustCLI(t, "search", "ZZZMISSING", "--json")
 	require.Contains(t, out, "indexing_pending")
 }
 
-func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
-	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	cfg := config.Default()
-	cfg.RetrievalProfiles[config.ImageReaderProfile] = config.RetrievalProfileConfig{LexicalLimit: 5, VectorLimit: 5}
-	stop, daemon := startImageReaderDaemon(t, cfg, managedReaderTable(managed.URL, "other-model"))
-	defer stop()
-	plan := planImageReader(t, daemon)
-	require.Nil(t, plan.Enabled, "no managed reader is offered")
-	require.Empty(t, plan.Manager)
-}
-
 func TestImageReaderDoesNotDescribeWhenProviderDoesNotAnswer(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
-	provider.down.Store(true)
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	provider := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "RECEIPT")
+	provider.Down.Store(true)
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
+	stop, daemon := daemonservertest.StartImageReader(t, config.Default(), daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
 	turnOnImageReader(t, daemon)
 	addReaderPhoto(t)
 	require.Zero(t, photosWithWord(t, daemon))
 }
 
-func TestInvalidImageReaderDoesNotStopDaemon(t *testing.T) {
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable("http://example.com:4100", "synthetic-vision"))
-	defer stop()
-	require.Nil(t, planImageReader(t, daemon).Enabled)
-}
-
 func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	var offset atomic.Int64
-	previousClock := processingServiceClock
-	processingServiceClock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
-	t.Cleanup(func() { processingServiceClock = previousClock })
-	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
-	provider.onProbe = func() { offset.Store(0) }
+	previousClock := daemonserver.ProcessingServiceClock
+	daemonserver.ProcessingServiceClock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { daemonserver.ProcessingServiceClock = previousClock })
+	provider := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "RECEIPT")
+	provider.OnProbe = func() { offset.Store(0) }
 	root := t.TempDir()
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
@@ -456,88 +398,83 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, file.Close())
 	}
-	reader := managedReaderTable(provider.URL, "synthetic-vision")
+	reader := daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision")
 	reader.CredentialEnv = ""
 	reader.CredentialFile = path
-	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), reader)
-	require.NotNil(t, planImageReader(t, daemon).Enabled)
-	writeSecret(imageReaderKey + "\n")
+	stop, daemon := daemonservertest.StartImageReaderAt(t, root, config.Default(), reader)
+	require.NotNil(t, daemonservertest.PlanImageReader(t, daemon).Enabled)
+	writeSecret(daemonservertest.ImageReaderKey + "\n")
 
 	value, err := config.ReadSecretFile(path)
 	require.NoError(t, err)
-	require.Equal(t, imageReaderKey, value)
+	require.Equal(t, daemonservertest.ImageReaderKey, value)
 	turnOnImageReader(t, daemon)
 	addReaderPhoto(t)
 	require.Equal(t, 1, photosWithWord(t, daemon))
 	stop()
 	require.NoError(t, os.Remove(path))
-	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), reader)
+	stop, daemon = daemonservertest.StartImageReaderAt(t, root, config.Default(), reader)
 	defer stop()
-	require.True(t, *planImageReader(t, daemon).Enabled)
+	require.True(t, *daemonservertest.PlanImageReader(t, daemon).Enabled)
 	addReaderPhoto(t)
 	require.Equal(t, 1, photosWithWord(t, daemon))
 	writeSecret("invalid token")
-	_, err = (environmentCredentialSecrets{files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
+	_, err = (modelruntime.EnvironmentCredentialSecrets{Files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
 	require.Error(t, err)
-	provider.token.Store("rotated-token")
+	provider.Token.Store("rotated-token")
 	require.NoError(t, os.WriteFile(path, []byte("rotated-token"), 0o600))
 	offset.Store(int64(2 * time.Minute))
-	wakeDaemon(t)
-	settleDaemon(t)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
 	require.Equal(t, 2, photosWithWord(t, daemon))
 
-	provider.token.Store("live-rotated-token")
+	provider.Token.Store("live-rotated-token")
 	require.NoError(t, os.WriteFile(path, []byte("live-rotated-token"), 0o600))
 	addReaderPhoto(t)
 	require.Equal(t, 3, photosWithWord(t, daemon))
 }
 
-func TestImageReaderRejectsMultilineCredential(t *testing.T) {
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", "first\nsecond")
-	provider := newReaderServer(t, imageReaderKey, "synthetic")
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
-	defer stop()
-	require.Nil(t, planImageReader(t, daemon).Enabled)
-}
-
-func startRetryingPDFReader(t *testing.T, failures int64) (*readerServer, string, string, func()) {
+func startRetryingPDFReader(t *testing.T, failures int64) (*daemonservertest.ReaderServer, string, string, func()) {
 	t.Helper()
-	previous := renditionWorkerClock
-	renditionWorkerClock = recordtime.Now
-	t.Cleanup(func() { renditionWorkerClock = previous; recordtime.Start(time.Time{}) })
-	provider := newReaderServer(t, imageReaderKey, "RETRYNEEDLE")
-	provider.failPages.Store(failures)
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	previous := daemonserver.RenditionWorkerClock
+	daemonserver.RenditionWorkerClock = recordtime.Now
+	t.Cleanup(func() { daemonserver.RenditionWorkerClock = previous; recordtime.Start(time.Time{}) })
+	provider := daemonservertest.NewReaderServer(t, daemonservertest.ImageReaderKey, "RETRYNEEDLE")
+	provider.FailPages.Store(failures)
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", daemonservertest.ImageReaderKey)
 	root := t.TempDir()
-	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	stop, daemon := daemonservertest.StartImageReaderAt(t, root, config.Default(), daemonservertest.ManagedReaderTable(provider.URL, "synthetic-vision"))
 	t.Cleanup(func() { stop() })
 	addReaderPDF(t, mediatest.PDFScanPages(2), "candidate.pdf")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	plan, err := daemon.API().PlanPDFReader(t.Context())
 	require.NoError(t, err)
 	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
 	require.NoError(t, err)
-	wakeDaemon(t)
-	settleDaemon(t)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
 	return provider, root, plan.ProfileFingerprint, stop
 }
 
 func advancePDFRetry(t *testing.T, delta time.Duration) {
 	t.Helper()
 	recordtime.Start(recordtime.Now().Add(delta))
-	wakeDaemon(t)
-	settleDaemon(t)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
 }
 
 func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
+	if !packagetest.RunIsolated(t) {
+		return
+	}
 	// Each job attempt makes up to three requests for the first page.
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
 	advancePDFRetry(t, 10*time.Second)
-	require.EqualValues(t, 6, provider.photos.Load())
+	require.EqualValues(t, 6, provider.Photos.Load())
 	advancePDFRetry(t, 10*time.Second)
-	require.EqualValues(t, 8, provider.photos.Load())
+	require.EqualValues(t, 8, provider.Photos.Load())
 	stop()
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var attempts int
@@ -546,14 +483,17 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 }
 
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
+	if !packagetest.RunIsolated(t) {
+		return
+	}
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
 	advancePDFRetry(t, 10*time.Second)
 	advancePDFRetry(t, 10*time.Second)
-	require.EqualValues(t, 9, provider.photos.Load())
+	require.EqualValues(t, 9, provider.Photos.Load())
 	advancePDFRetry(t, time.Minute)
-	require.EqualValues(t, 9, provider.photos.Load())
+	require.EqualValues(t, 9, provider.Photos.Load())
 	stop()
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	var state string
 	var attempts, heads int
@@ -563,12 +503,69 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	require.Equal(t, 3, attempts)
 	require.Zero(t, heads)
 	require.NoError(t, db.Close())
-	stop = startServe(t)
+	stop = daemonservertest.Start(t)
 	defer stop()
-	waitForDaemon(t, root)
-	settleDaemon(t)
-	require.EqualValues(t, 9, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
-	wakeDaemon(t)
-	settleDaemon(t)
-	require.EqualValues(t, 9, provider.photos.Load())
+	daemonservertest.WaitFor(t, root)
+	daemonservertest.Settle(t)
+	require.EqualValues(t, 9, provider.Photos.Load(), "restart leaves an exhausted PDF terminal")
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
+	require.EqualValues(t, 9, provider.Photos.Load())
+
+	args := []string{"processing", "build", "/scans/candidate.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+	var processingPlan api.ProcessingPlan
+	require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+	mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+	require.EqualValues(t, 11, provider.Photos.Load(), "building again reads both pages")
+	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
+}
+
+func TestPDFReaderManualConsent(t *testing.T) {
+	for _, model := range []string{"glm-ocr-lab/Qwen3-VL", scanModel} {
+		t.Run(model, func(t *testing.T) {
+			if !packagetest.RunIsolated(t) {
+				return
+			}
+			reader := daemonservertest.NewReaderServer(t, "synthetic-vision-key", "WORD")
+			cfg := separateReaderConfig(t, reader.URL, reader.URL, false)
+			scan := cfg.RenditionProfiles["vision-pdf-pages"]
+			descriptor, err := vision.Descriptor(document.PDFPagesProviderID, model, document.RenditionTrustOperatorNetwork)
+			require.NoError(t, err)
+			if model == scanModel {
+				// The released reader requested JSON even for GLM-OCR.
+				descriptor.Fingerprint = "b7b904492cf4c2cb928b2ec174e849c57a963966b8041a2fe59b9f088cb08b6c"
+			}
+			scan.Model, scan.DescriptorFingerprint = model, descriptor.Fingerprint
+			scan.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, reader.URL, scan.DeploymentFingerprint)
+			cfg.RenditionProfiles["vision-pdf-pages"] = scan
+			root := t.TempDir()
+			stop, _ := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
+			addReaderPDF(t, mediatest.PDFScanPages(1), "chosen.pdf")
+			addReaderPDF(t, mediatest.PDFScanPages(2), "private.pdf")
+			daemonservertest.Settle(t)
+			var plan api.ProcessingPlan
+			require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", "/scans/chosen.pdf", "--profile", "scans", "--json")), &plan))
+			mustCLI(t, "processing", "build", "/scans/chosen.pdf", "--profile", "scans", "--plan-fingerprint", plan.Fingerprint, "--consent")
+			daemonservertest.Wake(t)
+			daemonservertest.Settle(t)
+			stop()
+			stop, daemon := daemonservertest.StartImageReaderAt(t, root, cfg, config.ImageReaderConfig{})
+			defer stop()
+			daemonservertest.Settle(t)
+			status, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, reader.Photos.Load())
+			if model == scanModel {
+				require.NotNil(t, status.Enabled)
+				require.False(t, *status.Enabled)
+				old, err := cfg.ProcessingProfile("scans")
+				require.NoError(t, err)
+				_, pins, err := document.CanonicalProfile(old.Document)
+				require.NoError(t, err)
+				require.NotEqual(t, pins.Profile, status.ProfileFingerprint)
+			} else {
+				require.Nil(t, status.Enabled)
+			}
+		})
+	}
 }

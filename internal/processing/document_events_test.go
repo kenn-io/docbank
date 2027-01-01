@@ -10,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestF10CaptureUsesSourceFieldNotAnInventedKey(t *testing.T) {
@@ -18,6 +20,7 @@ func TestF10CaptureUsesSourceFieldNotAnInventedKey(t *testing.T) {
 	for _, value := range []struct{ namespace, source string }{
 		{"image.exif", "DateTimeOriginal"},
 		{"media.id3", "TDRC"},
+		{"media.id3", "TYER"},
 		{"media.container", "mvhd.CreationTime"},
 	} {
 		kind, ok := metadataDateKind(document.SourceMetadataFieldV1{
@@ -45,8 +48,7 @@ func TestAdaptersPreserveDistinctF10CapturedClaimsAndCalendarComponents(t *testi
 		timestampField("image.exif.gps_timestamp", "image.exif", "GPSTimeStamp", false,
 			"2020-01-02T03:04:06Z", "2020:01:02 03:04:06Z", "second", "utc"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	require.Equal(t, document.DocumentKind("image"), record.DocumentKind)
 	require.Len(t, record.Events, 4)
 
@@ -74,8 +76,7 @@ func TestAdaptersAnchorActorOnlyF10ClaimsToVaultRecorded(t *testing.T) {
 			Kind: document.SourceMetadataStringList, Strings: []string{ada, grace},
 		},
 	}})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	require.Len(t, record.Events, 1)
 	require.Equal(t, document.DateKind("vault_recorded"), record.Events[0].DateKind)
 	require.Equal(t, "docbank_observed", record.Events[0].ClaimBasis)
@@ -90,8 +91,7 @@ func TestAdaptersKeepActorOnlyBccWithoutASafePrimary(t *testing.T) {
 	input := canonicalDocumentEventInput(t, []document.SourceMetadataFieldV1{
 		stringField("email.bcc", "Bcc", true, "hidden@example.test"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	event := requireEventKind(t, record.Events, "vault_recorded")
 	require.Len(t, event.Actors, 1)
 	require.True(t, event.Actors[0].Sensitive)
@@ -111,8 +111,7 @@ func TestAdaptersRecoverRawEmailMinutePrecisionAndUnknownZone(t *testing.T) {
 		timestampField("email.sent", "email", "Date", false,
 			"2024-01-02T03:04:00Z", "Tue, 2 Jan 2024 03:04 -0000", "second", "utc"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	sent := requireEventKind(t, record.Events, "sent")
 	require.Equal(t, "2024-01-02T03:04", sent.DateValue)
 	require.Equal(t, document.EventPrecision("minute"), sent.Precision)
@@ -132,8 +131,7 @@ func TestAdaptersRecoverRawEmailMinutePrecisionAndUnknownZone(t *testing.T) {
 	named := input
 	named.Metadata.Fields[2] = timestampField("email.sent", "email", "Date", false,
 		"2024-01-02T03:04:00Z", "Tue, 2 Jan 2024 03:04 XYZ", "second", "utc")
-	record, _, err = DeriveDocumentEvents(named)
-	require.NoError(t, err)
+	record = mustDocumentEvents(t, named)
 	sent = requireEventKind(t, record.Events, "sent")
 	require.Equal(t, document.EventTimezoneKind("named"), sent.TimezoneKind)
 	require.Equal(t, "XYZ", sent.ZoneText)
@@ -160,8 +158,7 @@ func TestAdaptersDeriveRetainedRawDatesFromExtractor(t *testing.T) {
 			require.NoError(t, err)
 			input := canonicalDocumentEventInput(t, metadata.Fields)
 			input.Target.MIMEType = test.mime
-			record, _, err := DeriveDocumentEvents(input)
-			require.NoError(t, err)
+			record := mustDocumentEvents(t, input)
 			event := requireEventKind(t, record.Events, test.kind)
 			require.Equal(t, test.raw, event.RawValue)
 			require.Equal(t, test.value, event.DateValue)
@@ -182,8 +179,7 @@ func TestAdaptersUseRFCEmailYearPivot(t *testing.T) {
 				timestampField("email.sent", "email", "Date", false,
 					"2068-01-02T03:04:05Z", "2 Jan "+test.rawYear+" 03:04 +0000", "second", "utc"),
 			})
-			record, _, err := DeriveDocumentEvents(input)
-			require.NoError(t, err)
+			record := mustDocumentEvents(t, input)
 			require.Equal(t, test.year+"-01-02T03:04", requireEventKind(t, record.Events, "sent").DateValue)
 		})
 	}
@@ -194,14 +190,14 @@ func TestAdaptersClassifyUnindexableProvenanceTimeAsUnavailable(t *testing.T) {
 	input := documentEventInput("text/plain", nil)
 	bound := boundDocumentEventInput(input.Target.ContentVersionID, 0)
 	bound.OriginalMTime = new("0000-01-02T03:04:05Z")
-	input.Bindings = []store.BoundProvenanceEventInput{bound}
+	input.Bindings = []peoplestore.BoundProvenanceEventInput{bound}
 	_, _, err := DeriveDocumentEvents(input)
-	require.ErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 
 	input.Bindings[0].OriginalMTime = new("invalid")
 	_, _, err = DeriveDocumentEvents(input)
 	require.Error(t, err)
-	require.NotErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+	require.NotErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 }
 
 func TestAdaptersRawEmailSuccessOwnsInvalidNormalizedError(t *testing.T) {
@@ -212,8 +208,7 @@ func TestAdaptersRawEmailSuccessOwnsInvalidNormalizedError(t *testing.T) {
 		timestampField("email.sent", "email", "Date", false,
 			"not-a-timestamp", "Tue, 2 Jan 2024 03:04 -0000", "second", "utc"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	require.Empty(t, record.Diagnostics)
 
 	sent := requireEventKind(t, record.Events, "sent")
@@ -260,8 +255,7 @@ func TestAdaptersRecoverCanonicalLegacyRawEmailClaims(t *testing.T) {
 				timestampField("email.sent", "email", "Date", false,
 					test.normalized, test.raw, "second", "utc"),
 			})
-			record, _, err := DeriveDocumentEvents(input)
-			require.NoError(t, err)
+			record := mustDocumentEvents(t, input)
 			sent := requireEventKind(t, record.Events, "sent")
 			require.Equal(t, test.dateValue, sent.DateValue)
 			require.Equal(t, test.precision, sent.Precision)
@@ -309,8 +303,7 @@ func TestAdaptersRejectUnsupportedRawEmailWithoutNormalizedFallback(t *testing.T
 		timestampField("email.sent", "email", "Date", false,
 			"2024-01-02T03:04:05Z", "unsupported raw date", "second", "utc"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	require.Len(t, record.Events, 1)
 	require.Equal(t, document.DateKind("vault_recorded"), record.Events[0].DateKind)
 	require.Len(t, record.Diagnostics, 1)
@@ -325,8 +318,7 @@ func TestAdaptersIgnoreLongNonActorEmailMetadataForActorBounds(t *testing.T) {
 		timestampField("email.sent", "email", "Date", false,
 			"2024-01-02T03:04:00Z", "Tue, 2 Jan 2024 03:04 -0000", "second", "utc"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	require.Equal(t, "2024-01-02T03:04", requireEventKind(t, record.Events, "sent").DateValue)
 }
 
@@ -337,12 +329,11 @@ func TestAdaptersEnforceCombinedEventAndActorBoundsBeforeAppending(t *testing.T)
 			timestampField("created", "pdf.info", "CreationDate", false,
 				"2024-01-02", "D:20240102", "date", "omitted"),
 		})
-		input.Bindings = make([]store.BoundProvenanceEventInput, document.MaxDocumentEvents-2)
+		input.Bindings = make([]peoplestore.BoundProvenanceEventInput, document.MaxDocumentEvents-2)
 		for index := range input.Bindings {
 			input.Bindings[index] = boundDocumentEventInput(input.Target.ContentVersionID, index)
 		}
-		record, _, err := DeriveDocumentEvents(input)
-		require.NoError(t, err)
+		record := mustDocumentEvents(t, input)
 		require.Len(t, record.Events, document.MaxDocumentEvents)
 	})
 
@@ -351,12 +342,12 @@ func TestAdaptersEnforceCombinedEventAndActorBoundsBeforeAppending(t *testing.T)
 			timestampField("created", "pdf.info", "CreationDate", false,
 				"2024-01-02", "D:20240102", "date", "omitted"),
 		})
-		input.Bindings = make([]store.BoundProvenanceEventInput, document.MaxDocumentEvents-1)
+		input.Bindings = make([]peoplestore.BoundProvenanceEventInput, document.MaxDocumentEvents-1)
 		for index := range input.Bindings {
 			input.Bindings[index] = boundDocumentEventInput(input.Target.ContentVersionID, index)
 		}
 		_, _, err := DeriveDocumentEvents(input)
-		require.ErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+		require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 	})
 
 	t.Run("claim byte one over", func(t *testing.T) {
@@ -365,15 +356,14 @@ func TestAdaptersEnforceCombinedEventAndActorBoundsBeforeAppending(t *testing.T)
 		input := documentEventInput("message/rfc822", []document.SourceMetadataFieldV1{
 			stringField("email.to", "To", false, boundary),
 		})
-		_, _, err := DeriveDocumentEvents(input)
-		require.NoError(t, err)
+		mustDocumentEvents(t, input)
 
 		claim := strings.Repeat("x", document.MaxDocumentEventActorClaimBytes+1)
 		input = documentEventInput("message/rfc822", []document.SourceMetadataFieldV1{
 			stringField("email.to", "To", false, claim),
 		})
-		_, _, err = DeriveDocumentEvents(input)
-		require.ErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+		_, _, err := DeriveDocumentEvents(input)
+		require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 	})
 
 	t.Run("actor boundary and one over", func(t *testing.T) {
@@ -390,7 +380,7 @@ func TestAdaptersEnforceCombinedEventAndActorBoundsBeforeAppending(t *testing.T)
 			if actorCount == document.MaxDocumentEventActors {
 				require.NoError(t, err)
 			} else {
-				require.ErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+				require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 			}
 		}
 	})
@@ -407,7 +397,7 @@ func TestAdaptersClassifyAggregateTextBoundAsUnavailable(t *testing.T) {
 
 	_, _, err := DeriveDocumentEvents(input)
 	require.ErrorContains(t, err, "document event text is longer")
-	require.ErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 }
 
 func TestAdaptersClassifyFinalCanonicalByteBoundAsUnavailable(t *testing.T) {
@@ -424,7 +414,7 @@ func TestAdaptersClassifyFinalCanonicalByteBoundAsUnavailable(t *testing.T) {
 
 	_, _, err := DeriveDocumentEvents(input)
 	require.ErrorContains(t, err, "document events are longer")
-	require.ErrorIs(t, err, store.ErrDocumentEventEvidenceUnavailable)
+	require.ErrorIs(t, err, peoplestore.ErrDocumentEventEvidenceUnavailable)
 }
 
 func TestAdaptersDoNotDiscloseSensitiveTimestampFailuresInDiagnostics(t *testing.T) {
@@ -437,8 +427,7 @@ func TestAdaptersDoNotDiscloseSensitiveTimestampFailuresInDiagnostics(t *testing
 		timestampField("modified", "pdf.info", "HiddenDate", true,
 			"not-a-date", "private raw date", "date", "omitted"),
 	})
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	require.NotEmpty(t, requireEventKind(t, record.Events, "created").EventID,
 		"an invalid field must not delete known claims")
 	require.Len(t, record.Diagnostics, 1)
@@ -464,8 +453,8 @@ func TestAdaptersPreferEmbeddedModifiedClaimOverObservedFilesystemMTime(t *testi
 		timestampField("modified", "pdf.info", "ModDate", false,
 			"2023-06-07", "D:20230607", "date", "omitted"),
 	})
-	input.Bindings = []store.BoundProvenanceEventInput{{
-		Binding: store.ProvenanceVersionBinding{
+	input.Bindings = []peoplestore.BoundProvenanceEventInput{{
+		Binding: vaultrecord.ProvenanceVersionBinding{
 			ProvenanceIdentity: testDigest("provenance"),
 			ContentVersionID:   input.Target.ContentVersionID,
 			ObservedAt:         "2024-01-02T03:04:06Z",
@@ -474,8 +463,7 @@ func TestAdaptersPreferEmbeddedModifiedClaimOverObservedFilesystemMTime(t *testi
 		OriginalMTime: &mtime, IngestStartedAt: "2024-01-02T03:04:04Z",
 		EvidenceSHA256: testDigest("binding"),
 	}}
-	record, _, err := DeriveDocumentEvents(input)
-	require.NoError(t, err)
+	record := mustDocumentEvents(t, input)
 	var sourceModified, observedModified document.DocumentEventV1
 	for _, event := range record.Events {
 		if event.DateKind != "modified" {
@@ -493,15 +481,15 @@ func TestAdaptersPreferEmbeddedModifiedClaimOverObservedFilesystemMTime(t *testi
 	require.Equal(t, sourceModified.EventID, primary.EventID)
 }
 
-func documentEventInput(mimeType string, fields []document.SourceMetadataFieldV1) store.DocumentEventEvidenceSnapshot {
-	return store.DocumentEventEvidenceSnapshot{
+func documentEventInput(mimeType string, fields []document.SourceMetadataFieldV1) peoplestore.DocumentEventEvidenceSnapshot {
+	return peoplestore.DocumentEventEvidenceSnapshot{
 		VaultUID: "00000000-0000-4000-8000-000000000001",
-		Target: store.DocumentEventTarget{
+		Target: peoplestore.DocumentEventTarget{
 			ContentVersionID: "00000000-0000-4000-8000-000000000002",
 			NodeID:           7, BlobHash: testDigest("blob"), Size: 42, MIMEType: mimeType,
 			RecordedAt: "2025-02-03T04:05:06.123456789Z", InputEpoch: 3, InputRevision: 4,
 		},
-		MetadataGeneration: store.SourceMetadataGeneration{
+		MetadataGeneration: photostore.SourceMetadataGeneration{
 			GenerationID: "meta-generation", SourceSHA256: testDigest("blob"),
 			ContractVersion:      document.SourceMetadataContractV1,
 			ExtractorFingerprint: testDigest("extractor"), Checksum: testDigest("metadata"),
@@ -510,14 +498,14 @@ func documentEventInput(mimeType string, fields []document.SourceMetadataFieldV1
 			ContractVersion: document.SourceMetadataContractV1,
 			Fields:          fields, Warnings: []document.SourceMetadataWarningV1{},
 		},
-		Bindings: []store.BoundProvenanceEventInput{}, InputsSHA256: testDigest("inputs"),
+		Bindings: []peoplestore.BoundProvenanceEventInput{}, InputsSHA256: testDigest("inputs"),
 	}
 }
 
 func canonicalDocumentEventInput(
 	t *testing.T,
 	fields []document.SourceMetadataFieldV1,
-) store.DocumentEventEvidenceSnapshot {
+) peoplestore.DocumentEventEvidenceSnapshot {
 	t.Helper()
 	input := documentEventInput("message/rfc822", fields)
 	canonical, checksum, err := document.MarshalSourceMetadataV1(input.Metadata)
@@ -531,10 +519,10 @@ func canonicalDocumentEventInput(
 	return input
 }
 
-func boundDocumentEventInput(versionID string, index int) store.BoundProvenanceEventInput {
+func boundDocumentEventInput(versionID string, index int) peoplestore.BoundProvenanceEventInput {
 	observed := "2024-01-02T03:04:05Z"
-	return store.BoundProvenanceEventInput{
-		Binding: store.ProvenanceVersionBinding{
+	return peoplestore.BoundProvenanceEventInput{
+		Binding: vaultrecord.ProvenanceVersionBinding{
 			ProvenanceIdentity: testDigest(fmt.Sprintf("provenance-%d", index)),
 			ContentVersionID:   versionID, ObservedAt: observed, BasisRef: "test",
 		},
@@ -604,4 +592,17 @@ func TestLegacyEmailDateCommentComma(t *testing.T) {
 		_, ok := rawEmailDateEvent(tc.raw)
 		require.Equal(t, tc.want, ok, tc.raw)
 	}
+}
+
+func TestAdaptersCombinedExifCapture(t *testing.T) {
+	t.Parallel()
+	field := timestampField("created", "image.exif", "DateTimeOriginal", false, "2024-06-02T00:30:00.25+02:00", "2024:06:02 00:30:00", "fraction", "offset")
+	field.Value.Timestamp.Offset = "+02:00"
+	record := mustDocumentEvents(t, documentEventInput("image/jpeg", []document.SourceMetadataFieldV1{field}))
+	event := requireEventKind(t, record.Events, "captured")
+	require.Equal(t, "2024-06-02T00:30:00.25", event.DateValue)
+	require.Equal(t, 2, event.FractionDigits)
+	require.Equal(t, "+02:00", event.ZoneText)
+	require.NotNil(t, event.OffsetSeconds)
+	require.Equal(t, 7200, *event.OffsetSeconds)
 }

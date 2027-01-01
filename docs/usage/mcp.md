@@ -8,7 +8,7 @@ description: Connect a local MCP client to Docbank's read-mostly document tools 
 
 Docbank provides a read-mostly Model Context Protocol (MCP) server for local
 agents, built on the official Go SDK at
-`github.com/modelcontextprotocol/go-sdk` v1.8.0. It supports MCP `2026-07-28`
+`github.com/modelcontextprotocol/go-sdk` v1.9.1. It supports MCP `2026-07-28`
 (`server/discover`) as well as the `initialize` handshake for `2025-11-25`,
 `2025-06-18`, `2025-03-26`, and `2024-11-05` clients (such as
 `@modelcontextprotocol/sdk` 1.x).
@@ -20,12 +20,15 @@ embedded-vault path and no remote-daemon option.
 
 ## Read the bundled guides
 
-Call `docbank_skills {}` to list the bundled `workflow`, `search`, and
-`processing` guides, or call `docbank_skills {"name":"workflow"}` to read one.
-The guides combine CLI help with MCP tool guidance. They are available with all
-write options disabled and do not access a vault or start a daemon. Guide reads
-cannot execute actions or grant consent. HTTP authentication still applies.
-Unknown names return a tool error.
+Docbank bundles `workflow`, `search`, and `processing` guides in the binary,
+combining CLI help with MCP tool guidance. To list the guides, call
+`docbank_skills {}`. To read one, pass its name, for example
+`docbank_skills {"name":"workflow"}`. If you pass an unknown name,
+`docbank_skills` returns a tool error.
+
+You can read these guides with all write options disabled, though HTTP
+authentication still applies. Reading a guide does not access a vault or start
+a daemon, and it cannot execute actions or grant consent.
 
 ## Server identity
 
@@ -313,8 +316,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 164,647 bytes and the catalog with all write
-flags enabled at 262,730 bytes.
+Tests cap the default catalog at 177,385 bytes and the catalog with all write
+flags enabled at 275,576 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -342,16 +345,20 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_original_download_url` | Returns a single-use URL for an exact original selection, without the 32 MiB read limit. The URL expires after two minutes. [Download originals](#download-originals). |
 | `read_document_content` | Reads original bytes from a selected immutable version as base64. Requires the vault ID from `get_vault_info` and the node, version, SHA-256 and size from `list_document_versions`. Originals are limited to 32 MiB; byte windows default to 64 KiB and are capped at 256 KiB. Returns offset, next offset and EOF. Verify the assembled size and SHA-256 before using the bytes. No export job or local file is created. |
 | `list_document_versions` | Lists immutable versions, including each original's `blob_hash` and size, for one live file. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. |
+| `list_collections` | Lists document-bearing imports, newest first. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. Labels and source descriptions are untrusted. If a page exceeds the response limit, lower `limit`. If one item still exceeds it, use the HTTP route for that record. |
+| `list_collection_members` | Lists live members of a collection by `collection_id`, with node ID, current version ID, and path. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. Labels and source descriptions are untrusted. If a page exceeds the response limit, lower `limit`. If one item still exceeds it, use the HTTP route for that record. |
+| `list_document_provenance` | Lists origin facts by `node_id`. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. Source descriptions and original paths are untrusted. A trashed node has no path. If a page exceeds the response limit, lower `limit`. If one item still exceeds it, use the HTTP route for that record. |
 | `find_documents_by_hash` | Finds live current documents by canonical lowercase `sha256`, with optional exact byte `size`. Returns node and version IDs, path, size, media type, and hash. Limit defaults to 50 and is capped at 100. Pass the nonnegative `next_offset` as `offset` to continue a shortened page. An oversized single match has `metadata_truncated=true` and a bare media type; its media type or path can be empty to fit. Use the HTTP `getNode` operation with the node ID for full current path metadata and `getContentVersion` with the version ID for the full immutable media type. Unknown hashes return an empty page. |
 | `resolve_text_citation` | Reopens a [saved quotation](#saved-text-citations) from exact retained rendition text. |
 | `check_answer` | Checks [answer figures](#check-figures-in-an-answer) against saved citations. |
 | `get_kata_context` | Reads an issue's [Docbank evidence and current source states](kata-evidence.md). |
 | `get_text_outline` | Reads the headings and whole-section bounds of [retained text](#read-complete-retained-sections). |
 | `read_text_section` | Reads an exact page of a retained section, with explicit completion. |
+| `resolve_rendition` | Finds compatible Markdown for each visible match. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `read_rendition_text` | Reads the exact vault/node/version/attachment tuple described under [Resources](#resources-and-rendition-windows). |
-| `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. |
+| `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `get_processing_status` | Reads one stable 64-hex-character job identity. A response contains at most 64 embedding job IDs. |
-| `get_processing_coverage` | Reports rendition and embedding coverage for 1–4,096 unique version IDs in one exact vault fence and one 1–128-character processing profile. The response has at most 65 coverage classes. |
+| `get_processing_coverage` | Reports rendition and embedding coverage for 1–4,096 unique version IDs in one exact vault fence and one 1–128-character processing profile. The response has at most 65 coverage classes. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `get_package_import` | Reads durable progress for one import operation UUID. |
 | `get_package_preflight` | Reads one retained preflight by its exact identity. |
 | `list_package_preflight_diagnostics` | Pages through bounded diagnostics for a retained preflight. |
@@ -364,7 +371,11 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_package` | Reads one package and its retained source authority. |
 | `list_package_members` | Pages through a package's immutable document occurrences. |
 | `get_package_record` | Reads one immutable sender row by its package-scoped record key. |
-| `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
+| `lookup_bates_label` | Finds bounded matches for an exact received or assigned label. A match may have no package. |
+| `list_bates_namespaces` | Pages through Bates label namespaces (a prefix, suffix, and number width). Limit defaults to 100 and is capped at 250; pass `next_cursor` as `cursor` to continue. |
+| `preview_bates_stamp` | Shows the labels one sealed snapshot would get from `namespace_id` and `start_at`, up to 250 pages. Reserves and stamps nothing. |
+| `get_bates_allocation` | Reads one reserved or committed number range and its page labels by `allocation_id`. |
+| `list_bates_exports` | Pages through verified Bates PDF receipts. Limit defaults to 100 and is capped at 250; pass `next_after` as `after` to continue. |
 | `get_photo_faces` | Reads up to 100 face boxes and depicted-person assertions per page, plus canonical `people` with `person_id`, `display_name`, and `state` for that page. Pages shrink together to fit the response byte limit. Pass `next_offset` as `offset` to continue. |
 | `get_photo_asset` | Reads one photo asset by asset UUID or positive node ID. Returns the selected display source, `total_files`, `file_offset`, and a page of complete file decisions. Pass `next_file_offset` as `file_offset` to continue. Pages are live; restart if the asset revision or a member's file revision changes. |
 
@@ -389,6 +400,16 @@ Starting the server with `--allow-kata-writes` adds this write tool:
 | Tool | Contract and important bounds |
 | --- | --- |
 | `cite_kata_evidence` | Quotes up to 1,000 Unicode code points from a verified document passage into a new or existing [Kata issue](kata-evidence.md). |
+
+Starting the server with `--allow-package-writes` adds these write tools, along
+with the [package write tools](#optional-package-writes):
+
+| Tool | Contract and important bounds |
+| --- | --- |
+| `ensure_bates_namespace` | Creates or finds the namespace with an exact `prefix`, `padding`, and optional `suffix`. |
+| `reserve_bates_range` | Reserves one number range for a sealed snapshot and reviewed recipe without stamping files. Reuse `operation_id` to retry. |
+| `publish_bates_export` | Publishes one verified Bates PDF from a reserved `allocation_id` and the same recipe, up to 250 pages. |
+| `export_load_file_package` | Writes one verified load-file package from a `snapshot_id` to `destination_path` on the MCP host. `overwrite` must be stated. |
 
 Starting the server with `--allow-photo-edits` adds these write tools:
 
@@ -494,8 +515,8 @@ does not tell you which one produced the matching text.
 An unknown profile returns `processing_profile_unavailable` along with the
 available names. When no query binding is attempted, `hybrid` and profile-free
 `auto` return lexical results with `actual_mode: lexical` and setup guidance in
-`skipped_reasons`, naming another query-capable profile or recommending
-`docbank processing local` when none exists. An unknown binding returns
+`skipped_reasons`, naming another query-capable profile or saying that search by
+meaning is off when none exists. An unknown binding returns
 `not_found`. Selecting an image binding with `hybrid` returns keyword results
 and names a usable text-query binding when the profile has one; with `semantic`,
 the same selection returns `semantic_unavailable` and names that text-query
@@ -590,9 +611,10 @@ The tool uses lexical search, so it needs no embedding provider. It rejects
 
 `find_conflicts` compares money in the same currency, percentages written as `%`
 or `percent`, and durations in the same unit from minutes through years.
-Sentences must match exactly after lowercasing, collapsing whitespace, and
-masking the figure and its unit, and each sentence must contain exactly one
-figure. A second figure, including a date, makes the sentence ambiguous. The
+Percentages keep their sign, so `-7%` conflicts with `7%`; `±` percentages and
+signed money or durations are not compared. Sentences must match exactly after
+lowercasing, collapsing whitespace, and masking the figure and its unit, and
+each sentence must contain exactly one figure. A second figure, including a date, makes the sentence ambiguous. The
 text outside the figure and its unit must contain at least one letter. Headings,
 titles, and neighbouring paragraphs sit outside the match, so sentences that
 differ only in that context can appear as conflicts to inspect. List items
@@ -738,6 +760,42 @@ document and select its version again. A missing node or a version owned by
 another node returns `not_found`. Renaming a document does not invalidate its
 selected original.
 
+## Find existing Markdown
+
+Use `resolve_rendition` to find the Markdown Docbank already has for a file
+without starting processing. The tool reads catalog metadata only and never
+schedules work.
+
+Call `resolve_rendition` with `profile` and one of two selectors:
+
+- **By version.** Pass `node_id` and `content_version_id`.
+- **By hash.** Pass `sha256` and `size` in bytes.
+
+Hash lookups also accept `limit` (from 1 to 100, default 20) and
+`after_node_id`; those paging parameters work only with a hash lookup.
+Non-final pages contain `limit` items and include `next_after_node_id`, which
+is present only when more items remain. Pass `next_after_node_id` as
+`after_node_id` on the next call until `next_after_node_id` is absent.
+
+Each match reports one of four states:
+
+- `ready`: The selected version has its own attachment. To read the Markdown
+  with `read_rendition_text`, map the reference's `vault_uid` to `vault_id` and
+  `rendition_attachment_id` to `attachment_id`, keeping the same node and
+  version. Check `completeness` and `warnings` for partial conversions. Warning
+  lists are bounded, and a final `warnings_truncated` entry marks an incomplete
+  list.
+- `processing`: Wait for the job.
+- `missing`: The selected version does not have its own attachment. A later
+  copy stays `missing` until you explicitly call `start_processing` to attach
+  the existing compatible build.
+- `stale`: The version is no longer the current one. Select the newer version.
+
+`read_rendition_text` checks the vault, node, version, and attachment tuple,
+while only HTTP `POST /api/v1/evidence/windows` checks all seven reference
+fields. Hidden and absent sources look the same, and Docbank refuses reads of
+revoked media. Check access in the source application before each read.
+
 ## Resources and rendition windows
 
 `resources/list` is intentionally empty. `list_documents`, `search_documents`,
@@ -774,18 +832,25 @@ windows as resource-not-found errors and are capped at 1 MiB.
 
 ## Approved answers
 
-Call `match_answer_cards` before raw passage search. On `matched`, answer from
-the returned card and show its source quotes. On `no_match`, use
-`search_documents`. Raw search results under the card root are card text, not
-independent evidence for an answer.
+Before running a raw passage search, call `match_answer_cards` to check whether
+an approved card already answers the question. The tool returns a `status` of
+`matched` or `no_match`:
 
-This default read-only tool shares the [CLI matcher](../cli-reference.md#docbank-cards-match).
-Only approved, unchanged cards with current live sources and resolvable quotes
-can match. Results carry a private cache scope. Source freshness and card
-identity are checked live on every call as sequential observations, not an
-atomic snapshot. A `card_limit` failure returns no partial answers; narrow the
-root and retry. Approval remains an owner-directed
-[CLI operation](../cli-reference.md#docbank-cards-approve).
+- If `status` is `matched`, answer from the returned card and show its source
+  quotes.
+- If `status` is `no_match`, use `search_documents` instead.
+
+Raw search results under the card root are card text, not independent evidence
+for an answer.
+
+`match_answer_cards` is a default read-only tool that shares the
+[CLI matcher](../cli-reference.md#docbank-cards-match). Only approved,
+unchanged cards with current live sources and resolvable quotes can match, and
+results carry a private cache scope. On every call, Docbank checks source
+freshness and card identity live as sequential observations, not an atomic
+snapshot. If a request exceeds a bound, the tool returns `card_limit` with no
+partial answers; narrow the root and retry. Approving cards remains an
+owner-directed [CLI operation](../cli-reference.md#docbank-cards-approve).
 
 ## Saved text citations
 
@@ -1008,79 +1073,87 @@ for that case.
 
 ## Prepare a retained PDF for review
 
-With `--allow-package-writes`, `prepare_native_pdf` saves the same preparation
-JSON as `docbank redaction prepare --json`. Use `get_vault_info` for `vault_id`
-and `list_document_versions` for `node_id`, `content_version_id`, `blob_hash`
-and `size`. Supply the version explicitly, even for the current PDF.
-`destination_path` is an absolute path on the MCP host, outside the Docbank
-data directory. Choose a new file name such as `PRIVATE-preparation.json`.
+With `--allow-package-writes` enabled, use `prepare_native_pdf` to save the
+same preparation JSON as `docbank redaction prepare --json`. Get `vault_id`
+from `get_vault_info`, and get `node_id`, `content_version_id`, `blob_hash`,
+and `size` from `list_document_versions`. Supply the version explicitly, even
+for the current PDF. Set `destination_path` to an absolute path on the MCP host
+outside the Docbank data directory, using a new file name such as
+`PRIVATE-preparation.json`; the tool refuses to replace an existing file.
 
-The result gives the saved file's size and SHA-256, its source and map
-identities, and each page's UTF-8 byte span and coverage-gap counts. The file
-contains unredacted text. Handle it like the original PDF and use it with
-explicit masks in [the CLI resolver](document-processing.md#review-and-render-a-native-pdf).
-Ordered gaps need covering masks. Unordered gaps need whole-page masks.
+The result returns the saved file's size and SHA-256, its source and map
+identities, and each page's UTF-8 byte span and coverage-gap counts. The saved
+file contains unredacted text; handle it like the original PDF. Use the
+preparation file with explicit masks in
+[the CLI resolver](document-processing.md#review-and-render-a-native-pdf).
+Ordered gaps need covering masks, and unordered gaps need whole-page masks.
 
 Preparation uses the daemon's configured Linux amd64 page runtime and its
-60-second request deadline. Refresh the selection after
-`redaction_selection_changed`. After a lost reply, inspect the destination
-before retrying. `published_durability_unknown` and `cleanup_failed` describe
-problems after saving. The destination still names the saved file.
+60-second request deadline. If you receive `redaction_selection_changed`,
+refresh the selection. If a reply is lost, inspect the destination before
+retrying. `published_durability_unknown` and `cleanup_failed` report problems
+after the file is already saved, and the destination still names the saved
+file.
 
 ## Resolve explicit PDF masks
 
-With `--allow-package-writes`, use `resolve_native_pdf` to save a private review
-or a mask expansion proposal. Supply `vault_id` from the preparation receipt
-or `get_vault_info`, and three absolute paths on the MCP host.
-`preparation_path` and `masks_path` name existing inputs. `destination_path`
-names a new file outside the Docbank data directory. Use a neutral name such as
-`PRIVATE-resolution.json` until you know which result it contains.
+With `--allow-package-writes` enabled, use `resolve_native_pdf` to resolve
+explicit masks and save either a private review or a mask expansion proposal.
+Pass `vault_id` (from the preparation receipt or `get_vault_info`) along with
+three absolute paths on the MCP host: `preparation_path` and `masks_path` for
+the existing input files, and `destination_path` for a new file outside the
+Docbank data directory. Choose a neutral name such as
+`PRIVATE-resolution.json` until you know which result the file holds. The tool
+refuses to replace an existing file.
 
-- `outcome: review` gives you the saved review and its `review_sha256`. Use the
+When the call saves a file, the reply carries a receipt with the saved file's
+size and `sha256`, and reports one of two outcomes:
+
+- `outcome: review`: Saves the review and returns its `review_sha256`. Use the
   review with its original preparation and masks for CLI reservation.
-- `outcome: expansion_required` saves the complete proposal. Inspect it, edit
-  your masks explicitly, and call the tool with a new destination. A proposal
-  cannot be used as a review.
+- `outcome: expansion_required`: Saves the complete proposal without a
+  `review_sha256`. Inspect the proposal, edit your masks explicitly, and call
+  `resolve_native_pdf` with a new destination. You cannot use a proposal as a
+  review.
 
-Both receipts include the saved file size and `sha256`. The private files can
-contain text or geometry from the original. The tool reply carries the receipt.
-A coverage refusal such as `mapping_incomplete` produces no file. Cover ordered
-gaps with masks and unordered gaps with whole-page masks.
+The private files can contain text or geometry from the original. A coverage
+refusal such as `mapping_incomplete` saves no file. Cover ordered gaps with
+masks and unordered gaps with whole-page masks.
 
-The daemon rechecks the original with its Linux amd64 page runtime. Resolve
-shares the daemon's native PDF slot and has a 60-second daemon deadline. After
-an interrupted reply, inspect the destination before retrying. The tool does
-not replace an existing file. Reservation and retention consent remain in the
-operator workflow.
+The daemon rechecks the original using its Linux amd64 page runtime. Resolution
+shares the daemon's native PDF slot and has a 60-second daemon deadline. If a
+reply is interrupted, inspect the destination before retrying. Reservation and
+retention consent remain in the operator workflow.
 
 ## Deliver a reviewed PDF without Bates numbers
 
-With `--allow-package-writes`, call `render_native_pdf` with `vault_id` and
-four absolute paths on the MCP host. Use the same `preparation_path`,
-`masks_path`, and `review_path` from resolution. Choose a new
-`destination_path` outside the Docbank data directory. If your review uses an
-older writer, resolve the masks again before rendering.
+With `--allow-package-writes` enabled, use `render_native_pdf` to render a
+reviewed PDF and save a ZIP containing `redacted.pdf`, `redacted.txt`, and
+`receipt.json`. Pass `vault_id` and four absolute paths on the MCP host: the
+same `preparation_path`, `masks_path`, and `review_path` from resolution, plus
+a new `destination_path` outside the Docbank data directory. If your review
+uses an older writer, resolve the masks again before rendering.
 
-The daemon renders the exact reviewed version. MCP independently checks the
-PDF against the reviewed masks and text before saving the ZIP. It reports
+First, the daemon renders the exact reviewed version. Next, the MCP process
+independently checks the PDF against the reviewed masks and text before saving
+the ZIP; if the check fails, nothing is saved. On success, the reply reports
 `verification: "masks_and_text"`, the review SHA-256, and the saved ZIP's size
-and SHA-256. The ZIP holds `redacted.pdf`, `redacted.txt`, and `receipt.json`.
-Keep the private input files separate. The check cannot compare unmasked
-pixels with the original or identify who approved the review.
+and SHA-256. Keep the private input files separate. The check cannot compare
+unmasked pixels with the original or identify who approved the review.
 
-Use stdio for long calls. Standalone HTTP cancels the request after two
-minutes. The whole operation can hold the shared MCP full-check slot for up
-to 20 minutes. During that time, reviewed `export_bates_file` and
-`export_recipient_package` calls return `redaction_busy`. The daemon renders
-and transfers for up to ten minutes. The local check can take another ten
-minutes within the overall cap. It can keep a 512 MiB PDFium allocation for
-the life of the MCP process. The 1 GiB verifier memory ceiling counts the
-whole MCP process.
+For long calls, use stdio; standalone HTTP cancels requests after two minutes.
+The whole operation can hold the shared MCP full-check slot for up to 20
+minutes. Because of that shared slot, reviewed `export_bates_file` and
+`export_recipient_package` calls return `redaction_busy` while a render is
+running. Within the 20-minute cap, the daemon renders and transfers for up to
+ten minutes, and the local check can take another ten minutes. The local check
+can keep a 512 MiB PDFium allocation for the life of the MCP process, and the
+1 GiB verifier memory ceiling counts the whole MCP process.
 
-After a lost reply, check the destination first. If the ZIP exists, use
+If a reply is lost, check the destination first. If the ZIP exists, run
 `docbank redaction verify` with the three original input files before handing
-it off. The tool refuses to replace an existing file. A fresh request can
-render again. For retained, numbered delivery, use an operator reservation
+the ZIP off. The tool refuses to replace an existing file, and a fresh request
+can render again. For retained, numbered delivery, use an operator reservation
 and the next workflow.
 
 ## Publish a reserved numbered PDF

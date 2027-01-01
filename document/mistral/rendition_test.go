@@ -69,7 +69,7 @@ func TestRenditionClientMapsExactMistralOCRResponse(t *testing.T) {
 	source := testPDF("rendition")
 	fixture := renditionFixture(t, descriptor, source)
 	var uploaded []byte
-	httpClient := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	httpClient := &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		assert.Equal(t, "Bearer synthetic-key", request.Header.Get("Authorization"))
 		body, err := io.ReadAll(request.Body)
 		require.NoError(t, err)
@@ -144,7 +144,7 @@ func TestRenditionClientDOCXRoute(t *testing.T) {
 	client, err := NewRenditionProvider(Profile{
 		Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor,
 		SecretBinding: "mistral-ocr", Timeout: time.Second, MaxRetries: 1,
-	}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		require.NoError(t, err)
 		var wire struct {
@@ -187,7 +187,7 @@ func TestRenditionClientRenderLaneEvidence(t *testing.T) {
 			client, err := NewRenditionProvider(Profile{
 				Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor,
 				SecretBinding: "mistral-ocr", Timeout: time.Second, MaxRetries: 1,
-			}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				body, readErr := io.ReadAll(request.Body)
 				require.NoError(t, readErr)
 				var wire struct {
@@ -247,7 +247,7 @@ func TestRenditionClientDOCXConversionError(t *testing.T) {
 			fixture := docxRenditionFixture(t, descriptor, source)
 			requests := 0
 			client := newRenditionTestClient(t, policy, manifest, descriptor,
-				renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					requests++
 					return nil, errors.New("unexpected provider request")
 				}))
@@ -272,7 +272,7 @@ func TestRenditionClientDOCXCancellation(t *testing.T) {
 	fixture := docxRenditionFixture(t, descriptor, source)
 	requests := 0
 	client := newRenditionTestClient(t, policy, manifest, descriptor,
-		renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests++
 			return nil, errors.New("unexpected provider request")
 		}))
@@ -315,7 +315,7 @@ func TestRenditionClientCountsPPTXSlidesForAuthorizedLocalExact(t *testing.T) {
 	client, err := NewRenditionProvider(Profile{
 		Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor,
 		SecretBinding: "mistral-ocr", Timeout: time.Second, MaxRetries: 1,
-	}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		body, err := io.ReadAll(request.Body)
 		require.NoError(t, err)
@@ -392,7 +392,7 @@ func TestRenditionClientAcceptsTextWithMoreLinesThanPageLimit(t *testing.T) {
 	fixture.authorization.MediaType = candidate.MediaType
 	var requests atomic.Int64
 	client := newRenditionTestClient(t, policy, manifest, descriptor,
-		renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			requests.Add(1)
 			_, err := io.Copy(io.Discard, request.Body)
 			if err != nil {
@@ -440,7 +440,7 @@ func TestRenditionClientClassifiesHTTPAndModelFailures(t *testing.T) {
 					body = `{"private":"provider detail"}`
 				}
 				client := newRenditionTestClient(t, policy, manifest, descriptor,
-					renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 						return &http.Response{
 							StatusCode: testCase.status, Header: http.Header{"Content-Type": []string{"application/json"}},
 							Body: io.NopCloser(strings.NewReader(body)), Request: request,
@@ -461,7 +461,7 @@ func TestRenditionClientRechecksIdentityAndDetectsMediaBeforeEgress(t *testing.T
 	fixture := renditionFixture(t, descriptor, testPDF("identity"))
 	var requests atomic.Int64
 	client := newRenditionTestClient(t, policy, manifest, descriptor,
-		renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("unexpected request")
 		}))
@@ -507,7 +507,7 @@ func TestRenditionClientResolvesSecretPerAttemptAndStopsAtExpiry(t *testing.T) {
 	secrets := &countingSecrets{}
 	var requests atomic.Int64
 	client := newRenditionTestClient(t, policy, manifest, descriptor, secrets,
-		roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return &http.Response{
 				StatusCode: http.StatusTooManyRequests,
@@ -543,7 +543,7 @@ func TestRenditionClientExpiryCancelsInFlightUpload(t *testing.T) {
 		client, err := NewRenditionProvider(Profile{
 			Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor,
 			SecretBinding: "mistral-ocr", Timeout: time.Second, MaxRetries: 1,
-		}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			close(requestStarted)
 			buffer := make([]byte, 1)
 			for {
@@ -580,7 +580,7 @@ func TestRenditionClientRejectsPDFAboveCompleteUnitLimitBeforeEgress(t *testing.
 	fixture := renditionFixture(t, descriptor, testMultipagePDF(MinUnits+1))
 	var requests atomic.Int64
 	client := newRenditionTestClient(t, policy, manifest, descriptor,
-		renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("unexpected provider request")
 		}))
@@ -597,7 +597,7 @@ func TestRenditionClientRejectsIncompletePDFResponse(t *testing.T) {
 	descriptor := renditionDescriptor(t, policy, manifest, "pdf")
 	fixture := renditionFixture(t, descriptor, testMultipagePDF(2))
 	client := newRenditionTestClient(t, policy, manifest, descriptor,
-		renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 				Body: io.NopCloser(strings.NewReader(
@@ -621,7 +621,7 @@ func TestRenditionClientBoundsResponseAndKeepsCredentialErrorsSafe(t *testing.T)
 	descriptor := renditionDescriptor(t, policy, manifest, "pdf")
 	fixture := renditionFixture(t, descriptor, testPDF("bounded"))
 	client := newRenditionTestClient(t, policy, manifest, descriptor,
-		renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 				Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 65))), Request: request,
@@ -633,7 +633,7 @@ func TestRenditionClientBoundsResponseAndKeepsCredentialErrorsSafe(t *testing.T)
 	privateCause := errors.New("secret provider token=private-value")
 	secrets := &countingSecrets{err: privateCause}
 	client = newRenditionTestClient(t, policy, manifest, descriptor, secrets,
-		roundTripFunc(func(*http.Request) (*http.Response, error) {
+		mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			t.Fatal("credential failure must precede egress")
 			return nil, errors.New("unexpected egress")
 		}))
@@ -650,7 +650,7 @@ func TestRenditionClientResolvesNamedSecretForEveryEgress(t *testing.T) {
 	secrets := &countingSecrets{}
 	var requests atomic.Int64
 	client := newRenditionTestClient(t, policy, manifest, descriptor, secrets,
-		roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			attempt := requests.Add(1)
 			if attempt == 1 {
 				return &http.Response{
@@ -697,7 +697,7 @@ func TestRenditionClientHonorsResultAuthorization(t *testing.T) {
 		descriptor := renditionDescriptor(t, policy, manifest, "pdf")
 		fixture := renditionFixture(t, descriptor, testPDF("bounded-response"))
 		client := newRenditionTestClient(t, policy, manifest, descriptor,
-			renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 					Body: io.NopCloser(strings.NewReader(
@@ -718,7 +718,7 @@ func TestRenditionClientHonorsResultAuthorization(t *testing.T) {
 		fixture := renditionFixture(t, descriptor, testPDF("bounded-result"))
 		fixture.authorization.MaxTotalResultBytes = 512
 		client := newRenditionTestClient(t, policy, manifest, descriptor,
-			renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 					Body: io.NopCloser(strings.NewReader(
@@ -738,7 +738,7 @@ func TestRenditionClientHonorsResultAuthorization(t *testing.T) {
 		descriptor := renditionDescriptor(t, policy, manifest, "pdf")
 		fixture := renditionFixture(t, descriptor, testPDF("reserved-frontmatter"))
 		client := newRenditionTestClient(t, policy, manifest, descriptor,
-			renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 					Body: io.NopCloser(strings.NewReader(mistralRenditionResponse(
@@ -759,7 +759,7 @@ func TestRenditionClientHonorsResultAuthorization(t *testing.T) {
 		fixture := renditionFixture(t, descriptor, testPDF("structured-only"))
 		fixture.authorization.MaxProviderMarkdownBytes = 0
 		client := newRenditionTestClient(t, policy, manifest, descriptor,
-			renditionSecrets{"mistral-ocr": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			renditionSecrets{"mistral-ocr": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 					Body: io.NopCloser(strings.NewReader(mistralRenditionResponse("evidence only"))), Request: request,
@@ -819,7 +819,7 @@ func newRenditionTestClient(
 	secrets SecretResolver, transport http.RoundTripper,
 ) *RenditionClient {
 	t.Helper()
-	drainingTransport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	drainingTransport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		_, err := io.Copy(io.Discard, request.Body)
 		require.NoError(t, err)
 		return transport.RoundTrip(request)
@@ -851,7 +851,7 @@ func renditionServerClient(
 	client, err := NewRenditionProvider(Profile{
 		Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor,
 		SecretBinding: "mistral-ocr", Timeout: time.Second, MaxRetries: 1,
-	}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		clone := request.Clone(request.Context())
 		clone.URL.Scheme, clone.URL.Host = target.Scheme, target.Host
 		return transport.RoundTrip(clone)
@@ -1071,7 +1071,7 @@ func TestMistralUnlocksPDF(t *testing.T) {
 	sealed := mediatest.AuthorizePDF(t, source, fixture.metadata, &fixture.authorization)
 	var sent []byte
 
-	client, err := NewRenditionProvider(Profile{Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor, SecretBinding: "mistral-ocr"}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client, err := NewRenditionProvider(Profile{Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor, SecretBinding: "mistral-ocr"}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{Transport: mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		var wire struct {
 			Document struct {
 				URL string `json:"document_url"`

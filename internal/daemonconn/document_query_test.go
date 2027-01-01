@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestListDocumentsUsesTypedDaemonCatalogRoute(t *testing.T) {
@@ -82,7 +82,7 @@ func TestResolveDocumentSummariesRejectsDuplicateIdentity(t *testing.T) {
 	identity := api.DocumentIdentity{NodeID: 7, ContentVersionID: "11111111-1111-4111-8111-111111111111", Path: "/report.txt"}
 	_, err := daemonconn.New("http://127.0.0.1:1", "synthetic-key").ResolveDocumentSummaries(t.Context(),
 		api.DocumentSummaryResolveRequest{Identities: []api.DocumentIdentity{identity, identity}})
-	require.ErrorIs(t, err, store.ErrInvalidDocumentQuery)
+	require.ErrorIs(t, err, corestore.ErrInvalidDocumentQuery)
 }
 
 func TestSourcePresentAndPDFFilterReadsRequireDaemonBinding(t *testing.T) {

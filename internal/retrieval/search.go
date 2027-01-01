@@ -13,21 +13,23 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/embedding"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
 type Backend interface {
 	VaultID() string
-	NormalizeSearchOptions(ctx context.Context, options store.SearchOptions) (store.SearchOptions, error)
+	NormalizeSearchOptions(ctx context.Context, options querystore.SearchOptions) (querystore.SearchOptions, error)
 	SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
-		options store.SearchOptions, contentFirst bool) ([]store.ExplainedLexicalCandidate, bool, error)
+		options querystore.SearchOptions, contentFirst bool) ([]querystore.ExplainedLexicalCandidate, bool, error)
 }
 
 type CandidateRevalidationBackend interface {
-	RevalidateSearchCandidates(ctx context.Context, candidates []store.SearchCandidateIdentity,
-		options store.SearchOptions, semanticProfileFingerprint,
-		semanticBindingID string) (store.SearchCandidateRevalidation, error)
+	RevalidateSearchCandidates(ctx context.Context, candidates []querystore.SearchCandidateIdentity,
+		options querystore.SearchOptions, semanticProfileFingerprint,
+		semanticBindingID string) (querystore.SearchCandidateRevalidation, error)
 }
 
 var ErrExpandedSearchFailed = errors.New("expanded retrieval stage failed")
@@ -36,10 +38,10 @@ var ErrSelectedEmbeddingsUnavailable = errors.New("selected builds have no eligi
 
 type SemanticBackend interface {
 	AcquireSemanticSearchAuthority(ctx context.Context, profile, binding, owner string, at time.Time,
-		duration time.Duration, options store.SearchOptions) (store.SemanticSearchAuthority, error)
+		duration time.Duration, options querystore.SearchOptions) (querystore.SemanticSearchAuthority, error)
 	ResolveSemanticCandidates(ctx context.Context, profile, binding string, inputKind document.EmbeddingInputKind,
 		vectorSpace, sourceManifest string, neighbors []vectorindex.Neighbor, limit int,
-		options store.SearchOptions, excludedNodes map[int64]struct{}) (store.SemanticSearchResolution, error)
+		options querystore.SearchOptions, excludedNodes map[int64]struct{}) (querystore.SemanticSearchResolution, error)
 	ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error
 }
 
@@ -86,7 +88,7 @@ func NewSearcher(config SearcherConfig) (*Searcher, error) {
 		return nil, err
 	}
 	if config.Clock == nil {
-		config.Clock = store.Now
+		config.Clock = corestore.Now
 	}
 	return &Searcher{backend: config.Backend, encoders: config.Encoders, owner: config.Owner,
 		leaseDuration: config.LeaseDuration, clock: config.Clock, expansion: config.Expansion,
@@ -120,7 +122,14 @@ func (searcher *Searcher) SearchEmpty(ctx context.Context, mode Mode, bindingReq
 	return report, err
 }
 
-func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, error) {
+func (searcher *Searcher) Search(ctx context.Context, query Query) (result Report, searchErr error) {
+	// Encoders and catalog reads may only report context.Canceled. Preserve
+	// the specific reason when the query's consent was withdrawn.
+	defer func() {
+		if errors.Is(context.Cause(ctx), processingstore.ErrProcessingConsentRevoked) {
+			result, searchErr = Report{}, processingstore.ErrProcessingConsentRevoked
+		}
+	}()
 	query, err := normalizeQuery(query)
 	if err != nil {
 		return Report{}, err
@@ -206,7 +215,7 @@ func (searcher *Searcher) revalidateReport(ctx context.Context, query Query, rep
 	if !ok {
 		return Report{}, errors.New("retrieval candidate revalidation is unavailable")
 	}
-	requested := make([]store.SearchCandidateIdentity, len(report.Results))
+	requested := make([]querystore.SearchCandidateIdentity, len(report.Results))
 	for i, result := range report.Results {
 		requested[i] = searchCandidateIdentity(result)
 	}
@@ -254,21 +263,21 @@ func (searcher *Searcher) revalidateReport(ctx context.Context, query Query, rep
 	return report, nil
 }
 
-func searchCandidateIdentity(result Result) store.SearchCandidateIdentity {
-	evidence := make([]store.SearchEvidenceIdentity, len(result.Evidence))
+func searchCandidateIdentity(result Result) querystore.SearchCandidateIdentity {
+	evidence := make([]querystore.SearchEvidenceIdentity, len(result.Evidence))
 	for i, reference := range result.Evidence {
-		evidence[i] = store.SearchEvidenceIdentity{NodeID: reference.NodeID, ContentVersionID: reference.ContentVersionID,
+		evidence[i] = querystore.SearchEvidenceIdentity{NodeID: reference.NodeID, ContentVersionID: reference.ContentVersionID,
 			Kind: reference.Kind, NodeName: reference.NodeName, VectorSpaceID: reference.VectorSpaceID,
 			EmbeddingSetID: reference.EmbeddingSetID, InputGenerationID: reference.InputGenerationID,
 			InputID: reference.InputID, InputKind: reference.InputKind, BuildID: reference.BuildID,
 			SegmentID: reference.SegmentID, BlobHash: reference.BlobHash,
 			SourceManifestChecksum: reference.SourceManifestChecksum}
 	}
-	return store.SearchCandidateIdentity{NodeID: result.Document.NodeID, BuildID: result.Document.BuildID,
+	return querystore.SearchCandidateIdentity{NodeID: result.Document.NodeID, BuildID: result.Document.BuildID,
 		ContentVersionID: result.Document.ContentVersionID, Evidence: evidence}
 }
 
-func photoFusionBlob(scope store.SearchOptions, hash string) string {
+func photoFusionBlob(scope querystore.SearchOptions, hash string) string {
 	if scope.CollapsesPhotoDuplicates() {
 		return hash
 	}
@@ -534,7 +543,7 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 			return nil, coverage, false, err
 		}
 		if resolution.SourceManifestChecksum != stored.SourceManifestChecksum {
-			return nil, coverage, false, store.ErrVectorIndexSourceStale
+			return nil, coverage, false, processingstore.ErrVectorIndexSourceStale
 		}
 		truncated = truncated || resolution.Truncated
 		for _, item := range resolution.Candidates {
@@ -699,9 +708,12 @@ func laneReport(requested, actual Mode, coverage Coverage,
 	for index, candidate := range candidates {
 		contribution := 1 / float64(ReciprocalRankK+candidate.Rank)
 		result := Result{Document: candidate.Document, Rank: index + 1, Score: contribution,
-			Path: candidate.Path, Excerpt: candidate.Excerpt, Evidence: candidate.Evidence, rerankExcerpt: candidate.Excerpt,
+			Path: candidate.Path, Excerpt: candidate.Excerpt, Evidence: candidate.Evidence,
 			Explanation: []Contribution{{Lane: candidate.Lane, Rank: candidate.Rank,
 				Contribution: contribution}}}
+		if !candidate.nameMatch() {
+			result.rerankExcerpt = candidate.Excerpt
+		}
 		if candidate.Lane == LaneLexical {
 			result.LexicalRank = candidate.Rank
 		} else {

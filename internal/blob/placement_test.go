@@ -21,7 +21,9 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blobtest"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -30,17 +32,15 @@ func TestPlacementRunnerCopiesVerifiesAndRetiresLooseSource(t *testing.T) {
 	metadata, blobs, runner, destination := placementTestVault(t)
 	content := []byte("durable placement content")
 	file, hash := placementTestFile(t, metadata, blobs, content)
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	operationID := createPlacementOperation(t, metadata, plan)
 
 	require.NoError(t, runner.Run(t.Context(), operationID))
 
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	var receipt PlacementReceipt
 	require.NoError(t, json.Unmarshal([]byte(operation.ReceiptJSON), &receipt))
@@ -76,20 +76,18 @@ func TestPlacementRunnerRejectsDestinationRemovedBeforeCatalogCommit(t *testing.
 	content := []byte("destination must survive through catalog commit")
 	file, hash := placementTestFile(t, metadata, blobs, content)
 
-	toSecondary, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	toSecondary := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, toSecondary),
 	))
 
-	toPrimary, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	toPrimary := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 	})
-	require.NoError(t, err)
 	operationID := createPlacementOperation(t, metadata, toPrimary)
 	commitReached := make(chan struct{})
 	cleanupDone := make(chan struct{})
@@ -107,7 +105,7 @@ func TestPlacementRunnerRejectsDestinationRemovedBeforeCatalogCommit(t *testing.
 	require.NoError(t, blobs.Remove(hash))
 	close(cleanupDone)
 
-	err = <-runDone
+	err := <-runDone
 	require.ErrorIs(t, err, packstore.ErrPhysicalMissing)
 	resolution, err := metadata.ResolveBlobLocations(
 		t.Context(), packstore.Hash(hash),
@@ -124,11 +122,10 @@ func TestPlacementRunnerRetriesFinalPersistenceFailure(t *testing.T) {
 			t, "archive",
 		)
 		file, _ := placementTestFile(t, metadata, blobs, []byte("retry final receipt"))
-		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: destination[0].ID,
 		})
-		require.NoError(t, err)
 		operationID := createPlacementOperation(t, metadata, plan)
 
 		db, err := metadata.SQLiteDriver().Open(filepath.Join(root, "metadata.db"),
@@ -153,9 +150,8 @@ func TestPlacementRunnerRetriesFinalPersistenceFailure(t *testing.T) {
 		require.NoError(t, runner.Start(supervisor, operationID))
 		// The job parks on its retry timer after the rejected completion.
 		synctest.Wait()
-		operation, err := metadata.StorageOperation(t.Context(), operationID)
-		require.NoError(t, err)
-		assert.Equal(t, store.StorageOperationRunning, operation.State)
+		operation := mustStorageOperation(t, metadata, operationID)
+		assert.Equal(t, photostore.StorageOperationRunning, operation.State)
 		assert.Equal(t, int64(1), operation.CompletedObjects)
 		snapshots := supervisor.Snapshot()
 		require.Len(t, snapshots, 1)
@@ -165,8 +161,7 @@ func TestPlacementRunnerRetriesFinalPersistenceFailure(t *testing.T) {
 		require.NoError(t, err)
 		time.Sleep(runner.RetryDelay)
 		synctest.Wait()
-		operation, err = metadata.StorageOperation(t.Context(), operationID)
-		require.NoError(t, err)
+		operation = mustStorageOperation(t, metadata, operationID)
 		assert.Equal(t, store.StorageOperationCompleted, operation.State)
 		snapshots = supervisor.Snapshot()
 		require.Len(t, snapshots, 1)
@@ -182,11 +177,10 @@ func TestPlacementRunnerRevokesPackedSourceAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, packed.BlobsPacked)
 
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.Len(t, plan.Hashes, 1)
 	require.NotNil(t, plan.Hashes[0].Source.Pack)
 	assert.True(t, plan.Hashes[0].RetireSource)
@@ -273,11 +267,10 @@ func TestPlacementRunnerEvacuatesPackedSecondaryAfterPlacementRevokesMappings(
 	)
 	require.NoError(t, err)
 
-	placement, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	placement := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, placement),
 	))
@@ -303,12 +296,11 @@ func TestPlacementRunnerEvacuatesPackedSecondaryAfterPlacementRevokesMappings(
 	)
 	require.NoError(t, err)
 
-	evacuation, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	evacuation := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(),
 		RetireSource:       true, Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.Empty(t, evacuation.Hashes)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	evacuationID := createStorageOperation(t, metadata, "evacuate", evacuation)
@@ -317,8 +309,7 @@ func TestPlacementRunnerEvacuatesPackedSecondaryAfterPlacementRevokesMappings(
 	failing.failAt.Store(2)
 	blobs.registry.backends[packstore.StoreID(secondary.ID)] = failing
 	require.ErrorIs(t, runner.Run(t.Context(), evacuationID), errStorageOperationDeferred)
-	operation, err := metadata.StorageOperation(t.Context(), evacuationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, evacuationID)
 	var progress PlacementReceipt
 	require.NoError(t, json.Unmarshal([]byte(operation.ReceiptJSON), &progress))
 	assert.Equal(t, int64(1), progress.CleanupPending)
@@ -333,8 +324,7 @@ func TestPlacementRunnerEvacuatesPackedSecondaryAfterPlacementRevokesMappings(
 	evacuated, err := metadata.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "detached", evacuated.Lifecycle)
-	operation, err = metadata.StorageOperation(t.Context(), evacuationID)
-	require.NoError(t, err)
+	operation = mustStorageOperation(t, metadata, evacuationID)
 	var receipt PlacementReceipt
 	require.NoError(t, json.Unmarshal([]byte(operation.ReceiptJSON), &receipt))
 	assert.Zero(t, receipt.CleanupPending)
@@ -343,13 +333,12 @@ func TestPlacementRunnerEvacuatesPackedSecondaryAfterPlacementRevokesMappings(
 func TestPlacementRunnerResumesAfterCatalogCommitBeforeProgress(t *testing.T) {
 	metadata, blobs, runner, destination := placementTestVault(t)
 	file, _ := placementTestFile(t, metadata, blobs, []byte("resume me"))
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	operationID := createPlacementOperation(t, metadata, plan)
-	_, err = metadata.ClaimStorageOperation(t.Context(), operationID)
+	_, err := metadata.ClaimStorageOperation(t.Context(), operationID)
 	require.NoError(t, err)
 
 	result, err := runner.placeOne(
@@ -366,8 +355,7 @@ func TestPlacementRunnerResumesAfterCatalogCommitBeforeProgress(t *testing.T) {
 	cleanups, err = metadata.StorageOperationCleanups(t.Context(), operationID)
 	require.NoError(t, err)
 	assert.Empty(t, cleanups)
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	var receipt PlacementReceipt
 	require.NoError(t, json.Unmarshal([]byte(operation.ReceiptJSON), &receipt))
@@ -386,8 +374,7 @@ func TestPlacementRunnerCompletesCleanupWhenRetiredObjectIsAlreadyMissing(t *tes
 	cleanups, err := metadata.StorageOperationCleanups(t.Context(), operationID)
 	require.NoError(t, err)
 	assert.Empty(t, cleanups)
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 }
 
@@ -404,7 +391,7 @@ func TestPlacementRunnerRetriesCleanupWhenStoreRootIsUnavailable(t *testing.T) {
 	assert.Len(t, cleanups, 1)
 	operation, operationErr := metadata.StorageOperation(t.Context(), operationID)
 	require.NoError(t, operationErr)
-	assert.Equal(t, store.StorageOperationQueued, operation.State)
+	assert.Equal(t, photostore.StorageOperationQueued, operation.State)
 }
 
 func pendingCleanupReplay(
@@ -413,21 +400,19 @@ func pendingCleanupReplay(
 	t.Helper()
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, _ := placementTestFile(t, metadata, blobs, []byte("retired before replay"))
-	copyPlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	copyPlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, copyPlan),
 	))
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 	})
-	require.NoError(t, err)
 	operationID := createPlacementOperation(t, metadata, plan)
-	_, err = metadata.ClaimStorageOperation(t.Context(), operationID)
+	_, err := metadata.ClaimStorageOperation(t.Context(), operationID)
 	require.NoError(t, err)
 
 	result, err := runner.placeOne(
@@ -446,13 +431,12 @@ func TestPlacementRunnerCleanupRetryWaitsForConcurrentIngestPublication(t *testi
 		metadata, blobs, runner, destination := placementTestVault(t)
 		content := []byte("reauthorize while cleanup waits")
 		file, hash := placementTestFile(t, metadata, blobs, content)
-		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: destination.ID, RetireSource: true,
 		})
-		require.NoError(t, err)
 		operationID := createPlacementOperation(t, metadata, plan)
-		_, err = metadata.ClaimStorageOperation(t.Context(), operationID)
+		_, err := metadata.ClaimStorageOperation(t.Context(), operationID)
 		require.NoError(t, err)
 		_, err = runner.placeOne(t.Context(), operationID, plan.Request, plan.Hashes[0])
 		require.NoError(t, err)
@@ -482,7 +466,7 @@ func TestPlacementRunnerCleanupRetryWaitsForConcurrentIngestPublication(t *testi
 				}
 				_, createErr := metadata.CreateFile(
 					t.Context(), metadata.RootID(), "reauthorized.txt",
-					receipt.Hash, receipt.Size, "text/plain", store.BlobPhysical{
+					receipt.Hash, receipt.Size, "text/plain", corestore.BlobPhysical{
 						Encoding: encoding, StoredBytes: receipt.StoredSize,
 						PackEligible: receipt.PackEligible, Created: receipt.Created,
 					},
@@ -536,25 +520,23 @@ func TestPlacementRunnerResumesAfterCommittedDestinationRepair(t *testing.T) {
 	)
 	archive, mirror := secondaries[0], secondaries[1]
 	file, hash := placementTestFile(t, metadata, blobs, []byte("repair then resume"))
-	for _, destination := range []store.BlobStore{archive, mirror} {
-		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	for _, destination := range []corestore.BlobStore{archive, mirror} {
+		plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: destination.ID,
 		})
-		require.NoError(t, err)
 		require.NoError(t, runner.Run(
 			t.Context(), createPlacementOperation(t, metadata, plan),
 		))
 	}
 
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: archive.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NotNil(t, plan.Hashes[0].Destination)
 	operationID := createPlacementOperation(t, metadata, plan)
-	_, err = metadata.ClaimStorageOperation(t.Context(), operationID)
+	_, err := metadata.ClaimStorageOperation(t.Context(), operationID)
 	require.NoError(t, err)
 	result, err := runner.placeOne(
 		t.Context(), operationID, plan.Request, plan.Hashes[0],
@@ -572,8 +554,7 @@ func TestPlacementRunnerResumesAfterCommittedDestinationRepair(t *testing.T) {
 	require.NotEqual(t, plan.Hashes[0].Destination.Generation, repaired.Generation)
 
 	require.NoError(t, runner.Run(t.Context(), operationID))
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	_, err = blobs.VerifyLocation(t.Context(), hash, repaired)
 	require.NoError(t, err)
@@ -583,11 +564,10 @@ func TestPlacementRunnerReschedulesFailedPhysicalCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		metadata, blobs, runner, secondary := placementTestVault(t)
 		file, _ := placementTestFile(t, metadata, blobs, []byte("retry cleanup"))
-		copyPlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		copyPlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: secondary.ID,
 		})
-		require.NoError(t, err)
 		require.NoError(t, runner.Run(
 			t.Context(), createPlacementOperation(t, metadata, copyPlan),
 		))
@@ -598,11 +578,10 @@ func TestPlacementRunnerReschedulesFailedPhysicalCleanup(t *testing.T) {
 		failing.fail.Store(true)
 		blobs.registry.backends[packstore.StoreID(secondary.ID)] = failing
 
-		retirePlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		retirePlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 			DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 		})
-		require.NoError(t, err)
 		operationID := createPlacementOperation(t, metadata, retirePlan)
 		runner.RetryDelay = time.Minute
 		supervisor := jobs.New(t.Context(), nil)
@@ -624,8 +603,7 @@ func TestPlacementRunnerReschedulesFailedPhysicalCleanup(t *testing.T) {
 		snapshots = supervisor.Snapshot()
 		require.Len(t, snapshots, 1)
 		require.Equal(t, jobs.StatusCompleted, snapshots[0].Status, "%+v", snapshots[0])
-		operation, err := metadata.StorageOperation(t.Context(), operationID)
-		require.NoError(t, err)
+		operation := mustStorageOperation(t, metadata, operationID)
 		assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	})
 }
@@ -633,11 +611,10 @@ func TestPlacementRunnerReschedulesFailedPhysicalCleanup(t *testing.T) {
 func TestPlacementRunnerRecordsCommittedProgressBeforeCleanupRetry(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, _ := placementTestFile(t, metadata, blobs, []byte("durable progress"))
-	copyPlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	copyPlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, copyPlan),
 	))
@@ -647,18 +624,16 @@ func TestPlacementRunnerRecordsCommittedProgressBeforeCleanupRetry(t *testing.T)
 	failing := &failOnceRetireBackend{Backend: backend, failed: make(chan struct{})}
 	failing.fail.Store(true)
 	blobs.registry.backends[packstore.StoreID(secondary.ID)] = failing
-	retirePlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	retirePlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 	})
-	require.NoError(t, err)
 	operationID := createPlacementOperation(t, metadata, retirePlan)
 
-	err = runner.Run(t.Context(), operationID)
+	err := runner.Run(t.Context(), operationID)
 	require.ErrorIs(t, err, errStorageOperationDeferred)
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
-	assert.Equal(t, store.StorageOperationQueued, operation.State)
+	operation := mustStorageOperation(t, metadata, operationID)
+	assert.Equal(t, photostore.StorageOperationQueued, operation.State)
 	assert.Equal(t, int64(1), operation.CompletedObjects)
 	var progress PlacementReceipt
 	require.NoError(t, json.Unmarshal([]byte(operation.ReceiptJSON), &progress))
@@ -670,8 +645,7 @@ func TestPlacementRunnerRecordsCommittedProgressBeforeCleanupRetry(t *testing.T)
 
 	require.NoError(t, metadata.RequestStorageOperationCancel(t.Context(), operationID))
 	require.NoError(t, runner.Run(t.Context(), operationID))
-	operation, err = metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation = mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	var receipt PlacementReceipt
 	require.NoError(t, json.Unmarshal([]byte(operation.ReceiptJSON), &receipt))
@@ -686,33 +660,30 @@ func TestPlacementRunnerDoesNotRetireInverseMoveDestination(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	content := []byte("inverse move authority")
 	file, hash := placementTestFile(t, metadata, blobs, content)
-	copyPlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	copyPlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, copyPlan),
 	))
 
-	toPrimary, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	toPrimary := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 	})
-	require.NoError(t, err)
 	primaryOperation := createPlacementOperation(t, metadata, toPrimary)
 	backend := blobs.registry.backends[packstore.StoreID(secondary.ID)]
 	failing := &failOnceRetireBackend{Backend: backend, failed: make(chan struct{})}
 	failing.fail.Store(true)
 	blobs.registry.backends[packstore.StoreID(secondary.ID)] = failing
 
-	err = runner.Run(t.Context(), primaryOperation)
+	err := runner.Run(t.Context(), primaryOperation)
 	require.ErrorIs(t, err, errStorageOperationDeferred)
-	toSecondary, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	toSecondary := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	secondaryOperation := createPlacementOperation(t, metadata, toSecondary)
 	require.NoError(t, runner.Run(t.Context(), secondaryOperation))
 	require.NoError(t, runner.Run(t.Context(), primaryOperation))
@@ -770,11 +741,10 @@ func TestPlacementRunnerVerifiesExistingDestinationBeforeRetiringSource(t *testi
 	metadata, blobs, runner, destination := placementTestVault(t)
 	content := []byte("keep the last healthy authority")
 	file, hash := placementTestFile(t, metadata, blobs, content)
-	copyPlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	copyPlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, copyPlan),
 	))
@@ -786,12 +756,11 @@ func TestPlacementRunnerVerifiesExistingDestinationBeforeRetiringSource(t *testi
 		filesystem.Layout().LoosePath(packstore.Hash(hash)), []byte("damaged"), 0o600,
 	))
 
-	retirePlan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	retirePlan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
-	err = runner.Run(
+	err := runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, retirePlan),
 	)
 	require.ErrorIs(t, err, packstore.ErrPhysicalCorrupt)
@@ -825,11 +794,10 @@ func TestPlacementRunnerVerifiesExistingDestinationBeforeRetiringSource(t *testi
 func TestPlacementCommitRejectsDetachedDestination(t *testing.T) {
 	metadata, blobs, _, destination := placementTestVault(t)
 	file, hashText := placementTestFile(t, metadata, blobs, []byte("lifecycle fence"))
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination.ID,
 	})
-	require.NoError(t, err)
 	operationID := createPlacementOperation(t, metadata, plan)
 	hash := packstore.Hash(hashText)
 	source, ok := blobs.ReadBackend(packstore.StoreID(metadata.PrimaryBlobStoreID()))
@@ -846,34 +814,31 @@ func TestPlacementCommitRejectsDetachedDestination(t *testing.T) {
 	_, err = metadata.CommitPlacement(
 		t.Context(), operationID, plan.Request, plan.Hashes[0], moved.Destination,
 	)
-	require.ErrorIs(t, err, store.ErrBlobStoreState)
+	require.ErrorIs(t, err, corestore.ErrBlobStoreState)
 }
 
 func TestPlacementRunnerEvacuatesSecondaryToPrimaryAndDetachesIt(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, _ := placementTestFile(t, metadata, blobs, []byte("bring this home"))
-	outbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	outbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, outbound),
 	))
 
-	inbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	inbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 		Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	operationID := createStorageOperation(t, metadata, "evacuate", inbound)
 
 	require.NoError(t, runner.Run(t.Context(), operationID))
 
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	evacuated, err := metadata.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
@@ -894,12 +859,11 @@ func TestPlacementRunnerEvacuatesSecondaryToPrimaryAndDetachesIt(t *testing.T) {
 
 func TestPlacementRunnerDefersEvacuationWhileAnotherOperationUsesSource(t *testing.T) {
 	metadata, _, runner, secondary := placementTestVault(t)
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 		Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	evacuationID := createStorageOperation(t, metadata, "evacuate", plan)
 	conflict, err := metadata.CreateStorageOperation(t.Context(), store.StorageOperationCreate{
@@ -916,17 +880,15 @@ func TestPlacementRunnerDefersEvacuationWhileAnotherOperationUsesSource(t *testi
 
 	err = runner.Run(t.Context(), evacuationID)
 	require.ErrorIs(t, err, errStorageOperationDeferred)
-	evacuation, err := metadata.StorageOperation(t.Context(), evacuationID)
-	require.NoError(t, err)
-	assert.Equal(t, store.StorageOperationQueued, evacuation.State)
+	evacuation := mustStorageOperation(t, metadata, evacuationID)
+	assert.Equal(t, photostore.StorageOperationQueued, evacuation.State)
 
 	require.NoError(t, metadata.FinishStorageOperation(
 		t.Context(), conflict.ID, store.StorageOperationCompleted, `{}`, "",
 		time.Now().Add(time.Hour),
 	))
 	require.NoError(t, runner.Run(t.Context(), evacuationID))
-	evacuation, err = metadata.StorageOperation(t.Context(), evacuationID)
-	require.NoError(t, err)
+	evacuation = mustStorageOperation(t, metadata, evacuationID)
 	assert.Equal(t, store.StorageOperationCompleted, evacuation.State)
 	detached, err := metadata.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
@@ -938,22 +900,20 @@ func TestPlacementRunnerEvacuatesRetainedBlobWithoutVersionReferences(t *testing
 		metadata, blobs, runner, secondary := placementTestVault(t)
 		content := []byte("retained during the GC regret window")
 		file, hash := placementTestFile(t, metadata, blobs, content)
-		outbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		outbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: secondary.ID, RetireSource: true,
 		})
-		require.NoError(t, err)
 		require.NoError(t, runner.Run(
 			t.Context(), createPlacementOperation(t, metadata, outbound),
 		))
 		deletePlacementTestNode(t, metadata, file)
 
-		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 			DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 			Evacuate: true,
 		})
-		require.NoError(t, err)
 		require.Len(t, plan.Hashes, 1)
 		assert.Equal(t, hash, plan.Hashes[0].Hash)
 		require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
@@ -978,11 +938,10 @@ func TestPlacementRunnerEvacuatesRetainedBlobWithoutVersionReferences(t *testing
 	t.Run("corrupt primary never authorizes source retirement", func(t *testing.T) {
 		metadata, blobs, runner, secondary := placementTestVault(t)
 		file, hash := placementTestFile(t, metadata, blobs, []byte("healthy source"))
-		outbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		outbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: secondary.ID,
 		})
-		require.NoError(t, err)
 		require.NoError(t, runner.Run(
 			t.Context(), createPlacementOperation(t, metadata, outbound),
 		))
@@ -991,15 +950,14 @@ func TestPlacementRunnerEvacuatesRetainedBlobWithoutVersionReferences(t *testing
 			blobs.layout.LoosePath(packstore.Hash(hash)), []byte("damaged"), 0o600,
 		))
 
-		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+		plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 			DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 			Evacuate: true,
 		})
-		require.NoError(t, err)
 		require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 		operationID := createStorageOperation(t, metadata, "evacuate", plan)
-		err = runner.Run(t.Context(), operationID)
+		err := runner.Run(t.Context(), operationID)
 		require.ErrorIs(t, err, packstore.ErrPhysicalCorrupt)
 
 		resolution, err := metadata.ResolveBlobLocations(
@@ -1014,21 +972,19 @@ func TestPlacementRunnerEvacuatesRetainedBlobWithoutVersionReferences(t *testing
 func TestPlacementRunnerHonorsCancellationAtEvacuationFinalization(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, _ := placementTestFile(t, metadata, blobs, []byte("keep secondary"))
-	outbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	outbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, outbound),
 	))
 
-	inbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	inbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 		Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	operationID := createStorageOperation(t, metadata, "evacuate", inbound)
 	commits := 0
@@ -1043,8 +999,7 @@ func TestPlacementRunnerHonorsCancellationAtEvacuationFinalization(t *testing.T)
 	}
 
 	require.NoError(t, runner.Run(t.Context(), operationID))
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCancelled, operation.State)
 	remaining, err := metadata.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
@@ -1054,20 +1009,18 @@ func TestPlacementRunnerHonorsCancellationAtEvacuationFinalization(t *testing.T)
 func TestPlacementRunnerEvacuationAdoptsPendingSourceCleanup(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, _ := placementTestFile(t, metadata, blobs, []byte("cleanup handoff"))
-	outbound, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	outbound := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, outbound),
 	))
 
-	retire, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	retire := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 	})
-	require.NoError(t, err)
 	retireOperationID := createPlacementOperation(t, metadata, retire)
 	cancelled, cancel := context.WithCancel(t.Context())
 	interrupted := runner
@@ -1083,20 +1036,18 @@ func TestPlacementRunnerEvacuationAdoptsPendingSourceCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cleanups, 1)
 
-	evacuation, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	evacuation := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(),
 		RetireSource:       true, Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	evacuationID := createStorageOperation(
 		t, metadata, "evacuate", evacuation,
 	)
 	require.NoError(t, runner.Run(t.Context(), evacuationID))
 
-	operation, err := metadata.StorageOperation(t.Context(), evacuationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, evacuationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 	evacuated, err := metadata.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
@@ -1109,11 +1060,10 @@ func TestPlacementRunnerEvacuationAdoptsPendingSourceCleanup(t *testing.T) {
 func TestPlacementRunnerRepairsDamagedSecondaryFromVerifiedPrimary(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, hash := placementTestFile(t, metadata, blobs, []byte("repair authority"))
-	placement, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	placement := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, placement),
 	))
@@ -1221,12 +1171,11 @@ func TestPlacementRunnerRepairFallsBackToAnotherVerifiedSource(t *testing.T) {
 	archive, mirror := secondaries[0], secondaries[1]
 	content := []byte("fallback repair authority")
 	file, hash := placementTestFile(t, metadata, blobs, content)
-	for _, destination := range []store.BlobStore{archive, mirror} {
-		plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	for _, destination := range []corestore.BlobStore{archive, mirror} {
+		plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 			TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 			DestinationStoreID: destination.ID,
 		})
-		require.NoError(t, err)
 		require.NoError(t, runner.Run(
 			t.Context(), createPlacementOperation(t, metadata, plan),
 		))
@@ -1266,11 +1215,10 @@ func TestPlacementRunnerRepairFallsBackToAnotherVerifiedSource(t *testing.T) {
 func TestPlacementRunnerSalvagesVerifiedBytesOverCorruptPrimary(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, hash := placementTestFile(t, metadata, blobs, []byte("salvage authority"))
-	placement, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	placement := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, placement),
 	))
@@ -1305,11 +1253,10 @@ func TestPlacementRunnerSalvagesVerifiedBytesOverCorruptPrimary(t *testing.T) {
 func TestSalvageCancellationLeavesRecoveryResumable(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, hash := placementTestFile(t, metadata, blobs, []byte("cancel salvage repair"))
-	placement, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	placement := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID, RetireSource: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, placement),
 	))
@@ -1353,20 +1300,18 @@ func TestSalvageCancellationLeavesRecoveryResumable(t *testing.T) {
 
 	err = runner.Run(cancelled, operationID)
 	require.ErrorIs(t, err, context.Canceled)
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
-	assert.Equal(t, store.StorageOperationRunning, operation.State)
+	operation := mustStorageOperation(t, metadata, operationID)
+	assert.Equal(t, photostore.StorageOperationRunning, operation.State)
 	assert.Empty(t, operation.Error)
 }
 
 func TestPlacementRunnerHonorsRecoveryCancellationBeforePublication(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, hash := placementTestFile(t, metadata, blobs, []byte("cancel recovery"))
-	placement, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	placement := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, placement),
 	))
@@ -1378,19 +1323,17 @@ func TestPlacementRunnerHonorsRecoveryCancellationBeforePublication(t *testing.T
 	require.NoError(t, metadata.RequestStorageOperationCancel(t.Context(), operationID))
 
 	require.NoError(t, runner.Run(t.Context(), operationID))
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCancelled, operation.State)
 }
 
 func TestPlacementRunnerCompletesRecoveryAfterPhysicalPublication(t *testing.T) {
 	metadata, blobs, runner, secondary := placementTestVault(t)
 	file, hash := placementTestFile(t, metadata, blobs, []byte("cancel recovery commit"))
-	placement, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	placement := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,
 	})
-	require.NoError(t, err)
 	require.NoError(t, runner.Run(
 		t.Context(), createPlacementOperation(t, metadata, placement),
 	))
@@ -1402,20 +1345,18 @@ func TestPlacementRunnerCompletesRecoveryAfterPhysicalPublication(t *testing.T) 
 	runner.Commit = func(_ context.Context, fn func() error) error {
 		require.ErrorIs(t, metadata.RequestStorageOperationCancel(
 			t.Context(), operationID,
-		), store.ErrStorageOperationTerminal)
+		), corestore.ErrStorageOperationTerminal)
 		require.NoError(t, fn())
-		current, err := metadata.StorageOperation(t.Context(), operationID)
-		require.NoError(t, err)
+		current := mustStorageOperation(t, metadata, operationID)
 		assert.Equal(t, store.StorageOperationCompleted, current.State)
 		require.ErrorIs(t, metadata.RequestStorageOperationCancel(
 			t.Context(), operationID,
-		), store.ErrStorageOperationTerminal)
+		), corestore.ErrStorageOperationTerminal)
 		return nil
 	}
 
 	require.NoError(t, runner.Run(t.Context(), operationID))
-	operation, err := metadata.StorageOperation(t.Context(), operationID)
-	require.NoError(t, err)
+	operation := mustStorageOperation(t, metadata, operationID)
 	assert.Equal(t, store.StorageOperationCompleted, operation.State)
 }
 
@@ -1429,7 +1370,7 @@ func TestRemainingPlacementScratchSkipsCompletedObjects(t *testing.T) {
 
 func placementTestVault(
 	t *testing.T,
-) (*store.Store, *Store, PlacementRunner, store.BlobStore) {
+) (*store.Store, *Store, PlacementRunner, corestore.BlobStore) {
 	t.Helper()
 	metadata, blobs, runner, secondaries, _ := placementTestVaultWithSecondaries(t, "archive")
 	return metadata, blobs, runner, secondaries[0]
@@ -1437,7 +1378,7 @@ func placementTestVault(
 
 func placementTestVaultWithSecondaries(
 	t *testing.T, names ...string,
-) (*store.Store, *Store, PlacementRunner, []store.BlobStore, string) {
+) (*store.Store, *Store, PlacementRunner, []corestore.BlobStore, string) {
 	t.Helper()
 	root := t.TempDir()
 	metadata, err := store.Open(t.Context(), filepath.Join(root, "metadata.db"))
@@ -1464,7 +1405,7 @@ func placementTestVaultWithSecondaries(
 
 func placementTestFile(
 	t *testing.T, metadata *store.Store, blobs *Store, content []byte,
-) (store.Node, string) {
+) (corestore.Node, string) {
 	t.Helper()
 	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 	require.NoError(t, err)
@@ -1472,7 +1413,7 @@ func placementTestFile(
 	require.NoError(t, err)
 	file, err := metadata.CreateFile(
 		t.Context(), metadata.RootID(), "document.txt", written.Hash, written.Size,
-		"text/plain", store.BlobPhysical{
+		"text/plain", corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,
 		},
@@ -1481,7 +1422,7 @@ func placementTestFile(
 	return file, written.Hash
 }
 
-func deletePlacementTestNode(t *testing.T, metadata *store.Store, node store.Node) {
+func deletePlacementTestNode(t *testing.T, metadata *store.Store, node corestore.Node) {
 	t.Helper()
 	_, _, err := metadata.Trash(t.Context(), node.ID, node.Revision)
 	require.NoError(t, err)

@@ -25,6 +25,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
@@ -508,15 +512,15 @@ func TestAddByteFirstMIMEKeepsYAMLAndTeXSearchable(t *testing.T) {
 		require.Equal(t, tc.mimeType, node.MimeType)
 		pending, pendingErr := ing.Store.PendingTextExtractions(t.Context(), 10)
 		require.NoError(t, pendingErr)
-		require.Contains(t, pending, store.ExtractionCandidate{BlobHash: node.BlobHash, Size: node.Size})
-		require.NoError(t, ing.Store.RecordExtraction(t.Context(), store.ExtractionResult{
+		require.Contains(t, pending, peoplestore.ExtractionCandidate{BlobHash: node.BlobHash, Size: node.Size})
+		require.NoError(t, ing.Store.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 			BlobHash: node.BlobHash, Extractor: "mime-search-test", ExtractorVersion: 1,
-			Status: store.ExtractionOK, Text: tc.marker,
+			Status: processingstore.ExtractionOK, Text: tc.marker,
 		}))
 		hits, _, searchErr := ing.Store.SearchPage(t.Context(), tc.marker, 10)
 		require.NoError(t, searchErr)
 		require.Len(t, hits, 1)
-		require.Equal(t, store.SearchMatchContent, hits[0].Match)
+		require.Equal(t, querystore.SearchMatchContent, hits[0].Match)
 		require.Equal(t, node.ID, hits[0].Node.ID)
 	}
 }
@@ -593,6 +597,8 @@ func TestAddProgressReportsBytesAndFinalOutcome(t *testing.T) {
 	src := writeTree(t, map[string]string{"a.txt": "alpha", "b.txt": "beta"})
 	paths := []string{filepath.Join(src, "a.txt"), filepath.Join(src, "b.txt")}
 	var events []ProgressEvent
+	// A failure that is not a scanned file must not count as a finished file.
+	paths = append(paths, filepath.Join(src, "missing.txt"))
 
 	rep, err := ing.AddPathsWithOptions(t.Context(), paths, "/inbox", Options{
 		Progress: func(event ProgressEvent) { events = append(events, event) },
@@ -607,7 +613,7 @@ func TestAddProgressReportsBytesAndFinalOutcome(t *testing.T) {
 	assert.Equal(t, int64(2), last.FilesDone)
 	assert.Equal(t, int64(len("alpha")+len("beta")), last.BytesRead)
 	assert.Equal(t, 2, last.Added)
-	assert.Zero(t, last.Failed)
+	assert.Equal(t, 1, last.Failed)
 }
 
 func TestAddCancellationDoesNotAuthorizeIncompleteFile(t *testing.T) {
@@ -633,7 +639,7 @@ func TestAddCancellationDoesNotAuthorizeIncompleteFile(t *testing.T) {
 	require.NotEmpty(t, events)
 	assert.False(t, events[len(events)-1].Final)
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/large.bin")
-	assert.ErrorIs(t, err, store.ErrNotFound,
+	assert.ErrorIs(t, err, corestore.ErrNotFound,
 		"cancellation during blob reading must not grant node authority")
 }
 
@@ -674,7 +680,7 @@ func checkAddReplaceVersionsDestinationWithoutSuffix(t *testing.T, open ingester
 	assert.Equal(t, original.ID, updated.ID)
 	assert.Equal(t, original.Revision+2, updated.Revision)
 	_, err = ing.Store.NodeByPath(ctx, "/inbox/notes (2).txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	versions, total, err := ing.Store.ContentVersions(ctx, original.ID, 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, total)
@@ -861,7 +867,7 @@ func TestLabeledEmptyTreeAdmissionFailureLeavesNoDirectories(t *testing.T) {
 				)
 				require.NoError(t, err)
 			},
-			want: store.ErrExists,
+			want: corestore.ErrExists,
 		},
 		{
 			name: "active audit",
@@ -872,7 +878,7 @@ func TestLabeledEmptyTreeAdmissionFailureLeavesNoDirectories(t *testing.T) {
 				_, err = ing.Store.EnableInitialAudit(t.Context(), plan)
 				require.NoError(t, err)
 			},
-			want: store.ErrAuditMutationUnsupported,
+			want: corestore.ErrAuditMutationUnsupported,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -891,7 +897,7 @@ func TestLabeledEmptyTreeAdmissionFailureLeavesNoDirectories(t *testing.T) {
 			require.ErrorIs(t, rep.Failed[0].Err, test.want)
 			assert.Equal(t, "/new/inbox", rep.Failed[0].Path)
 			_, err = ing.Store.NodeByPath(t.Context(), "/new")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -922,7 +928,7 @@ func TestFinalizeDirectoriesReportsTheFailingSource(t *testing.T) {
 	var rep Report
 	require.NoError(t, planned.finalize(ctx, &rep, nil))
 	require.Len(t, rep.Failed, 1)
-	require.ErrorIs(t, rep.Failed[0].Err, store.ErrNotFound)
+	require.ErrorIs(t, rep.Failed[0].Err, corestore.ErrNotFound)
 	assert.Equal(t, "/synthetic/later", rep.Failed[0].Path)
 }
 
@@ -939,7 +945,7 @@ func TestAddReplaceFailsBeforeSourceReadForDirectory(t *testing.T) {
 		filepath.Join(t.TempDir(), "missing"), "/synthetic/missing/notes.txt", true, nil))
 	require.NoError(t, files.flush(ctx, &report, nil))
 	require.Len(t, report.Failed, 1)
-	assert.ErrorIs(t, report.Failed[0].Err, store.ErrNotFile)
+	assert.ErrorIs(t, report.Failed[0].Err, corestore.ErrNotFile)
 }
 
 func TestAddReplaceReusesTrashOnlyName(t *testing.T) {
@@ -970,18 +976,18 @@ func TestAddReplaceReusesTrashOnlyName(t *testing.T) {
 func TestAddReplaceRejectsRacesAgainstObservedRevisionAndExactCreate(t *testing.T) {
 	tests := []struct {
 		name  string
-		claim func(t *testing.T, ing *Ingester, node store.Node, parentID int64, name string)
-		check func(t *testing.T, ing *Ingester, node store.Node)
+		claim func(t *testing.T, ing *Ingester, node corestore.Node, parentID int64, name string)
+		check func(t *testing.T, ing *Ingester, node corestore.Node)
 	}{
 		{
 			name: "changed live file",
-			claim: func(t *testing.T, ing *Ingester, node store.Node, _ int64, _ string) {
+			claim: func(t *testing.T, ing *Ingester, node corestore.Node, _ int64, _ string) {
 				t.Helper()
 				_, _, err := ing.Store.ReplaceContent(t.Context(), node.ID, node.Revision,
 					fakeIngestHash("concurrent"), 11, "text/plain")
 				require.NoError(t, err)
 			},
-			check: func(t *testing.T, ing *Ingester, node store.Node) {
+			check: func(t *testing.T, ing *Ingester, node corestore.Node) {
 				t.Helper()
 				current, err := ing.Store.NodeByID(t.Context(), node.ID)
 				require.NoError(t, err)
@@ -990,13 +996,13 @@ func TestAddReplaceRejectsRacesAgainstObservedRevisionAndExactCreate(t *testing.
 		},
 		{
 			name: "unchanged bytes with changed MIME",
-			claim: func(t *testing.T, ing *Ingester, node store.Node, _ int64, _ string) {
+			claim: func(t *testing.T, ing *Ingester, node corestore.Node, _ int64, _ string) {
 				t.Helper()
 				_, _, err := ing.Store.ReplaceContent(t.Context(), node.ID, node.Revision,
 					node.BlobHash, node.Size, "application/octet-stream")
 				require.NoError(t, err)
 			},
-			check: func(t *testing.T, ing *Ingester, node store.Node) {
+			check: func(t *testing.T, ing *Ingester, node corestore.Node) {
 				t.Helper()
 				current, err := ing.Store.NodeByID(t.Context(), node.ID)
 				require.NoError(t, err)
@@ -1029,9 +1035,9 @@ func TestAddReplaceRejectsRacesAgainstObservedRevisionAndExactCreate(t *testing.
 			require.NoError(t, err)
 			assert.True(t, claimed)
 			require.Len(t, rep.Failed, 1)
-			require.ErrorIs(t, rep.Failed[0].Err, store.ErrStaleRevision)
+			require.ErrorIs(t, rep.Failed[0].Err, corestore.ErrStaleRevision)
 			_, err = ing.Store.NodeByPath(ctx, "/race (2).txt")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			tc.check(t, ing, node)
 		})
 	}
@@ -1066,9 +1072,9 @@ func TestAddReplaceRejectsAbsentFileAndDirectoryClaims(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, claimed)
 			require.Len(t, rep.Failed, 1)
-			require.ErrorIs(t, rep.Failed[0].Err, store.ErrExists)
+			require.ErrorIs(t, rep.Failed[0].Err, corestore.ErrExists)
 			_, err = ing.Store.NodeByPath(ctx, "/claimed (2).txt")
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			claimant, err := ing.Store.NodeByPath(ctx, "/claimed.txt")
 			require.NoError(t, err)
 			if directory {
@@ -1101,7 +1107,7 @@ func (r *cancelingContentReader) Read(p []byte) (int, error) {
 
 func TestReplaceContentCancellationLeavesCurrentAuthorityUntouched(t *testing.T) {
 	ing := newTestIngester(t)
-	var created store.Node
+	var created corestore.Node
 	require.NoError(t, ing.Blobs.WithMutation(t.Context(), func() error {
 		hash, size, err := ing.Blobs.WriteContext(t.Context(), strings.NewReader("current"))
 		if err != nil {
@@ -1614,7 +1620,7 @@ func checkAddTreeStaleDestinationIsNotResurrected(t *testing.T, open ingesterFix
 	// The destination is trashed after the command resolved its id —
 	// the concurrent-trash shape. Import must fail per-directory, not
 	// re-create a live /inbox from the stale path and fill it.
-	_, _, err = ing.Store.Trash(ctx, dest.ID, store.UnconditionalRev)
+	_, _, err = ing.Store.Trash(ctx, dest.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 
 	ingestID, err := ing.Store.BeginIngest(ctx, "cli", "test")
@@ -1628,7 +1634,7 @@ func checkAddTreeStaleDestinationIsNotResurrected(t *testing.T, open ingesterFix
 	assert.Zero(t, rep.Added)
 
 	_, err = ing.Store.NodeByPath(ctx, "/inbox")
-	assert.ErrorIs(t, err, store.ErrNotFound, "trashed destination must stay trashed")
+	assert.ErrorIs(t, err, corestore.ErrNotFound, "trashed destination must stay trashed")
 }
 
 func TestAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t *testing.T) {
@@ -1643,7 +1649,7 @@ func checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t *testing.T, 
 
 	dest, err := ing.Store.MkdirAll(ctx, "/inbox")
 	require.NoError(t, err)
-	_, _, err = ing.Store.Trash(ctx, dest.ID, store.UnconditionalRev)
+	_, _, err = ing.Store.Trash(ctx, dest.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	ingestID, err := ing.Store.BeginIngest(ctx, "cli", "test")
 	require.NoError(t, err)
@@ -1653,7 +1659,7 @@ func checkAddTreeStaleDestinationDefaultSelectionDoesNotResurrect(t *testing.T, 
 	assert.NotEmpty(t, rep.Failed)
 	assert.Zero(t, rep.Added)
 	_, err = ing.Store.NodeByPath(ctx, "/inbox")
-	assert.ErrorIs(t, err, store.ErrNotFound, "trashed destination must stay trashed")
+	assert.ErrorIs(t, err, corestore.ErrNotFound, "trashed destination must stay trashed")
 }
 
 func TestEnsureSourceDirRejectsPathOutsideWalkRoot(t *testing.T) {
@@ -1732,7 +1738,7 @@ func TestPreflightInventoriesWithoutMutatingVault(t *testing.T) {
 	assert.Equal(t, ".pdf", report.FileTypes[2].Extension)
 
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox")
-	require.ErrorIs(t, err, store.ErrNotFound, "preflight must not create a destination or ingest rows")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "preflight must not create a destination or ingest rows")
 }
 
 func TestPreflightSizePolicyBoundaries(t *testing.T) {
@@ -1792,9 +1798,9 @@ func checkAddPathsHonorsPreflightExclusions(t *testing.T, open ingesterFixtureFa
 	_, err = ing.Store.NodeByPath(t.Context(), top+"/project/session.jsonl")
 	require.NoError(t, err)
 	_, err = ing.Store.NodeByPath(t.Context(), top+"/.git")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	_, err = ing.Store.NodeByPath(t.Context(), top+"/project/cache")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPreflightAndImportShareGlobSelection(t *testing.T) {
@@ -1822,7 +1828,35 @@ func TestPreflightAndImportShareGlobSelection(t *testing.T) {
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src)+"/docs/keep.txt")
 	require.NoError(t, err)
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/"+filepath.Base(src)+"/empty")
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
+// The vault holds its own API key, so it stays out however the walk reaches it.
+func TestImportLeavesOutTheVault(t *testing.T) {
+	ing := newTestIngester(t)
+	src := writeTree(t, map[string]string{"notes.txt": "keep", "vault/config.toml": "api_key", "vault/blobs/ab": "blob"})
+	vault := filepath.Join(src, "vault")
+	selection, err := CompileSelection(Options{})
+	require.NoError(t, err)
+	selection, err = selection.KeepOut(vault)
+	require.NoError(t, err)
+	sources := []string{src, vault, filepath.Join(vault, "config.toml")}
+
+	preflight, err := PreflightWithSelection(t.Context(), sources, selection)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), preflight.Files)
+	assert.Equal(t, int64(1), preflight.Excluded)
+	assert.Equal(t, int64(2), preflight.Errors)
+
+	report, err := ing.AddPathsWithSelection(t.Context(), sources, "/inbox", Options{}, selection)
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	assert.Equal(t, 1, report.Excluded)
+	require.Len(t, report.Failed, 2)
+	for i, failed := range report.Failed {
+		assert.Equal(t, sources[i+1], failed.Path)
+		require.ErrorIs(t, failed.Err, errVaultSource)
+	}
 }
 
 func TestPreflightIncludeDoesNotHideLaterErrors(t *testing.T) {

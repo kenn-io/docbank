@@ -1,11 +1,10 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"io"
 	"os"
 )
@@ -23,7 +22,7 @@ func newMailboxArchiveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return c.RegisterMailboxArchive(cmd.Context(), store.MailboxArchive{ID: args[0], Description: args[1]})
+			return c.RegisterMailboxArchive(cmd.Context(), productionstore.MailboxArchive{ID: args[0], Description: args[1]})
 		}}
 }
 
@@ -39,7 +38,7 @@ message. Output: JSON durable transfer receipt.`,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if archive == "" || reference == "" {
-				return store.ErrMailboxInvalid
+				return productionstore.ErrMailboxInvalid
 			}
 			c, err := daemonconn.Ensure(cmd.Context())
 			if err != nil {
@@ -59,19 +58,19 @@ message. Output: JSON durable transfer receipt.`,
 				return err
 			}
 			if !info.Mode().IsRegular() || info.Size() > 128<<20 {
-				return store.ErrMailboxLimit
+				return productionstore.ErrMailboxLimit
 			}
-			hash, err := hashMailboxSource(cmd.Context(), source, info.Size())
+			hash, err := daemonconn.HashMailboxSource(cmd.Context(), source, info.Size())
 			if err != nil {
 				return err
 			}
 			if _, err = source.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
-			request := store.MailboxTransferRequest{ArchiveID: archive, Reference: reference, DestinationID: dir.ID, Name: "message.eml", Settings: settings, SHA256: hash, Size: info.Size()}
+			request := productionstore.MailboxTransferRequest{ArchiveID: archive, Reference: reference, DestinationID: dir.ID, Name: "message.eml", Settings: settings, SHA256: hash, Size: info.Size()}
 			if cmd.Flags().Changed("if-rev") {
 				if revision < 1 {
-					return store.ErrMailboxInvalid
+					return productionstore.ErrMailboxInvalid
 				}
 				request.ExpectedRevision = &revision
 			}
@@ -79,7 +78,7 @@ message. Output: JSON durable transfer receipt.`,
 			if err != nil {
 				return err
 			}
-			return json.MarshalWrite(cmd.OutOrStdout(), receipt)
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
 		}}
 	command.Flags().StringVar(&archive, "archive", "", "registered source archive identity")
 	command.Flags().StringVar(&reference, "reference", "", "stable occurrence reference within the archive")

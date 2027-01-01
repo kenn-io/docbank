@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
 )
 
-var emailDatePattern = regexp.MustCompile(`(?i)^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun),[ \t]*)?([0-9]{1,2})[ \t]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+([0-9]{4})[ \t]+([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?(?:[ \t]+([^ \t]+))?$`)
+var emailDatePattern = regexp.MustCompile(`(?i)^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun),[ \t]*)?([0-9]{1,2})[ \t]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+([0-9]{4})[ \t]+([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?(?:[ \t]+([^ \t(]+))?(?:[ \t]*\([^\r\n]*\))?$`)
 var emailAlphaZonePattern = regexp.MustCompile(`^[A-Za-z]+$`)
 var namedEmailZones = map[string]int{"UT": 0, "GMT": 0, "EST": -5 * 60, "EDT": -4 * 60, "CST": -6 * 60, "CDT": -5 * 60, "MST": -7 * 60, "MDT": -6 * 60, "PST": -8 * 60, "PDT": -7 * 60}
 var emailMonths = map[string]time.Month{"jan": time.January, "feb": time.February, "mar": time.March, "apr": time.April, "may": time.May, "jun": time.June, "jul": time.July, "aug": time.August, "sep": time.September, "oct": time.October, "nov": time.November, "dec": time.December}
@@ -88,7 +89,11 @@ func (d *decoder) interpretDate(path string, fields []parsedHeader) document.Ema
 		d.appendRequiredDateDiagnostic(&result, document.EmailDiagnosticLeapSecondInstantUnavailable, path, "leap-second instant is unavailable")
 		return result
 	}
-	utc := civilTime.Add(-time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	instant := civilTime.Add(-time.Duration(minutes) * time.Minute)
+	if instant.Year() > 9999 {
+		return d.invalidDateWithZone(path, indexes, zone, "Date is outside the supported UTC range")
+	}
+	utc := instant.Format(time.RFC3339)
 	result.UTC = &utc
 	return result
 }
@@ -128,10 +133,6 @@ func removeDateDiagnosticAt(date *document.EmailDateV1, index int) {
 }
 
 func parseEmailZone(zone string) (int, document.EmailTimezoneState, bool, bool) {
-	upper := strings.ToUpper(zone)
-	if value, ok := namedEmailZones[upper]; ok {
-		return value, document.EmailTimezoneKnownNamed, true, false
-	}
 	if len(zone) == 5 && (zone[0] == '+' || zone[0] == '-') {
 		if !asciiDigits(zone[1:]) {
 			return 0, document.EmailTimezoneInvalid, false, false
@@ -148,6 +149,9 @@ func parseEmailZone(zone string) (int, document.EmailTimezoneState, bool, bool) 
 		return offset, document.EmailTimezoneNumeric, true, zone == "-0000"
 	}
 	if emailAlphaZonePattern.MatchString(zone) {
+		if value, ok := namedEmailZones[strings.ToUpper(zone)]; ok {
+			return value, document.EmailTimezoneKnownNamed, true, false
+		}
 		return 0, document.EmailTimezoneUnknownNamed, false, false
 	}
 	return 0, document.EmailTimezoneInvalid, false, false
@@ -166,6 +170,8 @@ func (d *decoder) invalidDate(path string, indexes []int, detail string) documen
 }
 func (d *decoder) invalidDateWithZone(path string, indexes []int, zone, detail string) document.EmailDateV1 {
 	result := d.invalidDate(path, indexes, detail)
-	result.TimezoneText = &zone
+	if utf8.ValidString(zone) {
+		result.TimezoneText = &zone
+	}
 	return result
 }

@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+func isAddressInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE)
+}
+
 func requestProcessStop(pid int) error {
 	err := syscall.Kill(pid, syscall.SIGTERM)
 	if errors.Is(err, syscall.ESRCH) {

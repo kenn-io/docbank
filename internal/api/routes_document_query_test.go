@@ -37,11 +37,8 @@ func TestSourcePresentHTTPReads(t *testing.T) {
 		require.NotContains(t, body, "draft.md")
 		require.Contains(t, body, `"source_present":true`, "the response binds the applied filter")
 	}
-	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/source-fences/resolve", nil,
-		map[string]any{"filters": map[string]any{"source_present": true}})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var fence api.DocumentSourceFenceResolution
-	require.NoError(t, json.Unmarshal([]byte(body), &fence))
+	fence := doJSON[api.DocumentSourceFenceResolution](t, ts, http.MethodPost, "/api/v1/processing/source-fences/resolve", nil,
+		map[string]any{"filters": map[string]any{"source_present": true}}, http.StatusOK)
 	require.Zero(t, fence.ObservedScopeCount)
 }
 
@@ -61,9 +58,7 @@ func TestDocumentCatalogRouteReturnsNormalizedBoundedPages(t *testing.T) {
 	}
 
 	resp, body := get(t, ts, "/api/v1/documents?path_prefix=%2F%2Fdocs%2F%2F&page_size=2", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var first api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, "/docs", first.PathPrefix)
 	assert.Equal(t, "path", first.Sort)
 	assert.Equal(t, "asc", first.Direction)
@@ -77,9 +72,7 @@ func TestDocumentCatalogRouteReturnsNormalizedBoundedPages(t *testing.T) {
 
 	resp, body = get(t, ts, "/api/v1/documents?path_prefix=%2Fdocs&page_size=2&cursor="+
 		url.QueryEscape(first.NextCursor), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var second api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &second))
+	second := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	require.Len(t, second.Items, 1)
 	assert.Equal(t, "/docs/c.txt", second.Items[0].Path)
 	assert.Empty(t, second.NextCursor)
@@ -87,9 +80,7 @@ func TestDocumentCatalogRouteReturnsNormalizedBoundedPages(t *testing.T) {
 
 	resp, body = get(t, ts, "/api/v1/documents?path_prefix=%2Fdocs&page_size=2&cursor="+
 		url.QueryEscape(second.PreviousCursor), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var back api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &back))
+	back := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, []api.DocumentSummary{first.Items[0], first.Items[1]}, back.Items)
 }
 
@@ -131,9 +122,7 @@ func TestDocumentCatalogRoutePaginatesMaximumLegalPath(t *testing.T) {
 
 	resp, body := get(t, ts, "/api/v1/documents?page_size=1&cursor="+
 		url.QueryEscape(first.NextCursor), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var middle api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &middle))
+	middle := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	require.Equal(t, maxPath, middle.Items[0].Path)
 	require.NotEmpty(t, middle.NextCursor)
 	require.NotEmpty(t, middle.PreviousCursor)
@@ -141,16 +130,12 @@ func TestDocumentCatalogRoutePaginatesMaximumLegalPath(t *testing.T) {
 
 	resp, body = get(t, ts, "/api/v1/documents?page_size=1&cursor="+
 		url.QueryEscape(middle.NextCursor), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var last api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &last))
+	last := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	require.Equal(t, "/z.txt", last.Items[0].Path)
 
 	resp, body = get(t, ts, "/api/v1/documents?page_size=1&cursor="+
 		url.QueryEscape(middle.PreviousCursor), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var back api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &back))
+	back := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	require.Equal(t, "/a.txt", back.Items[0].Path)
 }
 
@@ -218,9 +203,7 @@ func TestDocumentCatalogRouteAppliesDefaultAndMaximumPageSizes(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
 	resp, body := get(t, ts, "/api/v1/documents", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.DocumentPage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.DocumentPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 50, page.PageSize)
 
 	resp, body = get(t, ts, "/api/v1/documents?page_size=251", nil)
@@ -245,9 +228,7 @@ func TestDocumentSummaryResolveReportsStaleIdentity(t *testing.T) {
 func assertDocumentCursorProblem(t *testing.T, ts *httptest.Server, path, code string) {
 	t.Helper()
 	resp, body := get(t, ts, path, nil)
-	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := decodeReply[api.Error](t, http.StatusUnprocessableEntity, resp, body)
 	assert.Equal(t, code, problem.Code)
 }
 
@@ -298,9 +279,7 @@ func TestPDFFilterHTTPValidationAndEcho(t *testing.T) {
 	ts, _ := newTestServer(t, configureProcessingTestService(t))
 	text := "pdf_embedded_file_count_min:1 OR pdf_has_javascript:true"
 	response, body := get(t, ts, "/api/v1/search?pdf_filter="+url.QueryEscape(text), nil)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var report api.SearchReport
-	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	report := decodeReply[api.SearchReport](t, http.StatusOK, response, body)
 	assert.Equal(t, text, report.PDFFilter)
 	response, body = get(t, ts, "/api/v1/search?pdf_filter=pdf_encrypted:yes", nil)
 	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)

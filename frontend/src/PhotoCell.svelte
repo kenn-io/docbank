@@ -137,6 +137,12 @@
           ? "Preview pending"
           : "Loading preview",
   );
+  function observeRotatedSize(element: HTMLElement) {
+    return observePhotoSize(element, (w, h) => {
+      width = w;
+      height = h;
+    });
+  }
 </script>
 
 <div
@@ -144,13 +150,7 @@
   class:selected
   class:compact
   data-asset={photo.asset_id}
-  {@attach quarterTurn
-    ? (element) =>
-        observePhotoSize(element, (w, h) => {
-          width = w;
-          height = h;
-        })
-    : undefined}
+  {@attach quarterTurn ? observeRotatedSize : undefined}
 >
   <button
     type="button"
@@ -188,9 +188,11 @@
       <img
         src={url}
         alt={photo.name}
-        style={quarterTurn
-          ? photoRotationStyle(photo.rotation ?? 0, width, height)
-          : `width:100%;height:100%;transform:${photoRotationTransform(photo.rotation ?? 0)}`}
+        style={
+          quarterTurn
+            ? photoRotationStyle(photo.rotation ?? 0, width, height)
+            : `width:100%;height:100%;transform:${photoRotationTransform(photo.rotation ?? 0)}`
+        }
         draggable="false"
         onerror={() => {
           url = "";
@@ -222,30 +224,36 @@
     </div>
     {#if onhidden}
       <div class="photo-menu">
-        <Menu bind:open={menuOpen} align="end"
-          ><MenuTrigger ariaLabel={`Actions for ${photo.name}`}>•••</MenuTrigger><MenuContent
+        <Menu bind:open={menuOpen} align="end">
+          <MenuTrigger ariaLabel={`Actions for ${photo.name}`}>•••</MenuTrigger><MenuContent
             ariaLabel="Photo actions"
-            ><MenuItem onselect={onhidden}>{hidden ? "Unhide" : "Hide"}</MenuItem></MenuContent
-          ></Menu
-        >
+          >
+            <MenuItem onselect={onhidden}>{hidden ? "Unhide" : "Hide"}</MenuItem>
+          </MenuContent>
+        </Menu>
       </div>
     {/if}
     <button
       type="button"
       class="open-photo kit-sr-only"
       aria-label={`Open ${photo.name}`}
-      onclick={(event) => onopen?.(event.currentTarget)}>Open</button
+      onclick={(event) => onopen?.(event.currentTarget)}
     >
+      Open
+    </button>
   {/if}
   {#if !compact && photo.stack && photo.stack.asset_ids.length > 1}
     <button
       type="button"
       class="stack-count"
       aria-label={`${expanded ? "Collapse" : "Expand"} stack of ${photo.stack.asset_ids.length} photos`}
-      onclick={onexpand}>{photo.stack.asset_ids.length}</button
+      onclick={onexpand}
     >
+      {photo.stack.asset_ids.length}
+    </button>
   {/if}
-  {#if failed}<button
+  {#if failed}
+    <button
       type="button"
       class="retry-preview"
       aria-label={compact ? `Retry preview for ${photo.name}` : undefined}
@@ -253,8 +261,10 @@
         if (compact) imageButton?.focus({ preventScroll: true });
         retry++;
       }}
-      >{#if compact}<RotateCcw size={14} aria-hidden="true" />{:else}Retry preview{/if}</button
-    >{/if}
+    >
+      {#if compact}<RotateCcw size={14} aria-hidden="true" />{:else}Retry preview{/if}
+    </button>
+  {/if}
 </div>
 
 <style>

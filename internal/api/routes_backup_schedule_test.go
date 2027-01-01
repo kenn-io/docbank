@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestBackupScheduleAPI(t *testing.T) {
@@ -25,7 +25,7 @@ func TestBackupScheduleAPI(t *testing.T) {
 		d.Jobs = jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, d.Jobs.Shutdown(t.Context()))
 	})
-	_, err := s.SetPhotoSettings(t.Context(), 1, store.PhotoSettingsUpdate{Preference: new("image")})
+	_, err := s.SetPhotoSettings(t.Context(), 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 	require.NoError(t, err)
 	schedule := func(body string) api.BackupSchedule {
 		t.Helper()
@@ -43,7 +43,7 @@ func TestBackupScheduleAPI(t *testing.T) {
 	res, body = do(t, ts, http.MethodGet, "/api/v1/backup/schedule", browser, nil)
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPut, "/api/v1/backup/schedule", browser, map[string]any{})
-	require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPut, "/api/v1/backup/schedule", nil, map[string]any{"keep_last": 2})
 	require.Equal(t, http.StatusPreconditionRequired, res.StatusCode, body)
 	for _, request := range []map[string]any{{}, {"interval_seconds": nil}, {"keep_last": 2, "reset_keep_last": true}, {"repo": "/synthetic"}} {

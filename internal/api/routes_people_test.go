@@ -14,7 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
@@ -28,11 +29,8 @@ func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
 			require.NoError(t, err)
 			absorbed, err := s.CreatePerson(ctx, "Hidden Absorbed", "operator")
 			require.NoError(t, err)
-			for _, person := range []store.Person{survivor, absorbed} {
-				hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader(person.DisplayName))
-				require.NoError(t, err)
-				photo, err := s.CreateFile(ctx, s.RootID(), person.DisplayName+".jpg", hash, size, "image/jpeg")
-				require.NoError(t, err)
+			for _, person := range []photostore.Person{survivor, absorbed} {
+				photo := createStoredFile(t, s, s.RootID(), person.DisplayName+".jpg", person.DisplayName, "image/jpeg")
 				_, err = s.MarkPersonInPhoto(ctx, photo.CurrentVersionID, person.PersonID, "")
 				require.NoError(t, err)
 				if person.PersonID == absorbed.PersonID {
@@ -69,9 +67,7 @@ func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
 				firstHeaders = key
 			}
 			response, body = do(t, ts, http.MethodPost, path, firstHeaders, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var first api.PersonMergeReceipt
-			require.NoError(t, json.Unmarshal([]byte(body), &first))
+			first := decodeReply[api.PersonMergeReceipt](t, http.StatusOK, response, body)
 			if firstClient == "browser" {
 				assert.Empty(t, first.AbsorbedDisplayName, "first browser reply")
 				assert.Equal(t, api.PersonMergeMovedCounts{}, first.Moved, "first browser reply")
@@ -82,9 +78,7 @@ func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
 			require.NoError(t, s.LockPhotoHidden(ctx))
 			delete(browser, "Cookie")
 			response, body = do(t, ts, http.MethodPost, path, browser, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var replay api.PersonMergeReceipt
-			require.NoError(t, json.Unmarshal([]byte(body), &replay))
+			replay := decodeReply[api.PersonMergeReceipt](t, http.StatusOK, response, body)
 			assert.Empty(t, replay.AbsorbedDisplayName, "locked browser replay")
 			assert.Equal(t, api.PersonMergeMovedCounts{}, replay.Moved, "locked browser replay")
 			assert.Equal(t, first.MergeID, replay.MergeID)
@@ -93,9 +87,7 @@ func TestPeopleBrowserMergeReceiptOmitsMovedEvidence(t *testing.T) {
 			assert.Equal(t, absorbed.PersonID, replay.AbsorbedPersonID)
 			assert.Equal(t, `"2"`, response.Header.Get("ETag"))
 			response, body = do(t, ts, http.MethodPost, path, key, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var full api.PersonMergeReceipt
-			require.NoError(t, json.Unmarshal([]byte(body), &full))
+			full := decodeReply[api.PersonMergeReceipt](t, http.StatusOK, response, body)
 			assert.Equal(t, "Hidden Absorbed", full.AbsorbedDisplayName)
 			assert.Equal(t, api.PersonMergeMovedCounts{Assertions: 2, DeduplicatedAssertions: 1}, full.Moved)
 			assert.Equal(t, first.MergeID, full.MergeID)
@@ -117,9 +109,7 @@ func TestPeopleBrowserMergeReplayAfterChainedMerge(t *testing.T) {
 	path := "/api/v1/people/by-id/" + grace.PersonID + "/merge"
 	request := map[string]any{"absorbed_person_id": ada.PersonID, "absorbed_revision": ada.Revision, "operation_id": "00000000-0000-4000-8000-000000000011"}
 	response, original := do(t, ts, http.MethodPost, path, headers, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, original)
-	var receipt api.PersonMergeReceipt
-	require.NoError(t, json.Unmarshal([]byte(original), &receipt))
+	receipt := decodeReply[api.PersonMergeReceipt](t, http.StatusOK, response, original)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/people/by-id/"+lin.PersonID+"/merge", headers, map[string]any{
 		"absorbed_person_id": grace.PersonID, "absorbed_revision": receipt.SurvivorRevisionAfter, "operation_id": "00000000-0000-4000-8000-000000000012",
 	})
@@ -129,10 +119,7 @@ func TestPeopleBrowserMergeReplayAfterChainedMerge(t *testing.T) {
 	require.Equal(t, strconv.Quote(strconv.FormatInt(receipt.SurvivorRevisionAfter, 10)), response.Header.Get("ETag"))
 
 	// A concealed canonical survivor maps the replay refusal to 404.
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic portrait"))
-	require.NoError(t, err)
-	photo, err := s.CreateFile(ctx, s.RootID(), "portrait.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	photo := createStoredFile(t, s, s.RootID(), "portrait.jpg", "synthetic portrait", "image/jpeg")
 	_, err = s.MarkPersonInPhoto(ctx, photo.CurrentVersionID, lin.PersonID, "")
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, photo.ID)
@@ -156,14 +143,10 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
 	coverageResponse, coverageRaw := get(t, ts, "/api/v1/people/coverage", nil)
-	require.Equal(t, http.StatusOK, coverageResponse.StatusCode, coverageRaw)
-	var beforeCoverage api.PeopleCoverage
-	require.NoError(t, json.Unmarshal([]byte(coverageRaw), &beforeCoverage))
+	beforeCoverage := decodeReply[api.PeopleCoverage](t, http.StatusOK, coverageResponse, coverageRaw)
 
 	createdResponse, createdBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic Ada"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var created api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &created))
+	created := decodeReply[api.Person](t, http.StatusCreated, createdResponse, createdBody)
 	require.Equal(t, strconv.Quote("1"), createdResponse.Header.Get("ETag"))
 
 	path := "/api/v1/people/by-id/" + created.PersonID
@@ -177,47 +160,37 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	require.Equal(t, http.StatusPreconditionFailed, stale.StatusCode, staleBody)
 	require.Equal(t, "stale_revision", decodeProblem(t, staleBody).Code)
 
-	renamedResponse, renamedBody := do(t, ts, http.MethodPatch, path, map[string]string{"If-Match": strconv.Quote("1")}, map[string]string{"display_name": "Renamed Ada"})
-	require.Equal(t, http.StatusOK, renamedResponse.StatusCode, renamedBody)
-	var renamed api.Person
-	require.NoError(t, json.Unmarshal([]byte(renamedBody), &renamed))
+	renamed := doJSON[api.Person](t, ts, http.MethodPatch, path, map[string]string{"If-Match": strconv.Quote("1")}, map[string]string{"display_name": "Renamed Ada"}, http.StatusOK)
 	require.Equal(t, int64(2), renamed.Revision)
 
 	listedResponse, listedBody := get(t, ts, "/api/v1/people?query=Renamed", nil)
-	require.Equal(t, http.StatusOK, listedResponse.StatusCode, listedBody)
-	var page api.PersonPage
-	require.NoError(t, json.Unmarshal([]byte(listedBody), &page))
+	page := decodeReply[api.PersonPage](t, http.StatusOK, listedResponse, listedBody)
 	require.Len(t, page.Items, 1)
 	require.Equal(t, created.PersonID, page.Items[0].PersonID)
 	require.Equal(t, created.CreatedAt, page.Items[0].CreatedAt)
 	require.NotEmpty(t, page.Items[0].DisplayNameFolded)
 	require.Equal(t, "no-store", listedResponse.Header.Get("Cache-Control"))
 	require.Equal(t, "X-Api-Key, Authorization, Cookie, "+api.WebSessionHeader, listedResponse.Header.Get("Vary"))
-	identity, err := fixture.AddPersonIdentity(t.Context(), created.PersonID, renamed.Revision, store.PersonIdentity{
+	identity, err := fixture.AddPersonIdentity(t.Context(), created.PersonID, renamed.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Renamed Ada", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "synthetic-workflow", Confidence: "operator_asserted",
 	})
 	require.NoError(t, err)
 	node := createFileWithContent(t, ts, fixture, "/people-workflow.txt", "synthetic person record")
-	assignment, err := fixture.SetCustodian(t.Context(), store.CustodianRequest{
-		Scope:    store.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
+	assignment, err := fixture.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
 		PersonID: created.PersonID, RawLabel: "Renamed Ada", Rank: "primary", Basis: "operator_assigned",
 		SourceRef: "api-workflow", IfMatchRevision: 1,
 	})
 	require.NoError(t, err)
-	absorbedResponse, absorbedBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic absorbed"})
-	require.Equal(t, http.StatusCreated, absorbedResponse.StatusCode, absorbedBody)
-	var absorbed api.Person
-	require.NoError(t, json.Unmarshal([]byte(absorbedBody), &absorbed))
+	absorbed := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic absorbed"}, http.StatusCreated)
 	mergeBody := map[string]any{"absorbed_person_id": absorbed.PersonID, "absorbed_revision": absorbed.Revision, "operation_id": "00000000-0000-4000-8000-000000000003"}
 	staleAbsorbedBody := map[string]any{"absorbed_person_id": absorbed.PersonID, "absorbed_revision": absorbed.Revision + 1, "operation_id": "00000000-0000-4000-8000-000000000007"}
 	staleAbsorbedResponse, staleAbsorbedRaw := do(t, ts, http.MethodPost, path+"/merge", map[string]string{"If-Match": strconv.Quote("3")}, staleAbsorbedBody)
 	require.Equal(t, http.StatusPreconditionFailed, staleAbsorbedResponse.StatusCode, staleAbsorbedRaw)
 	require.Equal(t, "stale_revision", decodeProblem(t, staleAbsorbedRaw).Code)
 	mergeResponse, mergeRaw := do(t, ts, http.MethodPost, path+"/merge", map[string]string{"If-Match": strconv.Quote("3")}, mergeBody)
-	require.Equal(t, http.StatusOK, mergeResponse.StatusCode, mergeRaw)
-	var merge api.PersonMergeReceipt
-	require.NoError(t, json.Unmarshal([]byte(mergeRaw), &merge))
+	merge := decodeReply[api.PersonMergeReceipt](t, http.StatusOK, mergeResponse, mergeRaw)
 	require.Equal(t, int64(4), merge.SurvivorRevisionAfter)
 	require.Equal(t, strconv.Quote(strconv.FormatInt(merge.SurvivorRevisionAfter, 10)), mergeResponse.Header.Get("ETag"))
 	conflictMergeBody := map[string]any{"absorbed_person_id": absorbed.PersonID, "absorbed_revision": absorbed.Revision + 1, "operation_id": "00000000-0000-4000-8000-000000000003"}
@@ -227,16 +200,11 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	replayResponse, replayRaw := do(t, ts, http.MethodPost, path+"/merge", map[string]string{"If-Match": strconv.Quote("3")}, mergeBody)
 	require.Equal(t, http.StatusOK, replayResponse.StatusCode, replayRaw)
 	require.JSONEq(t, mergeRaw, replayRaw)
-	aliasResponse, aliasRaw := get(t, ts, "/api/v1/people/by-id/"+absorbed.PersonID, nil)
-	require.Equal(t, http.StatusOK, aliasResponse.StatusCode, aliasRaw)
-	var alias api.PersonDetail
-	require.NoError(t, json.Unmarshal([]byte(aliasRaw), &alias))
+	alias := getJSON[api.PersonDetail](t, ts, "/api/v1/people/by-id/"+absorbed.PersonID)
 	require.Equal(t, created.PersonID, alias.PersonID)
 	require.Equal(t, absorbed.PersonID, alias.ReachedThroughPersonID)
 	coverageResponse, coverageRaw = get(t, ts, "/api/v1/people/coverage", nil)
-	require.Equal(t, http.StatusOK, coverageResponse.StatusCode, coverageRaw)
-	var afterMergeCoverage api.PeopleCoverage
-	require.NoError(t, json.Unmarshal([]byte(coverageRaw), &afterMergeCoverage))
+	afterMergeCoverage := decodeReply[api.PeopleCoverage](t, http.StatusOK, coverageResponse, coverageRaw)
 	require.Greater(t, afterMergeCoverage.BindingEpoch, beforeCoverage.BindingEpoch)
 	emptySplitBody := map[string]any{"operation_id": "00000000-0000-4000-8000-000000000008", "display_name": "Empty split"}
 	emptySplitResponse, emptySplitRaw := do(t, ts, http.MethodPost, path+"/split", map[string]string{"If-Match": strconv.Quote("4")}, emptySplitBody)
@@ -244,9 +212,7 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	require.Equal(t, "invalid_person", decodeProblem(t, emptySplitRaw).Code)
 	splitBody := map[string]any{"operation_id": "00000000-0000-4000-8000-000000000004", "display_name": "Split Ada", "identity_ids": []string{identity.IdentityID}, "assignment_ids": []string{assignment.AssignmentID}}
 	splitResponse, splitRaw := do(t, ts, http.MethodPost, path+"/split", map[string]string{"If-Match": strconv.Quote("4")}, splitBody)
-	require.Equal(t, http.StatusOK, splitResponse.StatusCode, splitRaw)
-	var split api.PersonSplitReceipt
-	require.NoError(t, json.Unmarshal([]byte(splitRaw), &split))
+	split := decodeReply[api.PersonSplitReceipt](t, http.StatusOK, splitResponse, splitRaw)
 	require.Equal(t, created.PersonID, split.SourcePersonID)
 	require.Equal(t, int64(5), split.SourceRevisionAfter)
 	require.Equal(t, strconv.Quote("5"), splitResponse.Header.Get("ETag"))
@@ -261,22 +227,17 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 	changedSplitResponse, changedSplitRaw := do(t, ts, http.MethodPost, path+"/split", map[string]string{"If-Match": strconv.Quote("4")}, changedSplitBody)
 	require.Equal(t, http.StatusConflict, changedSplitResponse.StatusCode, changedSplitRaw)
 	require.Equal(t, "person_merge_conflict", decodeProblem(t, changedSplitRaw).Code)
-	custodians, _, err := fixture.Custodians(t.Context(), store.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, false, 1, 0)
+	custodians, _, err := fixture.Custodians(t.Context(), peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, false, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, custodians, 1)
 	require.Equal(t, assignment.AssignmentID, custodians[0].AssignmentID)
 	require.NotNil(t, custodians[0].PersonID)
 	require.Equal(t, split.NewPersonID, *custodians[0].PersonID)
 	coverageResponse, coverageRaw = get(t, ts, "/api/v1/people/coverage", nil)
-	require.Equal(t, http.StatusOK, coverageResponse.StatusCode, coverageRaw)
-	var afterSplitCoverage api.PeopleCoverage
-	require.NoError(t, json.Unmarshal([]byte(coverageRaw), &afterSplitCoverage))
+	afterSplitCoverage := decodeReply[api.PeopleCoverage](t, http.StatusOK, coverageResponse, coverageRaw)
 	require.Greater(t, afterSplitCoverage.BindingEpoch, afterMergeCoverage.BindingEpoch)
 
-	retiredResponse, retiredBody := do(t, ts, http.MethodPost, path+"/retire", map[string]string{"If-Match": strconv.Quote("6")}, nil)
-	require.Equal(t, http.StatusOK, retiredResponse.StatusCode, retiredBody)
-	var retired api.Person
-	require.NoError(t, json.Unmarshal([]byte(retiredBody), &retired))
+	retired := doJSON[api.Person](t, ts, http.MethodPost, path+"/retire", map[string]string{"If-Match": strconv.Quote("6")}, nil, http.StatusOK)
 	require.Equal(t, "retired", retired.State)
 	retiredGetResponse, retiredGetRaw := get(t, ts, path, nil)
 	require.Equal(t, http.StatusNotFound, retiredGetResponse.StatusCode, retiredGetRaw)
@@ -294,10 +255,7 @@ func TestPeopleRoutesWorkflow(t *testing.T) {
 func TestPeopleRoutesUseInheritedBodyLimit(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	createdResponse, createdBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic body limit"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var person api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &person))
+	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic body limit"}, http.StatusCreated)
 	assignments := make([]string, 100000)
 	for index := range assignments {
 		assignments[index] = fmt.Sprintf("00000000-0000-4000-8000-%012x", index+1)
@@ -314,11 +272,8 @@ func TestPeopleRoutesUseInheritedBodyLimit(t *testing.T) {
 func TestPeopleSplitReplayAfterLegacyReceiptRestore(t *testing.T) {
 	t.Parallel()
 	sourceServer, source := newTestServer(t, nil)
-	createdResponse, createdBody := do(t, sourceServer, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic restore"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var person api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &person))
-	identity, err := source.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, store.PersonIdentity{
+	person := doJSON[api.Person](t, sourceServer, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic restore"}, http.StatusCreated)
+	identity, err := source.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "restore@example.test", Origin: "operator", EvidenceKind: "operator_assertion",
 		EvidenceID: "legacy-receipt", Confidence: "operator_asserted",
 	})
@@ -331,9 +286,7 @@ func TestPeopleSplitReplayAfterLegacyReceiptRestore(t *testing.T) {
 	}
 	sourceResponse, sourceRaw := do(t, sourceServer, http.MethodPost, "/api/v1/people/by-id/"+person.PersonID+"/split",
 		map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(storedPerson.Revision, 10))}, splitBody)
-	require.Equal(t, http.StatusOK, sourceResponse.StatusCode, sourceRaw)
-	var sourceReceipt api.PersonSplitReceipt
-	require.NoError(t, json.Unmarshal([]byte(sourceRaw), &sourceReceipt))
+	sourceReceipt := decodeReply[api.PersonSplitReceipt](t, http.StatusOK, sourceResponse, sourceRaw)
 	sourceETag := sourceResponse.Header.Get("ETag")
 	require.Equal(t, strconv.Quote(strconv.FormatInt(sourceReceipt.SourceRevisionAfter, 10)), sourceETag)
 
@@ -350,9 +303,7 @@ func TestPeopleSplitReplayAfterLegacyReceiptRestore(t *testing.T) {
 	require.Equal(t, exported.Bytes(), roundTrip.Bytes())
 	replayResponse, replayRaw := do(t, restoredServer, http.MethodPost, "/api/v1/people/by-id/"+person.PersonID+"/split",
 		map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(storedPerson.Revision, 10))}, splitBody)
-	require.Equal(t, http.StatusOK, replayResponse.StatusCode, replayRaw)
-	var replayReceipt api.PersonSplitReceipt
-	require.NoError(t, json.Unmarshal([]byte(replayRaw), &replayReceipt))
+	replayReceipt := decodeReply[api.PersonSplitReceipt](t, http.StatusOK, replayResponse, replayRaw)
 	require.Equal(t, sourceReceipt, replayReceipt)
 	require.Equal(t, sourceETag, replayResponse.Header.Get("ETag"))
 }
@@ -384,10 +335,7 @@ func legacySplitReceiptFields(t *testing.T, metadata string) []string {
 func TestPeopleRouteSplitAllowsTwoHundredOneAssignments(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	createdResponse, createdBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic many assignments"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var person api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &person))
+	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic many assignments"}, http.StatusCreated)
 	run, err := fixture.BeginIngest(t.Context(), "mcp", "synthetic split assignments")
 	require.NoError(t, err)
 	assignmentIDs := make([]string, 201)
@@ -398,8 +346,8 @@ func TestPeopleRouteSplitAllowsTwoHundredOneAssignments(t *testing.T) {
 		if index == 0 {
 			rank = "primary"
 		}
-		assignment, setErr := fixture.SetCustodian(t.Context(), store.CustodianRequest{
-			Scope: store.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID,
+		assignment, setErr := fixture.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+			Scope: peoplestore.CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID,
 			RawLabel: fmt.Sprintf("Synthetic assignment %03d", index), Rank: rank, Basis: "operator_assigned",
 			SourceRef: fmt.Sprintf("synthetic-assignment-%03d", index), IfMatchRevision: 1,
 		})
@@ -412,16 +360,14 @@ func TestPeopleRouteSplitAllowsTwoHundredOneAssignments(t *testing.T) {
 	}
 	response, raw := do(t, ts, http.MethodPost, "/api/v1/people/by-id/"+person.PersonID+"/split",
 		map[string]string{"If-Match": strconv.Quote("1")}, body)
-	require.Equal(t, http.StatusOK, response.StatusCode, raw)
-	var receipt api.PersonSplitReceipt
-	require.NoError(t, json.Unmarshal([]byte(raw), &receipt))
+	receipt := decodeReply[api.PersonSplitReceipt](t, http.StatusOK, response, raw)
 	require.Equal(t, int64(2), receipt.SourceRevisionAfter)
 	require.NotNil(t, receipt.MovedIdentityIDs)
 	require.Empty(t, receipt.MovedIdentityIDs)
 	var wire map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &wire))
 	require.IsType(t, []any{}, wire["moved_identity_ids"])
-	items, total, err := fixture.Custodians(t.Context(), store.CustodianScope{}, false, 250, 0)
+	items, total, err := fixture.Custodians(t.Context(), peoplestore.CustodianScope{}, false, 250, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 201, total)
 	movedIDs := make([]string, 0, len(items))
@@ -436,11 +382,8 @@ func TestPeopleRouteSplitAllowsTwoHundredOneAssignments(t *testing.T) {
 func TestPeopleRouteSplitExternalOnlyReturnsEmptyIdentityArray(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	created, body := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic external source"})
-	require.Equal(t, http.StatusCreated, created.StatusCode, body)
-	var person api.Person
-	require.NoError(t, json.Unmarshal([]byte(body), &person))
-	_, err := fixture.LinkExternalIdentity(t.Context(), store.PersonExternalIdentity{
+	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic external source"}, http.StatusCreated)
+	_, err := fixture.LinkExternalIdentity(t.Context(), peoplestore.PersonExternalIdentity{
 		PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "uid-1", UIDKind: "vcard_uid", UIDState: "current",
 	}, person.Revision)
 	require.NoError(t, err)
@@ -449,9 +392,7 @@ func TestPeopleRouteSplitExternalOnlyReturnsEmptyIdentityArray(t *testing.T) {
 			"operation_id": "00000000-0000-4000-8000-000000000203", "display_name": "Synthetic external result",
 			"external_identities": []map[string]string{{"system": "msgvault", "archive_id": "synthetic", "uid": "uid-1"}},
 		})
-	require.Equal(t, http.StatusOK, response.StatusCode, raw)
-	var receipt api.PersonSplitReceipt
-	require.NoError(t, json.Unmarshal([]byte(raw), &receipt))
+	receipt := decodeReply[api.PersonSplitReceipt](t, http.StatusOK, response, raw)
 	require.Equal(t, int64(3), receipt.SourceRevisionAfter)
 	require.NotNil(t, receipt.MovedIdentityIDs)
 	require.Empty(t, receipt.MovedIdentityIDs)
@@ -463,19 +404,13 @@ func TestPeopleRouteSplitExternalOnlyReturnsEmptyIdentityArray(t *testing.T) {
 func TestPeopleRoutesEnforceIfMatch(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	createdResponse, createdBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic survivor"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var survivor api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &survivor))
-	identity, err := fixture.AddPersonIdentity(t.Context(), survivor.PersonID, survivor.Revision, store.PersonIdentity{
+	survivor := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic survivor"}, http.StatusCreated)
+	identity, err := fixture.AddPersonIdentity(t.Context(), survivor.PersonID, survivor.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Synthetic survivor", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "synthetic-evidence", Confidence: "operator_asserted",
 	})
 	require.NoError(t, err)
-	absorbedResponse, absorbedBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic absorbed"})
-	require.Equal(t, http.StatusCreated, absorbedResponse.StatusCode, absorbedBody)
-	var absorbed api.Person
-	require.NoError(t, json.Unmarshal([]byte(absorbedBody), &absorbed))
+	absorbed := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic absorbed"}, http.StatusCreated)
 	base := "/api/v1/people/by-id/" + survivor.PersonID
 	operationID := "00000000-0000-4000-8000-000000000003"
 	tests := []struct {
@@ -504,20 +439,14 @@ func TestPeopleRoutesEnforceIfMatch(t *testing.T) {
 func TestPeopleRoutesRefuseAuditedVaultAndKeepReads(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	createdResponse, createdBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic audited"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var person api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &person))
-	identity, err := fixture.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, store.PersonIdentity{
+	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic audited"}, http.StatusCreated)
+	identity, err := fixture.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, peoplestore.PersonIdentity{
 		Kind: "name_alias", ValueDisplay: "Synthetic audited", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "synthetic-audit", Confidence: "operator_asserted",
 	})
 	require.NoError(t, err)
 	person.Revision++
-	absorbedResponse, absorbedBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic absorbed"})
-	require.Equal(t, http.StatusCreated, absorbedResponse.StatusCode, absorbedBody)
-	var absorbed api.Person
-	require.NoError(t, json.Unmarshal([]byte(absorbedBody), &absorbed))
+	absorbed := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic absorbed"}, http.StatusCreated)
 	c := daemonconn.New(ts.URL, testAPIKey)
 	preview, err := c.PreviewAudit(t.Context(), daemonconn.AuditPreviewOptions{NodeID: fixture.RootID()})
 	require.NoError(t, err)
@@ -544,9 +473,7 @@ func TestPeopleRoutesRefuseAuditedVaultAndKeepReads(t *testing.T) {
 		})
 	}
 	read, body := get(t, ts, base, nil)
-	require.Equal(t, http.StatusOK, read.StatusCode, body)
-	var unchanged api.PersonDetail
-	require.NoError(t, json.Unmarshal([]byte(body), &unchanged))
+	unchanged := decodeReply[api.PersonDetail](t, http.StatusOK, read, body)
 	require.Equal(t, person.PersonID, unchanged.PersonID)
 	require.Equal(t, person.Revision, unchanged.Revision)
 	list, body := get(t, ts, "/api/v1/people", nil)
@@ -556,16 +483,10 @@ func TestPeopleRoutesRefuseAuditedVaultAndKeepReads(t *testing.T) {
 func TestPeopleListExcludesRetiredAfterRouteRetire(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	createdResponse, createdBody := do(t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic list person"})
-	require.Equal(t, http.StatusCreated, createdResponse.StatusCode, createdBody)
-	var person api.Person
-	require.NoError(t, json.Unmarshal([]byte(createdBody), &person))
+	person := doJSON[api.Person](t, ts, http.MethodPost, "/api/v1/people", nil, map[string]string{"display_name": "Synthetic list person"}, http.StatusCreated)
 	retiredResponse, retiredBody := do(t, ts, http.MethodPost, "/api/v1/people/by-id/"+person.PersonID+"/retire", map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(person.Revision, 10))}, nil)
 	require.Equal(t, http.StatusOK, retiredResponse.StatusCode, retiredBody)
-	listResponse, listBody := get(t, ts, "/api/v1/people?query=Synthetic+list", nil)
-	require.Equal(t, http.StatusOK, listResponse.StatusCode, listBody)
-	var page api.PersonPage
-	require.NoError(t, json.Unmarshal([]byte(listBody), &page))
+	page := getJSON[api.PersonPage](t, ts, "/api/v1/people?query=Synthetic+list")
 	require.Empty(t, page.Items)
 }
 
@@ -578,9 +499,7 @@ func TestPeoplePageContinuesFoldedName(t *testing.T) {
 	}
 	for _, limit := range []string{"1", "2"} {
 		response := srv.get(t, "/api/v1/people?query=Al&limit="+limit)
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var page api.PersonPage
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		page := decodeRecorded[api.PersonPage](t, http.StatusOK, response)
 		require.NotEmpty(t, page.NextCursor)
 		require.Equal(t, limit == "1", page.SameNameContinues)
 	}

@@ -4,10 +4,10 @@ import (
 	"context"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
-var ErrInvalidProcessingConsentRequest = store.ErrInvalidProcessingConsentRequest
+var ErrInvalidProcessingConsentRequest = processingstore.ErrInvalidProcessingConsentRequest
 
 // GrantProcessingConsent explicitly authorizes exact provider input and output
 // classes for one principal, scope, profile and disclosure fingerprint.

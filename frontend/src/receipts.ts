@@ -60,13 +60,16 @@ export async function startProcessing(
   onProgress?: (event: ProcessingJobEvent) => void,
   signal?: AbortSignal,
   pdfPassword?: string,
+  allowOfficeExternalReferences = false,
 ): Promise<ProcessingRun> {
   const response = await generated.startDocumentProcessing(
     {
       selector,
       plan_fingerprint: planFingerprint,
       consent,
+      retry_unknown_outcome: true,
       pdf_password: pdfPassword || undefined,
+      allow_office_external_references: allowOfficeExternalReferences || undefined,
     },
     { session, signal, headers: { Accept: "application/x-ndjson" } },
   );
@@ -482,7 +485,6 @@ export function validateDocumentSearchReport(
       if (
         cause !== "" ||
         Number(receipt.candidate_count) !== 0 ||
-        resultValues.length !== 0 ||
         degradations.includes("reranking_degraded")
       )
         invalid();
@@ -536,6 +538,7 @@ export function validateDocumentSearchReport(
   const rerankingApplied =
     request.rerank === true && isRecord(reranking) && reranking.outcome === "applied";
 
+  let hasNameMatch = false;
   const documents = new Set<string>();
   const lexicalRanks = new Set<number>();
   const semanticRanks = new Set<number>();
@@ -596,6 +599,7 @@ export function validateDocumentSearchReport(
     for (const evidence of evidenceItems) {
       if (!isRecord(evidence) || !validateDocumentEvidenceIdentity(evidence)) invalid();
       const evidenceItem = evidence as UnknownRecord;
+      if (evidenceItem.kind === "node_name") hasNameMatch = true;
       const identity = JSON.stringify([
         evidenceItem.kind,
         evidenceItem.build_id ?? "",
@@ -613,6 +617,15 @@ export function validateDocumentSearchReport(
       evidenceIdentities.add(identity);
     }
   }
+  // Validity ordering and truncation can move local matches out of the returned page.
+  if (
+    isRecord(reranking) &&
+    reranking.outcome === "skipped" &&
+    !report.truncated &&
+    resultValues.length > 0 &&
+    !hasNameMatch
+  )
+    invalid();
   return value as unknown as DocumentSearchReport;
 }
 
@@ -1021,6 +1034,7 @@ function parseRenditionFrontmatter(
       "page",
       "record",
       "section",
+      "segment",
       "sheet",
       "slide",
       "spine",
@@ -1066,6 +1080,7 @@ function parseRenditionFrontmatter(
         "page",
         "record",
         "section",
+        "segment",
         "sheet",
         "slide",
         "spine",
@@ -1095,8 +1110,15 @@ function parseRenditionFrontmatter(
   };
 }
 
+function normalizeNewTagName(name: string): string {
+  // Match Go's strings.TrimSpace: JS trim() also strips U+FEFF.
+  return name
+    .normalize("NFC")
+    .replace(/^\p{White_Space}+|(?<!\p{White_Space})\p{White_Space}+$/gu, "");
+}
+
 export async function createTag(session: string, name: string): Promise<Tag> {
-  const normalized = name.normalize("NFC");
+  const normalized = normalizeNewTagName(name);
   const tag = await generated.createTag({ name }, { session });
   if (!tag.id || tag.name !== normalized || tag.revision !== 1 || tag.assignment_count !== 0) {
     throw new Error("The daemon returned an invalid created-tag receipt.");
@@ -1110,7 +1132,7 @@ export async function renameTag(
   revision: number,
   name: string,
 ): Promise<Tag> {
-  const normalized = name.normalize("NFC");
+  const normalized = normalizeNewTagName(name);
   const tag = await generated.renameTag(
     tagID,
     { name },

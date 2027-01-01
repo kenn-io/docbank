@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,10 +28,10 @@ func (r *placementPreviewRegistry) issueRecovery(
 		return "", time.Time{}, fmt.Errorf("generate recovery preview secret: %w", err)
 	}
 	key := sha256.Sum256(secret[:])
-	expiresAt := store.Now().Add(storagePreviewTTL)
+	expiresAt := corestore.Now().Add(storagePreviewTTL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(store.Now())
+	r.removeExpiredLocked(corestore.Now())
 	if len(r.entries) >= 64 {
 		var oldest [sha256.Size]byte
 		var oldestTime time.Time
@@ -62,7 +63,7 @@ func (r *placementPreviewRegistry) takeRecovery(
 	key := sha256.Sum256(secret)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(store.Now())
+	r.removeExpiredLocked(corestore.Now())
 	entry, ok := r.entries[key]
 	if !ok {
 		return store.StorageRecoveryPlan{}, errStoragePreviewUnavailable
@@ -94,10 +95,10 @@ func (r *placementPreviewRegistry) issue(
 		return "", time.Time{}, fmt.Errorf("generate placement preview secret: %w", err)
 	}
 	key := sha256.Sum256(secret[:])
-	expiresAt := store.Now().Add(storagePreviewTTL)
+	expiresAt := corestore.Now().Add(storagePreviewTTL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(store.Now())
+	r.removeExpiredLocked(corestore.Now())
 	if len(r.entries) >= 64 {
 		var oldest [sha256.Size]byte
 		var oldestTime time.Time
@@ -124,7 +125,7 @@ func (r *placementPreviewRegistry) take(
 	key := sha256.Sum256(secret)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(store.Now())
+	r.removeExpiredLocked(corestore.Now())
 	entry, ok := r.entries[key]
 	if !ok {
 		return store.PlacementPlan{}, errStoragePreviewUnavailable

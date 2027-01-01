@@ -8,20 +8,20 @@ import (
 
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // PublishNumberedPDF returns the first retained, verified numbered PDF, without
 // building a ZIP or extending the lifetime of any temporary preview.
 func (s *Service) PublishNumberedPDF(ctx context.Context, request RedactionRenderRequest,
 	runtime *pagerender.Runtime,
-) (store.BatesArtifact, error) {
+) (productionstore.BatesArtifact, error) {
 	return s.publishNumberedReview(ctx, request, runtime, nativeRedactionControls{limits: defaultNativeRedactionLimits})
 }
 
 func (s *Service) publishNumberedReview(ctx context.Context, request RedactionRenderRequest,
 	runtime *pagerender.Runtime, controls nativeRedactionControls,
-) (result store.BatesArtifact, resultErr error) {
+) (result productionstore.BatesArtifact, resultErr error) {
 	if request.AllocationID == uuid.Nil() || !canonical.IsSHA256Hex(request.ReviewSHA256) {
 		return result, ErrRedactionInvalidRequest
 	}

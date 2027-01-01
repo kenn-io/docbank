@@ -207,8 +207,8 @@
         <p class="tool-muted">Need at least two completed numbered redactions.</p>
       {:else}
         <p class="tool-muted">
-          Up to {maxRecipientPackageDocuments} documents and {maxRecipientPackagePages} pages. Private
-          review files stay out of the ZIP.
+          Up to {maxRecipientPackageDocuments} documents and {maxRecipientPackagePages} pages.
+          Private review files stay out of the ZIP.
         </p>
         <ul class="batch-picker" aria-label="Numbered redactions">
           {#each items as item (item.allocation_id)}
@@ -244,20 +244,26 @@
                       size="sm"
                       ariaLabel={`Move ${range} up`}
                       disabled={locked || index === 0}
-                      onclick={() => move(index, -1)}>Up</Button
+                      onclick={() => move(index, -1)}
                     >
+                      Up
+                    </Button>
                     <Button
                       size="sm"
                       ariaLabel={`Move ${range} down`}
                       disabled={locked || index === selected.length - 1}
-                      onclick={() => move(index, 1)}>Down</Button
+                      onclick={() => move(index, 1)}
                     >
+                      Down
+                    </Button>
                     <Button
                       size="sm"
                       ariaLabel={`Remove ${range}`}
                       disabled={locked}
-                      onclick={() => toggleItem(item.allocation_id, false)}>Remove</Button
+                      onclick={() => toggleItem(item.allocation_id, false)}
                     >
+                      Remove
+                    </Button>
                   </div>
                 </div>
                 <div class="batch-files">
@@ -301,9 +307,9 @@
         {/if}
         <div class="batch-actions">
           {#if cleanupFailed}
-            <Button size="sm" onclick={() => void controller.release()}
-              >Release recipient ZIP</Button
-            >
+            <Button size="sm" onclick={() => void controller.release()}>
+              Release recipient ZIP
+            </Button>
           {:else}
             <Button
               size="sm"
@@ -321,8 +327,10 @@
             <Button
               size="sm"
               ariaLabel="Cancel recipient ZIP"
-              onclick={() => void controller.cancel()}>Cancel</Button
+              onclick={() => void controller.cancel()}
             >
+              Cancel
+            </Button>
           {:else if active && controller.coverSheet && controller.phase === "idle"}
             <Button size="sm" onclick={() => controller.saveCoverSheet()}>Save cover sheet</Button>
           {/if}

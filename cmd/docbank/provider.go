@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/docbank/docbank/provider"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonserver"
 )
 
 var (
@@ -48,6 +49,8 @@ type providerConfiguration struct {
 	MountPrefix   string   `json:"mount_prefix"`
 	BrowserOrigin string   `json:"browser_origin"`
 	Helper        []string `json:"helper"`
+	Certificate   string   `json:"certificate"`
+	Label         string   `json:"label"`
 }
 
 var providerConfigureCmd = &cobra.Command{
@@ -61,9 +64,10 @@ var providerConfigureCmd = &cobra.Command{
    "browser_origin": "https://vaults.example.org",
    "helper": ["/usr/local/bin/example-helper", "--connection", "work"]}
 
-Docbank asks the helper which vaults you can open and saves the connection
-only when the helper answers. A failed check leaves the saved connections
-unchanged. Other providers and this installation's ID are kept.`,
+Docbank saves the connection only when the helper answers with your vaults,
+and keeps other providers and this installation's ID. For a service whose
+certificate this computer does not trust, add "certificate" with its PEM text.
+Docbank then accepts only that certificate, or one it signed, from "origin".`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		var input providerConfiguration
@@ -82,7 +86,7 @@ unchanged. Other providers and this installation's ID are kept.`,
 		}
 		entry := config.HostedProvider{
 			Origin: input.Origin, MountPrefix: input.MountPrefix,
-			BrowserOrigin: input.BrowserOrigin, Helper: input.Helper,
+			BrowserOrigin: input.BrowserOrigin, Helper: input.Helper, Certificate: input.Certificate, Label: input.Label,
 		}
 		if err := config.ValidateHostedProvider(input.Name, entry); err != nil {
 			return usageError(err)
@@ -133,7 +137,7 @@ var providerListCmd = &cobra.Command{
 	Short:   "List provider connections",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		file, err := loadProviders()
+		file, err := daemonserver.LoadProviders()
 		if err != nil {
 			return err
 		}
@@ -143,11 +147,13 @@ var providerListCmd = &cobra.Command{
 			MountPrefix   string   `json:"mount_prefix"`
 			BrowserOrigin string   `json:"browser_origin"`
 			Helper        []string `json:"helper"`
+			Certificate   string   `json:"certificate,omitempty"`
+			Label         string   `json:"label,omitempty"`
 		}
 		rows := make([]listed, 0, len(file.Providers))
 		for _, name := range slices.Sorted(maps.Keys(file.Providers)) {
 			p := file.Providers[name]
-			rows = append(rows, listed{Name: name, Origin: p.Origin, MountPrefix: p.MountPrefix, BrowserOrigin: p.BrowserOrigin, Helper: p.Helper})
+			rows = append(rows, listed{Name: name, Origin: p.Origin, MountPrefix: p.MountPrefix, BrowserOrigin: p.BrowserOrigin, Helper: p.Helper, Certificate: p.Certificate, Label: p.Label})
 		}
 		if providerListJSON {
 			return writeCLIJSON(cmd.OutOrStdout(), rows)
@@ -168,7 +174,7 @@ var providerVaultsCmd = &cobra.Command{
 	Short:   "List the vaults a provider lets you open",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		file, err := loadProviders()
+		file, err := daemonserver.LoadProviders()
 		if err != nil {
 			return err
 		}
@@ -197,6 +203,34 @@ var providerVaultsCmd = &cobra.Command{
 	},
 }
 
+var providerRemoveCmd = &cobra.Command{
+	Example: `  docbank provider remove work`,
+	Use:     "remove <name>",
+	Short:   "Remove a provider connection",
+	Long: `Removes a saved connection, so Docbank stops listing and opening that
+provider's vaults. The service keeps the vaults and their documents. Other
+providers and this installation's ID are kept.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		store, err := config.DefaultHostedProviderStore()
+		if err != nil {
+			return err
+		}
+		err = store.Update(func(file *config.HostedProvidersFile) error {
+			if _, ok := file.Providers[args[0]]; !ok {
+				return usageError(unknownProviderError(args[0], slices.Collect(maps.Keys(file.Providers))))
+			}
+			delete(file.Providers, args[0])
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removed provider %s\n", args[0])
+		return nil
+	},
+}
+
 func unknownProviderError(wanted string, names []string) error {
 	slices.Sort(names)
 	for i, name := range names {
@@ -214,14 +248,6 @@ func unknownVaultError[V any](providerName, wanted string, vaults []V, identify 
 	}
 	slices.Sort(choices)
 	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))
-}
-
-func loadProviders() (config.HostedProvidersFile, error) {
-	store, err := config.DefaultHostedProviderStore()
-	if err != nil {
-		return config.HostedProvidersFile{}, err
-	}
-	return store.Load()
 }
 
 func discoverVaults(ctx context.Context, name string, connection provider.Connection, helper []string) (provider.Discovery, error) {
@@ -256,6 +282,6 @@ func init() {
 	providerConfigureCmd.Flags().BoolVar(&providerConfigureJSON, "json", false, "print JSON to stdout")
 	providerListCmd.Flags().BoolVar(&providerListJSON, "json", false, "print JSON to stdout")
 	providerVaultsCmd.Flags().BoolVar(&providerVaultsJSON, "json", false, "print JSON to stdout")
-	providerCmd.AddCommand(providerConfigureCmd, providerListCmd, providerVaultsCmd)
+	providerCmd.AddCommand(providerConfigureCmd, providerListCmd, providerVaultsCmd, providerRemoveCmd)
 	rootCmd.AddCommand(providerCmd)
 }

@@ -43,9 +43,7 @@ const node = {
 function respond(value: unknown, etag = '"3"') {
   return vi
     .spyOn(globalThis, "fetch")
-    .mockImplementation(
-      async () => new Response(JSON.stringify(value), { headers: { ETag: etag } }),
-    );
+    .mockImplementation(async () => Response.json(value, { headers: { ETag: etag } }));
 }
 afterEach(() => vi.restoreAllMocks());
 
@@ -106,9 +104,12 @@ it("fences normalized renames and explicit clearing with the inspected label rev
   expect(new Headers(request?.headers).get("If-Match")).toBe('"3"');
   expect(JSON.parse(String(request?.body))).toEqual({ label: "Café" });
   fetch.mockResolvedValueOnce(
-    new Response(JSON.stringify({ ...label, label: null, revision: 4 }), {
-      headers: { ETag: '"4"' },
-    }),
+    Response.json(
+      { ...label, label: null, revision: 4 },
+      {
+        headers: { ETag: '"4"' },
+      },
+    ),
   );
   expect((await setCollectionLabel("session", label, null)).label).toBeNull();
   expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ label: null });
@@ -130,9 +131,12 @@ it("rejects invalid labels and fences before sending", async () => {
 
 it("surfaces stale or audit-fenced changes without automatic retries", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ code: "stale_revision", detail: "Label changed elsewhere" }), {
-      status: 412,
-    }),
+    Response.json(
+      { code: "stale_revision", detail: "Label changed elsewhere" },
+      {
+        status: 412,
+      },
+    ),
   );
   await expect(setCollectionLabel("session", label, "New label")).rejects.toEqual(
     new APIError("Label changed elsewhere", 412, "stale_revision"),

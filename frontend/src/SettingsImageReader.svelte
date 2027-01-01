@@ -97,23 +97,26 @@
           {#if plan.enabled}
             <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
           {/if}
-          <span
-            >{plan.manager
+          <span>
+            {plan.manager
               ? `Set in ${plan.manager} · ${plan.provider} · ${plan.model}`
-              : `${plan.provider} · ${plan.model}`}</span
-          >
+              : `${plan.provider} · ${plan.model}`}
+          </span>
           {#if !plan.enabled}
-            <Button size="sm" tone="info" surface="soft" disabled={busy} onclick={turnOn}
-              >Turn on</Button
-            >
+            <Button size="sm" tone="info" surface="soft" disabled={busy} onclick={turnOn}>
+              Turn on
+            </Button>
           {/if}
         </div>
         {#if !plan.enabled}
           <p class="note">
-            {#if hideReaderNote}{plan.scope} Pages go to {plan.provider} as images.
-            {:else}Turning this on sends photos already in your vault, and new ones, to {plan.provider}
+            {#if hideReaderNote}
+              {plan.scope} Pages go to {plan.provider} as images.
+            {:else}
+              Turning this on sends photos already in your vault, and new ones, to {plan.provider}
               as
-              <span class="nowrap">512-pixel</span> copies.{/if}
+              <span class="nowrap">512-pixel</span> copies.
+            {/if}
           </p>
         {/if}
       {/if}

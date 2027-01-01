@@ -6,10 +6,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
-type PhotoFace = store.PhotoFace
+type PhotoFace = processingstore.PhotoFace
 
 type CreatePhotoFaceRequest struct {
 	FaceID     string            `json:"face_id,omitzero" format:"uuid"`
@@ -30,7 +31,7 @@ type PhotoPersonAssertion struct {
 	Revision         int64  `json:"revision"`
 }
 
-func photoAssertion(assertion store.PersonDocumentAssertion) PhotoPersonAssertion {
+func photoAssertion(assertion photostore.PersonDocumentAssertion) PhotoPersonAssertion {
 	return PhotoPersonAssertion{PhotoMark: assertion.PhotoMark, AssertionID: assertion.AssertionID, ContentVersionID: assertion.ContentVersionID, PersonID: assertion.PersonID, Role: assertion.Role, Action: assertion.Action, Note: assertion.Note, RecordedAt: assertion.RecordedAt, Revision: assertion.Revision}
 }
 
@@ -39,12 +40,14 @@ type PhotoFaceResult struct {
 	Assertion *PhotoPersonAssertion `json:"assertion,omitzero"`
 }
 
-type PhotoFacePerson = store.PhotoFacePerson
+type PhotoFacePerson = photostore.PhotoFacePerson
 
 type PhotoFacePage struct {
 	People     []PhotoFacePerson      `json:"people" maxItems:"1000"`
 	Faces      []PhotoFace            `json:"faces" maxItems:"1000"`
 	Assertions []PhotoPersonAssertion `json:"assertions" maxItems:"1000"`
+	// EarlierPeople were marked only on another version, current or earlier, of the photo's files.
+	EarlierPeople []PhotoFacePerson `json:"earlier_people,omitzero" maxItems:"1000"`
 }
 
 func registerPhotoFaceRoutes(api huma.API, d Deps, g *gate) {
@@ -55,21 +58,25 @@ func registerPhotoFaceRoutes(api huma.API, d Deps, g *gate) {
 	huma.Register(api, huma.Operation{OperationID: "listPersonFacePreviews", Method: http.MethodGet, Path: "/api/v1/photos/people/{person_id}/face-previews", Summary: "Read up to three linked source-version photos in timeline order"}, func(ctx context.Context, in *struct {
 		PersonID string `path:"person_id" format:"uuid"`
 		Hidden   bool   `query:"hidden"`
-	}) (*struct{ Body store.PersonFacePreviewPage }, error) {
+	}) (*struct {
+		Body photostore.PersonFacePreviewPage
+	}, error) {
 		previews, err := d.Store.PersonFacePreviews(ctx, in.PersonID, fingerprints.GridRecipe, in.Hidden)
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
-		return &struct{ Body store.PersonFacePreviewPage }{Body: previews}, nil
+		return &struct {
+			Body photostore.PersonFacePreviewPage
+		}{Body: previews}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "listPhotoFaces", Method: http.MethodGet, Path: "/api/v1/photos/versions/{content_version_id}/faces", Summary: "Read face boxes and people on one photo version"}, func(ctx context.Context, in *struct {
 		ContentVersionID string `path:"content_version_id" format:"uuid"`
 	}) (*struct{ Body PhotoFacePage }, error) {
-		faces, assertions, people, err := d.Store.PhotoFacePersonNames(ctx, in.ContentVersionID)
+		faces, assertions, people, earlier, err := d.Store.PhotoFacePeople(ctx, in.ContentVersionID)
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
-		page := PhotoFacePage{Faces: faces, People: people, Assertions: make([]PhotoPersonAssertion, 0, len(assertions))}
+		page := PhotoFacePage{Faces: faces, People: people, EarlierPeople: earlier, Assertions: make([]PhotoPersonAssertion, 0, len(assertions))}
 		for _, assertion := range assertions {
 			page.Assertions = append(page.Assertions, photoAssertion(assertion))
 		}
@@ -85,12 +92,12 @@ func registerPhotoFaceRoutes(api huma.API, d Deps, g *gate) {
 			if in.Body.PersonName != nil {
 				personName = *in.Body.PersonName
 				if in.Body.Box != nil || personName == "" {
-					return FromStoreError(store.ErrInvalidPhotoFace)
+					return FromStoreError(processingstore.ErrInvalidPhotoFace)
 				}
 			}
 			if in.Body.Box == nil {
 				if in.Body.FaceID != "" {
-					return FromStoreError(store.ErrInvalidPhotoFace)
+					return FromStoreError(processingstore.ErrInvalidPhotoFace)
 				}
 				assertion, err := d.Store.MarkPersonInPhoto(ctx, in.ContentVersionID, in.Body.PersonID, personName)
 				if err != nil {
@@ -118,7 +125,7 @@ func registerPhotoFaceRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-type PhotoFaceDecisionRequest store.PhotoFaceDecisionRequest
+type PhotoFaceDecisionRequest photostore.PhotoFaceDecisionRequest
 
 type PhotoFaceDecisionResult struct {
 	ReceiptID string `json:"receipt_id" format:"uuid"`
@@ -132,10 +139,10 @@ func registerPhotoFaceDecisionRoutes(api huma.API, d Deps, g *gate) {
 		if browserSessionRequest(ctx) && in.Body.Action != "name" && in.Body.Action != "retract" && in.Body.Action != "dismiss" && in.Body.Action != "reject" {
 			return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions can only name, clear, reject, or remove faces and clear whole-photo marks.")
 		}
-		var receipt store.PhotoFaceDecisionReceipt
+		var receipt photostore.PhotoFaceDecisionReceipt
 		err := g.mutate(ctx, func() error {
 			var err error
-			receipt, err = d.Store.DecidePhotoFace(ctx, in.ContentVersionID, store.PhotoFaceDecisionRequest(in.Body))
+			receipt, err = d.Store.DecidePhotoFace(ctx, in.ContentVersionID, photostore.PhotoFaceDecisionRequest(in.Body))
 			if err != nil {
 				return FromStoreError(err)
 			}
@@ -150,7 +157,7 @@ func registerPhotoFaceDecisionRoutes(api huma.API, d Deps, g *gate) {
 		ReceiptID   string `path:"receipt_id" format:"uuid"`
 		OperationID string `query:"operation_id" format:"uuid"`
 	}) (*struct{ Body PhotoFaceDecisionResult }, error) {
-		var receipt store.PhotoFaceDecisionReceipt
+		var receipt photostore.PhotoFaceDecisionReceipt
 		err := g.mutate(ctx, func() error {
 			var err error
 			receipt, err = d.Store.UndoPhotoFaceDecisionWithOperationID(ctx, in.ReceiptID, in.OperationID)

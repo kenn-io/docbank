@@ -1,13 +1,12 @@
 package main
 
 import (
-	"fmt"
-	"text/tabwriter"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var lsJSON bool
@@ -16,6 +15,8 @@ type directoryListing struct {
 	Directory api.Node   `json:"directory"`
 	Items     []api.Node `json:"items"`
 }
+
+var lsVault vaultFlags
 
 var lsCmd = &cobra.Command{
 	Example: `  docbank document list
@@ -33,7 +34,7 @@ var lsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := lsVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -51,21 +52,20 @@ var lsCmd = &cobra.Command{
 				Items:     kids,
 			})
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SELECTOR\tKIND\tSIZE\tMODIFIED\tNAME")
+		rows := [][]string{{"SELECTOR", "KIND", "SIZE", "MODIFIED", "NAME"}}
 		for _, k := range kids {
 			modifiedAt, err := formatHumanTimestamp(k.ModifiedAt)
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n",
-				formatNodeSelector(k.ID), k.Kind, k.Size, modifiedAt, k.Name)
+			rows = append(rows, []string{formatNodeSelector(k.ID), k.Kind, strconv.FormatInt(k.Size, 10), modifiedAt, displayName(k.Name)})
 		}
-		return w.Flush()
+		return termtext.WriteTable(cmd.OutOrStdout(), rows)
 	},
 }
 
 func init() {
 	lsCmd.Flags().BoolVar(&lsJSON, "json", false, "print JSON to stdout")
+	lsVault.register(lsCmd)
 	registerGroupedCommand(documentCmd, lsCmd, "list")
 }

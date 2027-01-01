@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 type localPhotoBackend struct{ inputs []embedclient.Input }

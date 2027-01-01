@@ -23,8 +23,12 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/packstore"
 )
 
 type scanResult struct {
@@ -84,7 +88,7 @@ func TestWatcherReportsBusyOnlyWhenIngesting(t *testing.T) {
 		var admissionBusy []bool
 		source := writeTree(t, map[string]string{"report.txt": "report"})
 		var supervisor *jobs.Supervisor
-		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 			Name: "activity", Source: source, Destination: "/archive",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, func(_ context.Context, fn func() error) error {
@@ -95,8 +99,7 @@ func TestWatcherReportsBusyOnlyWhenIngesting(t *testing.T) {
 			}
 			return err
 		}, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
-		watcher.AfterImport = func(context.Context, store.Node) error {
+		watcher.AfterImport = func(context.Context, corestore.Node) error {
 			admissionBusy = append(admissionBusy, supervisor.Snapshot()[0].Busy)
 			return errors.New("synthetic queue unavailable")
 		}
@@ -137,11 +140,10 @@ func TestWatcherAdmissionRetryCapAndHeldScanFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ing := newTestIngester(t)
 		source := writeTree(t, map[string]string{"report.txt": "report"})
-		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 			Name: "inbox", Source: source, Destination: "/archive",
 			ScanInterval: config.Duration(30 * time.Minute),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
 		attempts := 0
 		fail, failScan := true, false
 		watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
@@ -150,7 +152,7 @@ func TestWatcherAdmissionRetryCapAndHeldScanFailure(t *testing.T) {
 			}
 			return file.observe(withChange)
 		}
-		watcher.AfterImport = func(context.Context, store.Node) error {
+		watcher.AfterImport = func(context.Context, corestore.Node) error {
 			attempts++
 			if fail {
 				return errors.New("queue unavailable")
@@ -223,17 +225,15 @@ func assertWatcherSameSizeAndMtimeVersions(t *testing.T, initial, changed []byte
 		return fn()
 	}
 	source := writeTree(t, map[string]string{"notes.txt": string(initial)})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}, mutate, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	t0 := time.Unix(1_700_000_000, 0)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(10*time.Second)))
-	accepted, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
-	require.NoError(t, err)
+	accepted := mustNodeAt(t, ing.Store, "/archive/notes.txt")
 	assert.Equal(t, 1, mutationCalls)
 
 	for _, seconds := range []int{11, 12, 13} {
@@ -249,14 +249,12 @@ func assertWatcherSameSizeAndMtimeVersions(t *testing.T, initial, changed []byte
 		node, err := ing.Store.NodeByID(t.Context(), accepted.ID)
 		require.NoError(t, err)
 		assert.Equal(t, accepted, node)
-		_, total, err := ing.Store.ContentVersions(t.Context(), accepted.ID, 10, 0)
-		require.NoError(t, err)
+		_, total := mustContentVersions(t, ing.Store, accepted.ID)
 		assert.Equal(t, 1, total)
 		assert.Equal(t, 1, mutationCalls)
 	}
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(30*time.Second)))
-	updated, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
-	require.NoError(t, err)
+	updated := mustNodeAt(t, ing.Store, "/archive/notes.txt")
 	assert.Equal(t, accepted.ID, updated.ID)
 	if wantVersions == 2 {
 		assert.NotEqual(t, accepted.CurrentVersionID, updated.CurrentVersionID)
@@ -275,8 +273,7 @@ func assertWatcherSameSizeAndMtimeVersions(t *testing.T, initial, changed []byte
 		require.NoError(t, err)
 		assert.Equal(t, updated, node)
 	}
-	versions, total, err := ing.Store.ContentVersions(t.Context(), accepted.ID, 10, 0)
-	require.NoError(t, err)
+	versions, total := mustContentVersions(t, ing.Store, accepted.ID)
 	assert.Equal(t, wantVersions, total)
 	assert.Equal(t, 2, mutationCalls)
 	require.Len(t, versions, wantVersions)
@@ -336,29 +333,27 @@ func TestWatcherWaitsForStabilityAndUpdatesTheSameMovedNode(t *testing.T) {
 		"sub/session.jsonl": "{\"message\":\"first\"}\n",
 		"ignored.tmp":       "partial",
 	})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "sessions", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 		Exclude: []string{"ignored.tmp"},
 	}, mutate, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	t0 := time.Unix(1_700_000_000, 0)
 
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/session.jsonl")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/sub/session.jsonl")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(9*time.Second)))
 	_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/session.jsonl")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(10*time.Second)))
 	assert.Equal(t, 1, mutationCalls)
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/sub/session.jsonl")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/sub/session.jsonl")
 	assert.Equal(t, int64(1), node.Revision)
 	_, err = ing.Store.NodeByPath(t.Context(), "/archive/ignored.tmp")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	movedParent, err := ing.Store.MkdirAll(t.Context(), "/organized")
 	require.NoError(t, err)
@@ -381,8 +376,7 @@ func TestWatcherWaitsForStabilityAndUpdatesTheSameMovedNode(t *testing.T) {
 	assert.Equal(t, moved.ID, updated.ID)
 	assert.Equal(t, "renamed.jsonl", updated.Name)
 	assert.Equal(t, moved.Revision+1, updated.Revision)
-	versions, total, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-	require.NoError(t, err)
+	versions, total := mustContentVersions(t, ing.Store, node.ID)
 	assert.Equal(t, 2, total)
 	require.Len(t, versions, 2)
 	content, err := ing.Blobs.OpenContext(t.Context(), updated.BlobHash)
@@ -404,18 +398,14 @@ func TestWatcherWaitsForStabilityAndUpdatesTheSameMovedNode(t *testing.T) {
 	// unchanged source prove a full settle window again. Its durable source
 	// cursor must preserve the independent edit instead of reinstalling source
 	// bytes as another version.
-	restarted, err := NewWatcher(
-		ing, t.TempDir(), watcher.config, runTestMutation, slog.New(slog.DiscardHandler),
-	)
-	require.NoError(t, err)
+	restarted := mustWatcher(t, ing, t.TempDir(), watcher.config, runTestMutation, slog.New(slog.DiscardHandler))
 	restartedRoot := openWatcherRoot(t, restarted)
 	require.NoError(t, scanWatcherAt(t.Context(), restarted, restartedRoot, t0.Add(40*time.Second)))
 	require.NoError(t, scanWatcherAt(t.Context(), restarted, restartedRoot, t0.Add(50*time.Second)))
 	afterRestart, err := ing.Store.NodeByID(t.Context(), node.ID)
 	require.NoError(t, err)
 	assert.Equal(t, manuallyEdited, afterRestart)
-	_, total, err = ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-	require.NoError(t, err)
+	_, total = mustContentVersions(t, ing.Store, node.ID)
 	assert.Equal(t, 3, total)
 	sourceBytes, err := os.ReadFile(sourcePath)
 	require.NoError(t, err)
@@ -425,18 +415,16 @@ func TestWatcherWaitsForStabilityAndUpdatesTheSameMovedNode(t *testing.T) {
 func TestWatcherWildcardExclusionRemainsLiteral(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"keep.tmp": "watch me"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "literal", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		Exclude: []string{"*.tmp"},
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	at := time.Unix(1_700_000_000, 0)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(time.Second)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/keep.tmp")
-	require.NoError(t, err)
+	mustNodeAt(t, ing.Store, "/archive/keep.tmp")
 }
 
 func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
@@ -445,11 +433,10 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 		"a.txt": "observed first",
 		"z.txt": "observed last",
 	})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "slow-scan", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	t0 := time.Unix(1_700_000_000, 0)
 
@@ -471,10 +458,9 @@ func TestWatcherDoesNotCountTraversalTimeTowardSettle(t *testing.T) {
 	// At the next observation only a.txt has been stable for the full window.
 	setObservationTimes(t0.Add(10*time.Second), t0.Add(10*time.Second))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/a.txt")
-	require.NoError(t, err)
-	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/z.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	mustNodeAt(t, ing.Store, "/inbox/a.txt")
+	_, err := ing.Store.NodeByPath(t.Context(), "/inbox/z.txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
@@ -490,20 +476,14 @@ func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
 		SettleTime: config.Duration(10 * time.Minute),
 		MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(time.Minute),
 	}
-	watcher, err := NewWatcher(
-		ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler),
-	)
-	require.NoError(t, err)
+	watcher := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, producedAt))
 
 	// Restarting discards the first stability observation. Even after the new
 	// watcher proves a complete settle window, the source is not eligible until
 	// its modification time reaches the independent minimum-age boundary.
-	restarted, err := NewWatcher(
-		ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler),
-	)
-	require.NoError(t, err)
+	restarted := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 	restartedRoot := openWatcherRoot(t, restarted)
 	require.NoError(t, scanWatcherAt(
 		t.Context(), restarted, restartedRoot, producedAt.Add(20*time.Minute),
@@ -511,15 +491,87 @@ func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
 	require.NoError(t, scanWatcherAt(
 		t.Context(), restarted, restartedRoot, producedAt.Add(30*time.Minute),
 	))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/session.jsonl")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/session.jsonl")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	require.NoError(t, scanWatcherAt(
 		t.Context(), restarted, restartedRoot, producedAt.Add(time.Hour),
 	))
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/session.jsonl")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/session.jsonl")
 	assert.Equal(t, int64(1), node.Revision)
+}
+
+func TestWatcherQueuesCommittedBatchOnCancel(t *testing.T) {
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+		Name: "batch", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var queued []string
+	watcher.AfterImport = queueOnCancel(t, cancel, &queued)
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	err = scanWatcherAt(ctx, watcher, root, now.Add(time.Second))
+	if err != nil {
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	require.Equal(t, []string{"a.txt", "b.txt"}, queued)
+}
+
+func queueOnCancel(t *testing.T, cancel context.CancelFunc, queued *[]string) func(context.Context, corestore.Node) error {
+	t.Helper()
+	var first time.Time
+	return func(ctx context.Context, node corestore.Node) error {
+		require.NoError(t, ctx.Err())
+		deadline, bounded := ctx.Deadline()
+		require.True(t, bounded)
+		if first.IsZero() {
+			require.LessOrEqual(t, time.Until(deadline), jobs.DrainTimeout)
+			first = deadline
+		}
+		require.Equal(t, first, deadline)
+		*queued = append(*queued, node.Name)
+		cancel()
+		return nil
+	}
+}
+
+func TestWatcherBatchRetriesOnlyChangedSource(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "same", "b.txt": "old", "c.txt": "same"})
+	changed := filepath.Join(source, "b.txt")
+	rewrite := false
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "batch", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, func(_ context.Context, fn func() error) error {
+		if rewrite {
+			rewrite = false
+			require.NoError(t, os.WriteFile(changed, []byte("new version"), 0o600))
+		}
+		return fn()
+	}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	var imported []string
+	watcher.AfterImport = func(_ context.Context, node corestore.Node) error {
+		imported = append(imported, node.Name)
+		return nil
+	}
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
+	rewrite = true
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now.Add(time.Second)))
+	require.Equal(t, []string{"a.txt", "c.txt"}, imported)
+	_, err = ing.Store.NodeByPath(t.Context(), "/archive/b.txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now.Add(2*time.Second)))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now.Add(3*time.Second)))
+	require.Equal(t, []string{"a.txt", "c.txt", "b.txt"}, imported)
 }
 
 func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
@@ -534,11 +586,10 @@ func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 		}
 		return fn()
 	}
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "disappearing", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 	}, mutate, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	t0 := time.Now()
 
@@ -547,18 +598,17 @@ func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 	removeBeforeIngest = true
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Second)))
 	assert.Empty(t, watcher.observations)
-	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	_, err := ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	require.NoError(t, os.WriteFile(sourcePath, []byte("ready"), 0o600))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(2*time.Second)))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(3*time.Second)))
-	node, err := ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/inbox/document.txt")
 	assert.Equal(t, "document.txt", node.Name)
 }
 
-func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
+func TestWatcherRejectsVaultOverlapAndSkipsDestinationConflicts(t *testing.T) {
 	ing := newTestIngester(t)
 	ctx := t.Context()
 
@@ -566,30 +616,52 @@ func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
 	overlapping := filepath.Join(vaultRoot, "incoming")
 	require.NoError(t, os.Mkdir(overlapping, 0o700))
 	t.Run("vault", func(t *testing.T) {
-		watcher, err := NewWatcher(ing, vaultRoot, config.WatchConfig{
+		watcher := mustWatcher(t, ing, vaultRoot, config.WatchConfig{
 			Name: "vault", Source: overlapping, Destination: "/inbox",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, nil)
-		require.NoError(t, err)
-		_, err = watcher.openRoot(ctx)
+		_, err := watcher.openRoot(ctx)
 		require.ErrorContains(t, err, "overlaps the vault root")
 	})
 
-	source := writeTree(t, map[string]string{"conflict.txt": "watched"})
+	source := writeTree(t, map[string]string{"conflict.txt": "watched", "copy.txt": "existing"})
 	parent, err := ing.Store.MkdirAll(t.Context(), "/inbox")
 	require.NoError(t, err)
 	hash, size, err := ing.Blobs.WriteContext(t.Context(), stringsReader("existing"))
 	require.NoError(t, err)
 	_, err = ing.Store.CreateFile(t.Context(), parent.ID, "conflict.txt", hash, size, "text/plain")
 	require.NoError(t, err)
-	conflictPath := filepath.Join(source, "conflict.txt")
-	fingerprint, err := observeLocalFileFingerprint(conflictPath)
+	packed, err := ing.Blobs.Maintainer().Pack(ctx, packstore.PackOptions{})
 	require.NoError(t, err)
-	_, err = ing.ingestWatchedFile(
-		ctx, "conflict", "/inbox", "conflict.txt", fingerprint,
-		func() (*os.File, error) { return blob.OpenNoFollow(conflictPath) }, nil,
-	)
-	require.ErrorIs(t, err, store.ErrExists)
+	require.Equal(t, 1, packed.BlobsPacked)
+	require.NoError(t, store.NewPackCatalog(ing.Store).DeleteIndexEntry(ctx, packstore.Hash(hash)))
+	_, err = ing.Store.PhysicalContent(ctx, hash)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
+
+	var logs bytes.Buffer
+	watcher, err := NewWatcher(ing, vaultRoot, config.WatchConfig{
+		Name: "conflict", Source: source, Destination: "/inbox",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, runTestMutation, slog.New(slog.NewTextHandler(&logs, nil)))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	var queued []string
+	watcher.AfterImport = func(_ context.Context, node corestore.Node) error {
+		queued = append(queued, node.Name)
+		return nil
+	}
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Second)))
+	require.Contains(t, logs.String(), "source=conflict.txt")
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(2*time.Second)))
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+	require.Equal(t, hash, mustNodeAt(t, ing.Store, "/inbox/conflict.txt").BlobHash)
+	_, err = ing.Store.NodeByPath(ctx, "/inbox/conflict (2).txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	_, err = ing.Store.PhysicalContent(ctx, hash)
+	require.NoError(t, err)
+	require.Equal(t, []string{"copy.txt"}, queued)
 }
 
 func TestPathsOverlapUsesFilesystemIdentityForAliases(t *testing.T) {
@@ -708,11 +780,10 @@ func TestWatchTreeFindsVaultThroughUnrelatedAlias(t *testing.T) {
 
 func TestWatcherAliasCheckIgnoresEntryRemovedDuringStartup(t *testing.T) {
 	source := writeTree(t, map[string]string{"vanishing/file.txt": "temporary"})
-	watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
 		Name: "vanishing", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	removed := false
 	watcher.beforeDescend = func(rel string) {
 		if removed || rel != "vanishing" {
@@ -798,6 +869,23 @@ func TestWatchDirectoryIdentitiesIgnoresTransientEntries(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func checkWatchedSourceChanged(t *testing.T, ing *Ingester, source string, expected localFileFingerprint) {
+	t.Helper()
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "documents", Source: source, Destination: "/inbox",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	watcher.immediate = true
+	batch := []pendingWatch{{
+		source: watchSource{root: openWatcherRoot(t, watcher), ref: "document.txt"},
+		state:  watchFileState{fingerprint: expected},
+	}}
+	require.ErrorIs(t, watcher.flushWatch(t.Context(), batch, make(map[string]struct{}), nil), ErrSourceChanged)
+	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
 func TestWatchedFileMustMatchItsSettledFingerprint(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"document.txt": "first"})
@@ -815,13 +903,7 @@ func TestWatchedFileMustMatchItsSettledFingerprint(t *testing.T) {
 		require.NoError(t, file.Close())
 		require.NotZero(t, local.change)
 		rewriteSourceWithRestoredMtime(t, sourcePath, []byte("other"))
-		_, err = ing.ingestWatchedFile(
-			t.Context(), "documents", "/inbox", "document.txt", local,
-			func() (*os.File, error) { return blob.OpenNoFollow(sourcePath) }, nil,
-		)
-		require.ErrorIs(t, err, ErrSourceChanged)
-		_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-		require.ErrorIs(t, err, store.ErrNotFound)
+		checkWatchedSourceChanged(t, ing, source, local)
 	})
 	replacementPath := filepath.Join(source, "replacement.tmp")
 	require.NoError(t, os.WriteFile(replacementPath, []byte("other"), 0o600))
@@ -843,13 +925,7 @@ func TestWatchedFileMustMatchItsSettledFingerprint(t *testing.T) {
 		require.Equal(t, tc.matches, left.matches(right), "change times %d, %d", tc.left, tc.right)
 	}
 
-	_, err = ing.ingestWatchedFile(
-		t.Context(), "documents", "/inbox", "document.txt", settled,
-		func() (*os.File, error) { return blob.OpenNoFollow(sourcePath) }, nil,
-	)
-	require.ErrorIs(t, err, ErrSourceChanged)
-	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	checkWatchedSourceChanged(t, ing, source, settled)
 }
 
 func TestLocalFileReadRejectsConcurrentChange(t *testing.T) {
@@ -955,7 +1031,7 @@ func TestWatcherCheckoutAdmission(t *testing.T) {
 				require.NoError(t, err)
 				asset, err := ing.Store.PhotoAssetForNode(ctx, node.ID)
 				require.NoError(t, err)
-				checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+				checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 				require.NoError(t, err)
 				if tc.retired {
 					require.NoError(t, ing.Store.FinishPhotoCheckout(ctx, checkout.ID, op.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
@@ -967,8 +1043,7 @@ func TestWatcherCheckoutAdmission(t *testing.T) {
 					require.NoError(t, os.WriteFile(partial, []byte("edits"), 0o600))
 				}
 				var log bytes.Buffer
-				watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "inbox", Source: watchSource, Destination: "/inbox", ScanInterval: config.Duration(time.Hour)}, runTestMutation, slog.New(slog.NewTextHandler(&log, nil)))
-				require.NoError(t, err)
+				watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{Name: "inbox", Source: watchSource, Destination: "/inbox", ScanInterval: config.Duration(time.Hour)}, runTestMutation, slog.New(slog.NewTextHandler(&log, nil)))
 				done := make(chan error, 1)
 				var supervisor *jobs.Supervisor
 				if tc.files {
@@ -1055,8 +1130,7 @@ func TestWatcherDefaultExcludes(t *testing.T) {
 			if !enabled {
 				cfg.DefaultExcludes = new(false)
 			}
-			watcher, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
+			watcher := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			var excluded []string
 			watcher.excluded = func(_ context.Context, ref string) error {
 				excluded = append(excluded, filepath.ToSlash(ref))
@@ -1083,8 +1157,7 @@ func TestWatcherDefaultExcludes(t *testing.T) {
 func TestWatcherExcludePatternsSkipFilesAndPruneDirectories(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"note.md": "note", ".syncthing.note.md.tmp": "partial", "a/b/x.swp": "swap", "cache-1/data.bin": "cached", "keep/real.md": "real"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "patterns", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second), ExcludePatterns: []string{".syncthing.*.tmp", "*.swp", "cache-*"}}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{Name: "patterns", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second), ExcludePatterns: []string{".syncthing.*.tmp", "*.swp", "cache-*"}}, runTestMutation, slog.New(slog.DiscardHandler))
 	var excluded, descended []string
 	watcher.excluded = func(_ context.Context, ref string) error {
 		excluded = append(excluded, filepath.ToSlash(ref))
@@ -1096,8 +1169,7 @@ func TestWatcherExcludePatternsSkipFilesAndPruneDirectories(t *testing.T) {
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(time.Second)))
 	for _, ref := range []string{"note.md", "keep/real.md"} {
-		_, err := ing.Store.NodeByPath(t.Context(), "/archive/"+ref)
-		require.NoError(t, err)
+		mustNodeAt(t, ing.Store, "/archive/"+ref)
 	}
 	for _, ref := range []string{".syncthing.note.md.tmp", "a/b/x.swp", "cache-1"} {
 		assert.Contains(t, excluded, ref)
@@ -1143,7 +1215,7 @@ func TestWatchCaptureOnChangeAdmission(t *testing.T) {
 			source := writeTree(t, map[string]string{"notes.txt": "first"})
 			pathname := filepath.Join(source, "notes.txt")
 			attempts := 0
-			watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+			watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 				Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: tc.prompt,
 				SettleTime: config.Duration(10 * time.Second), MinimumAge: config.Duration(tc.minimumAge), ScanInterval: config.Duration(time.Hour),
 			}, func(_ context.Context, fn func() error) error {
@@ -1153,16 +1225,15 @@ func TestWatchCaptureOnChangeAdmission(t *testing.T) {
 				}
 				return fn()
 			}, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
 			root := openWatcherRoot(t, watcher)
 			now := time.Now().Add(2 * time.Hour)
 			if tc.minimumAge > 0 {
 				now = time.Now()
 			}
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
-			_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
+			_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
 			if !tc.prompt || tc.minimumAge > 0 || tc.retry {
-				require.ErrorIs(t, err, store.ErrNotFound)
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			} else {
 				require.NoError(t, err)
 			}
@@ -1177,16 +1248,14 @@ func TestWatchCaptureOnChangeAdmission(t *testing.T) {
 				now = now.Add(10 * time.Second)
 				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
 			}
-			first, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
-			require.NoError(t, err)
+			first := mustNodeAt(t, ing.Store, "/archive/notes.txt")
 			rewriteSourceWithRestoredMtime(t, pathname, []byte("other"))
 			if tc.minimumAge > 0 {
 				require.NoError(t, os.Chtimes(pathname, now, now))
 			}
 			now = now.Add(time.Second)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
-			_, count, err := ing.Store.ContentVersions(t.Context(), first.ID, 10, 0)
-			require.NoError(t, err)
+			_, count := mustContentVersions(t, ing.Store, first.ID)
 			if tc.prompt && tc.minimumAge == 0 {
 				require.Equal(t, 2, count)
 			} else {
@@ -1196,13 +1265,11 @@ func TestWatchCaptureOnChangeAdmission(t *testing.T) {
 				now = now.Add(10*time.Second + tc.minimumAge)
 				require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
 			}
-			second, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
-			require.NoError(t, err)
+			second := mustNodeAt(t, ing.Store, "/archive/notes.txt")
 			require.Equal(t, first.ID, second.ID)
 			require.NotEqual(t, first.CurrentVersionID, second.CurrentVersionID)
 			require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
-			_, count, err = ing.Store.ContentVersions(t.Context(), first.ID, 10, 0)
-			require.NoError(t, err)
+			_, count = mustContentVersions(t, ing.Store, first.ID)
 			require.Equal(t, 2, count)
 		})
 	}
@@ -1215,12 +1282,11 @@ func TestPromptWatchDirtyHintsStayConfined(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(source, "link.txt")); err != nil {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		SettleTime: config.Duration(time.Hour), ScanInterval: config.Duration(time.Hour),
 		Exclude: []string{"blocked.txt"},
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{
@@ -1228,15 +1294,15 @@ func TestPromptWatchDirtyHintsStayConfined(t *testing.T) {
 	})))
 	for _, ref := range []string{"blocked.txt", "link.txt", "secret.txt"} {
 		_, err := ing.Store.NodeByPath(t.Context(), "/archive/"+ref)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	}
 	renameWatcherRoot(t, root, source+"-moved")
 	require.NoError(t, os.Symlink(outside, source))
 	requireScanErrorIs(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{
 		Dirty: map[string]struct{}{"safe.txt": {}},
 	})), ErrSourceChanged)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/secret.txt")
-	require.ErrorIs(t, err, store.ErrNotFound)
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/secret.txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestPromptWatchDirtyUnchangedSourcePreservesManualHeadAcrossRestart(t *testing.T) {
@@ -1244,12 +1310,10 @@ func TestPromptWatchDirtyUnchangedSourcePreservesManualHeadAcrossRestart(t *test
 	source := writeTree(t, map[string]string{"notes.txt": "source"})
 	cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive",
 		CaptureOnChange: true, SettleTime: config.Duration(time.Hour), ScanInterval: config.Duration(time.Hour)}
-	watcher, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	watcher := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/notes.txt")
 	hash, size, err := ing.Blobs.WriteContext(t.Context(), strings.NewReader("manual"))
 	require.NoError(t, err)
 	manual, _, err := ing.Store.ReplaceContent(t.Context(), node.ID, node.Revision, hash, size, "text/plain")
@@ -1260,8 +1324,7 @@ func TestPromptWatchDirtyUnchangedSourcePreservesManualHeadAcrossRestart(t *test
 	after, err := ing.Store.NodeByID(t.Context(), node.ID)
 	require.NoError(t, err)
 	require.Equal(t, manual, after)
-	restarted, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	restarted := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 	nextRoot := openWatcherRoot(t, restarted)
 	require.NoError(t, restarted.scan(t.Context(), nextRoot))
 	after, err = ing.Store.NodeByID(t.Context(), node.ID)
@@ -1273,34 +1336,28 @@ func TestWatcherLiveRenameKeepsNodeAndHistory(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"draft.md": "first"})
 	requireRenameEvidence(t, filepath.Join(source, "draft.md"))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second)}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second)}, runTestMutation, slog.New(slog.DiscardHandler))
 	root := openWatcherRoot(t, watcher)
 	at := time.Unix(1700000000, 0)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(10*time.Second)))
-	original, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
-	require.NoError(t, err)
+	original := mustNodeAt(t, ing.Store, "/archive/draft.md")
 	require.NoError(t, os.Mkdir(filepath.Join(source, "notes"), 0o755))
 	require.NoError(t, os.Rename(filepath.Join(source, "draft.md"), filepath.Join(source, "notes", "final.md")))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(11*time.Second)))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(21*time.Second)))
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	require.Len(t, cursors, 1)
 	assert.Equal(t, "notes/final.md", cursors[0].Ref)
 	assert.Equal(t, original.ID, cursors[0].NodeID)
-	_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, total := mustContentVersions(t, ing.Store, original.ID)
 	assert.Equal(t, 1, total)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "notes", "final.md"), []byte("second"), 0o644))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(22*time.Second)))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(32*time.Second)))
-	_, total, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, total = mustContentVersions(t, ing.Store, original.ID)
 	assert.Equal(t, 2, total)
-	versions, _, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	versions, _ := mustContentVersions(t, ing.Store, original.ID)
 	bytesByVersion := make(map[string]string)
 	for _, version := range versions {
 		reader, openErr := ing.Blobs.OpenContext(t.Context(), version.BlobHash)
@@ -1312,17 +1369,14 @@ func TestWatcherLiveRenameKeepsNodeAndHistory(t *testing.T) {
 	}
 	assert.Equal(t, "first", bytesByVersion[original.CurrentVersionID])
 	cfg := watcher.config
-	restarted, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	restarted := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 	nextRoot := openWatcherRoot(t, restarted)
 	require.NoError(t, scanWatcherAt(t.Context(), restarted, nextRoot, at.Add(40*time.Second)))
 	require.NoError(t, scanWatcherAt(t.Context(), restarted, nextRoot, at.Add(50*time.Second)))
-	cursors, err = ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors = mustPushCursors(t, ing.Store)
 	require.Len(t, cursors, 1)
 	assert.Equal(t, original.ID, cursors[0].NodeID)
-	_, total, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, total = mustContentVersions(t, ing.Store, original.ID)
 	assert.Equal(t, 2, total)
 }
 
@@ -1330,45 +1384,147 @@ func TestWatcherRenameAndEditBeforeFirstScanKeepsNode(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"draft.md": "first"})
 	requireRenameEvidence(t, filepath.Join(source, "draft.md"))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	at := time.Unix(1700000000, 0)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(10*time.Second)))
-	original, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
-	require.NoError(t, err)
+	original := mustNodeAt(t, ing.Store, "/archive/draft.md")
 	require.NoError(t, os.Rename(filepath.Join(source, "draft.md"), filepath.Join(source, "final.md")))
 	require.NoError(t, os.WriteFile(filepath.Join(source, "final.md"), []byte("second longer"), 0o644))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(11*time.Second)))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at.Add(21*time.Second)))
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	require.Len(t, cursors, 1)
 	assert.Equal(t, original.ID, cursors[0].NodeID)
 	assert.Equal(t, "final.md", cursors[0].Ref)
-	_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, total := mustContentVersions(t, ing.Store, original.ID)
 	assert.Equal(t, 2, total)
+}
+
+func TestWatcherMarksUpdatedDocumentByCurrentName(t *testing.T) {
+	ctx := t.Context()
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"draft.txt": "first"})
+	cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive"}
+	w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, w)
+	require.NoError(t, w.scan(ctx, root))
+	node, err := ing.Store.NodeByPath(ctx, "/archive/draft.txt")
+	require.NoError(t, err)
+	_, _, err = ing.Store.Move(ctx, node.ID, ing.Store.RootID(), "report.pdf", node.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "draft.txt"), []byte("updated contents"), 0o644))
+	w.QueueImport = func(_ context.Context, _, name string) bool { return name == "report.pdf" }
+	w.AfterImport = func(context.Context, corestore.Node) error { return errors.New("queue unavailable") }
+	require.NoError(t, w.scan(ctx, root))
+	pending, err := ing.Store.PendingWatchImports(ctx, cfg.Name)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, "report.pdf", pending[0].Name)
+}
+
+func TestWatcherShutdownKeepsOnlyUnqueuedImports(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive"}
+	w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	w.QueueImport = func(context.Context, string, string) bool { return true }
+	w.AfterImport = func(context.Context, corestore.Node) error { return errors.New("queue unavailable") }
+	require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var queued int64
+	w.AfterImport = func(_ context.Context, node corestore.Node) error {
+		queued = node.ID
+		cancel()
+		return nil
+	}
+	require.ErrorIs(t, w.Run(ctx), context.Canceled)
+	require.NotZero(t, queued)
+	pending, err := ing.Store.PendingWatchImports(t.Context(), cfg.Name)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.NotEqual(t, queued, pending[0].ID)
+}
+
+func TestWatcherResumesPendingImports(t *testing.T) {
+	unavailable := errors.New("queue unavailable")
+	for _, tc := range []struct {
+		name      string
+		admission error
+	}{
+		{"retry", unavailable},
+		{"without consent", unavailable},
+		{"queued", nil},
+		{"terminal", processingstore.ErrRenditionJobTerminal},
+		{"operator required", processingstore.ErrRenditionJobOperatorRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ing := newTestIngester(t)
+				source := writeTree(t, map[string]string{"a.pdf": "%PDF-1.4 first"})
+				cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second)}
+				consent := tc.name != "without consent"
+				newWatcher := func() *Watcher {
+					t.Helper()
+					w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+					require.NoError(t, err)
+					w.QueueImport = func(context.Context, string, string) bool { return consent }
+					return w
+				}
+				w := newWatcher()
+				var imported []corestore.Node
+				w.AfterImport = func(_ context.Context, node corestore.Node) error {
+					imported = append(imported, node)
+					return tc.admission
+				}
+				require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
+				require.Len(t, imported, 1)
+				consent = true
+				cfg.Source = filepath.Join(t.TempDir(), "offline")
+				restart := func() []corestore.Node {
+					t.Helper()
+					w := newWatcher()
+					var offered []corestore.Node
+					w.AfterImport = func(_ context.Context, node corestore.Node) error {
+						offered = append(offered, node)
+						if len(offered) == 1 {
+							return unavailable
+						}
+						return nil
+					}
+					require.ErrorContains(t, w.Run(t.Context()), "opening watch")
+					return offered
+				}
+				if tc.name == "retry" {
+					require.Equal(t, []corestore.Node{imported[0], imported[0]}, restart())
+				}
+				require.Empty(t, restart())
+			})
+		})
+	}
 }
 
 func TestWatcherAfterImportKeepsCommittedVersionAndScannerStatus(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"report.txt": "first"})
 	inside := false
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "inbox", Source: source, Destination: "/inbox", CaptureOnChange: true,
 	}, func(_ context.Context, fn func() error) error {
 		inside = true
 		defer func() { inside = false }()
 		return fn()
 	}, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	var imported []store.Node
-	watcher.AfterImport = func(ctx context.Context, node store.Node) error {
+	var imported []corestore.Node
+	watcher.AfterImport = func(ctx context.Context, node corestore.Node) error {
 		require.False(t, inside)
 		version, err := ing.Store.ContentVersionByID(ctx, node.CurrentVersionID)
 		require.NoError(t, err)
@@ -1395,15 +1551,14 @@ func TestWatcherAfterImportKeepsCommittedVersionAndScannerStatus(t *testing.T) {
 func TestWatcherAdmissionRetriesArePacedAndSuperseded(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"a.txt": "first a", "b.txt": "first b"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "inbox", Source: source, Destination: "/inbox", CaptureOnChange: true,
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	now := time.Now()
 	watcher.now = func() time.Time { return now }
-	var calls []store.Node
+	var calls []corestore.Node
 	finished := make(map[int64]time.Time)
-	watcher.AfterImport = func(_ context.Context, node store.Node) error {
+	watcher.AfterImport = func(_ context.Context, node corestore.Node) error {
 		calls = append(calls, node)
 		if len(calls) == 3 || len(calls) == 4 {
 			now = now.Add(time.Second)
@@ -1445,30 +1600,27 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 	watcher.config.Tags = []string{"receipts"}
 	require.NoError(t, os.WriteFile(filepath.Join(source, "receipt.txt"), []byte("first"), 0o600))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/receipt.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/receipt.txt")
 	tags, total, err := ing.Store.NodeTags(t.Context(), node.ID, 10, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
 	assert.Equal(t, "receipts", tags[0].Name)
 	_, err = ing.Store.UnassignTag(t.Context(), receipts.ID, node.ID, node.Revision)
 	require.NoError(t, err)
-	_, err = ing.Store.DeleteTag(t.Context(), receipts.ID, store.UnconditionalRev)
+	_, err = ing.Store.DeleteTag(t.Context(), receipts.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	// A fresh watcher must recognize existing imports from stored membership.
-	watcher, err = NewWatcher(ing, t.TempDir(), watcher.config, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	watcher = mustWatcher(t, ing, t.TempDir(), watcher.config, runTestMutation, slog.New(slog.DiscardHandler))
 	root = openWatcherRoot(t, watcher)
 	pendingContents := []string{"new receipt", "rewritten pending receipt"}
 	for i, content := range []string{"second version", "third distinct version"} {
 		require.NoError(t, os.WriteFile(filepath.Join(source, "new.txt"), []byte(pendingContents[i]), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(source, "receipt.txt"), []byte(content), 0o600))
 		require.NoError(t, watcher.scan(t.Context(), root))
-		_, versions, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-		require.NoError(t, err)
+		_, versions := mustContentVersions(t, ing.Store, node.ID)
 		assert.Equal(t, i+2, versions, "each edit must be recorded while new imports are blocked")
 		_, err = ing.Store.NodeByPath(t.Context(), "/archive/new.txt")
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		loose, err := ing.Blobs.ListDetailed(t.Context())
 		require.NoError(t, err)
 		assert.NotContains(t, loose, fmt.Sprintf("%x", sha256.Sum256([]byte(pendingContents[i]))), "rejected source must not publish a loose blob")
@@ -1476,8 +1628,7 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 	_, err = ing.Store.CreateTag(t.Context(), "receipts")
 	require.NoError(t, err)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	imported, err := ing.Store.NodeByPath(t.Context(), "/archive/new.txt")
-	require.NoError(t, err)
+	imported := mustNodeAt(t, ing.Store, "/archive/new.txt")
 	tags, total, err = ing.Store.NodeTags(t.Context(), imported.ID, 10, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
@@ -1487,15 +1638,84 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 	require.Zero(t, total)
 }
 
-func TestOnlyUnavailableTagsKeepsJoinedFailures(t *testing.T) {
-	missing := &store.TagResolutionError{Name: "receipts", Err: store.ErrNotFound}
-	cleanup := errors.New("cleaning loose blob abc: permission denied")
-	assert.True(t, onlyUnavailableTags(fmt.Errorf("importing a.txt: %w", errors.Join(missing))))
-	assert.False(t, onlyUnavailableTags(fmt.Errorf("importing a.txt: %w", errors.Join(missing, cleanup))))
-	assert.False(t, onlyUnavailableTags(cleanup))
+func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts", "tax"},
+			SettleTime: config.Duration(1500 * time.Millisecond),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		next, logs := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		require.Empty(t, next().Error)
+		require.Empty(t, next().Error)
+		const unavailable = `tag "receipts" is unavailable`
+		const summary = `New files are held: tag "receipts" is unavailable.`
+		held := next()
+		require.Equal(t, unavailable, held.Error)
+		require.Equal(t, summary, held.ErrorSummary)
+		// Renaming the held file restarts its settling, not the hold.
+		renamed := filepath.Join(source, "renamed.txt")
+		require.NoError(t, os.Rename(filepath.Join(source, "scan.txt"), renamed))
+		require.Equal(t, unavailable, next().Error)
+		// Windows and root ignore the mode, so the file stays readable there.
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			require.NoError(t, os.Chmod(renamed, 0))
+			t.Cleanup(func() { _ = os.Chmod(renamed, 0o600) })
+			// The unreadable file's summary doesn't hide the tag.
+			unreadable := next()
+			require.Contains(t, unreadable.Error, unavailable)
+			require.Equal(t, summary+" "+watchBlockedFilesSummary, unreadable.ErrorSummary)
+			require.NoError(t, os.Chmod(renamed, 0o600))
+		}
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err := ing.Store.CreateTag(t.Context(), "receipts")
+		require.NoError(t, err)
+		// A file that is settling again isn't retried, yet the error moves on
+		// to the tag that is still missing.
+		require.NoError(t, os.Rename(renamed, filepath.Join(source, "settling.txt")))
+		stillHeld := next()
+		require.Equal(t, `tag "tax" is unavailable`, stillHeld.Error)
+		require.Equal(t, `New files are held: tag "tax" is unavailable.`, stillHeld.ErrorSummary)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err = ing.Store.CreateTag(t.Context(), "tax")
+		require.NoError(t, err)
+		require.Empty(t, next().Error)
+		next()
+		mustNodeAt(t, ing.Store, "/archive/settling.txt")
+	})
 }
 
-func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
+func TestWatcherTagHoldKeepsOtherFailuresInSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts"},
+			CaptureOnChange: true,
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		step, _ := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		const held = `New files are held: tag "receipts" is unavailable.`
+		require.Equal(t, held, step().ErrorSummary)
+		watcher.notificationErr = errors.New("synthetic notification failure")
+		require.Equal(t, held+" Another watch error occurred; inspect with the Docbank CLI for details.",
+			step().ErrorSummary)
+	})
+}
+
+func TestOnlyHeldWatchErrorsKeepsJoinedFailures(t *testing.T) {
+	missing := &corestore.TagResolutionError{Name: "receipts", Err: corestore.ErrNotFound}
+	cleanup := errors.New("cleaning loose blob abc: permission denied")
+	assert.True(t, onlyHeldWatchErrors(fmt.Errorf("importing a.txt: %w", errors.Join(missing))))
+	assert.False(t, onlyHeldWatchErrors(fmt.Errorf("importing a.txt: %w", errors.Join(missing, cleanup))))
+	assert.False(t, onlyHeldWatchErrors(errors.Join(corestore.ErrWatchSourceTrashed, cleanup)))
+	assert.False(t, onlyHeldWatchErrors(errors.Join(corestore.ErrExists, cleanup)))
+	assert.False(t, onlyHeldWatchErrors(cleanup))
+}
+
+func TestWatcherMissingTagAndTrashedTarget(t *testing.T) {
 	watcher, root, ing, source, _ := watcherFinalPair(t)
 	ctx := t.Context()
 	tag, err := ing.Store.CreateTag(ctx, "receipts")
@@ -1503,18 +1723,49 @@ func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
 	watcher.config.Tags = []string{"receipts"}
 	require.NoError(t, os.WriteFile(filepath.Join(source, "a.txt"), []byte("first"), 0o600))
 	require.NoError(t, watcher.scan(ctx, root))
-	node, err := ing.Store.NodeByPath(ctx, "/archive/a.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/a.txt")
 	_, _, err = ing.Store.Trash(ctx, node.ID, node.Revision)
 	require.NoError(t, err)
-	_, err = ing.Store.DeleteTag(ctx, tag.ID, store.UnconditionalRev)
+	_, err = ing.Store.DeleteTag(ctx, tag.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "a.txt"), []byte("second version"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(source, "new.txt"), []byte("new receipt"), 0o600))
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	err = watcher.run(runCtx, root, nil)
-	require.ErrorContains(t, err, "maps to trashed node")
+	require.NoError(t, watcher.scan(ctx, root))
+	_, err = ing.Store.NodeByPath(ctx, "/archive/new.txt")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
+func TestWatcherRetriesTrashedTarget(t *testing.T) {
+	watcher, root, ing, source, sibling := watcherFinalPair(t)
+	ctx := t.Context()
+	node := mustNodeAt(t, ing.Store, "/archive/a.md")
+	trashed, _, err := ing.Store.Trash(ctx, node.ID, node.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "a.md"), []byte("second version"), 0o600))
+	var log bytes.Buffer
+	watcher.logger = slog.New(slog.NewTextHandler(&log, nil))
+	require.NoError(t, watcher.scan(ctx, root))
+	require.Contains(t, log.String(), "level=WARN")
+	require.Contains(t, log.String(), "a.md")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "b.md"), []byte("edited sibling"), 0o600))
+	require.NoError(t, watcher.scan(ctx, root))
+	requireSiblingVersions(t, ing, sibling, 2)
+
+	watcher = mustWatcher(t, ing, t.TempDir(), watcher.config, runTestMutation, watcher.logger)
+	root = openWatcherRoot(t, watcher)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+	_, err = ing.Store.NodeByPath(ctx, "/archive/a.md")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	restored, _, err := ing.Store.Restore(ctx, node.ID, trashed.Revision)
+	require.NoError(t, err)
+	require.Equal(t, node.CurrentVersionID, restored.CurrentVersionID)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Minute)))
+	updated := mustNodeAt(t, ing.Store, "/archive/a.md")
+	require.Equal(t, node.ID, updated.ID)
+	require.NotEqual(t, node.CurrentVersionID, updated.CurrentVersionID)
 }
 
 // After a restart, unchanged watched files write no staging copy, and a file
@@ -1529,35 +1780,31 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}
 	at := time.Unix(1_700_000_000, 0)
-	var completed int
+	lookups := 0
 	scanFresh := func() {
 		t.Helper()
-		watcher, err := NewWatcher(ing, t.TempDir(), cfg, func(ctx context.Context, fn func() error) error {
-			err := fn()
-			if err == nil {
-				completed++
-			}
-			return err
-		}, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
+		watcher := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+		watcher.QueueImport = func(context.Context, string, string) bool { lookups++; return false }
 		root := openWatcherRoot(t, watcher)
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 		at = at.Add(10 * time.Second)
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+		require.Len(t, watcher.observations, len(paths))
+		for _, observation := range watcher.observations {
+			require.True(t, observation.processed)
+		}
 		at = at.Add(time.Second)
 	}
 	scanFresh()
-	require.Equal(t, 5, completed)
+	require.Equal(t, len(paths), lookups)
 	edited := paths[0]
 	destination := "/archive/" + filepath.Base(edited)
-	before, err := ing.Store.NodeByPath(t.Context(), destination)
-	require.NoError(t, err)
+	before := mustNodeAt(t, ing.Store, destination)
 
 	restore := blockStaging(t, fixture.staging)
 	scanFresh()
-	require.Equal(t, 10, completed)
-	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
-	require.NoError(t, err)
+	require.Equal(t, len(paths), lookups)
+	unchanged := mustNodeAt(t, ing.Store, destination)
 	assert.Equal(t, before, unchanged)
 	restore()
 
@@ -1569,8 +1816,8 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	require.NoError(t, os.WriteFile(edited, replacement, 0o644))
 	require.NoError(t, os.Chtimes(edited, info.ModTime(), info.ModTime()))
 	scanFresh()
-	after, err := ing.Store.NodeByPath(t.Context(), destination)
-	require.NoError(t, err)
+	require.Equal(t, len(paths)+1, lookups)
+	after := mustNodeAt(t, ing.Store, destination)
 	assert.Equal(t, before.Revision+1, after.Revision)
 	reader, err := ing.Blobs.OpenContext(t.Context(), after.BlobHash)
 	require.NoError(t, err)
@@ -1586,17 +1833,16 @@ func TestWatcherVaultPermissionDoesNotReportSourceAccess(t *testing.T) {
 	}
 	fixture := newTestIngesterFixture(t, blob.Options{})
 	source := writeTree(t, map[string]string{"report.txt": "report"})
-	watcher, err := NewWatcher(fixture.Ingester, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, fixture.Ingester, t.TempDir(), config.WatchConfig{
 		Name: "inbox", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	at := time.Unix(1_700_000_000, 0)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 	require.NoError(t, os.Chmod(fixture.staging, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(fixture.staging, 0o700) })
-	err = scanWatcherAt(t.Context(), watcher, root, at.Add(time.Second))
+	err := scanWatcherAt(t.Context(), watcher, root, at.Add(time.Second))
 	require.ErrorIs(t, err, fs.ErrPermission)
 	assert.Contains(t, err.Error(), "storing content")
 	assert.NotContains(t, err.Error(), watchAccessHint)
@@ -1604,9 +1850,13 @@ func TestWatcherVaultPermissionDoesNotReportSourceAccess(t *testing.T) {
 
 func TestWatcherMutationPermissionDoesNotReportSourceAccess(t *testing.T) {
 	ing := newTestIngester(t)
-	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	files := map[string]string{"a.txt": "first"}
+	for i := range localBatchSize {
+		files[fmt.Sprintf("b%02d.txt", i)] = "second"
+	}
+	source := writeTree(t, files)
 	var mutations int
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "inbox", Source: source, Destination: "/archive", CaptureOnChange: true,
 	}, func(_ context.Context, fn func() error) error {
 		mutations++
@@ -1615,13 +1865,11 @@ func TestWatcherMutationPermissionDoesNotReportSourceAccess(t *testing.T) {
 		}
 		return fn()
 	}, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
-	err = watcher.scan(t.Context(), root)
+	err := watcher.scan(t.Context(), root)
 	require.ErrorIs(t, err, fs.ErrPermission)
 	assert.NotContains(t, err.Error(), watchAccessHint)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/a.txt")
-	require.NoError(t, err)
+	mustNodeAt(t, ing.Store, "/archive/a.txt")
 }
 
 type deniedSourceReader struct{}
@@ -1640,6 +1888,26 @@ func TestWatcherSourceReadPermissionDuringVaultWrite(t *testing.T) {
 	assert.Contains(t, err.Error(), watchAccessHint)
 }
 
+func TestWatcherMissingSourceSummary(t *testing.T) {
+	assertMissingSourceSummary(t, filepath.Join(t.TempDir(), "missing"))
+}
+
+func assertMissingSourceSummary(t *testing.T, source string) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "scans", Source: source, Destination: "/archive"}, runTestMutation, logger)
+		s := jobs.New(t.Context(), logger)
+		require.NoError(t, s.Start("watch:scans", watcher.Run))
+		synctest.Wait()
+		snapshot := s.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
+		assert.Contains(t, snapshot.Error, filepath.Base(source))
+		assert.Equal(t, "Source folder not found. Check the path or reconnect the drive, then restart Docbank.", snapshot.ErrorSummary)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions cannot be restricted with chmod")
@@ -1655,10 +1923,9 @@ func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 		require.NoError(t, err)
 		asset, err := ing.Store.PhotoAssetForNode(t.Context(), node.ID)
 		require.NoError(t, err)
-		_, _, _, err = ing.Store.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), "", 0)
+		_, _, _, err = ing.Store.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), "", 0)
 		require.NoError(t, err)
-		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.Start("watch:access", watcher.Run))
 		synctest.Wait()

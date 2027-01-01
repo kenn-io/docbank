@@ -46,7 +46,7 @@
     duplicates: "Duplicates",
     person_role: "People",
   };
-  // media_family, size, text_coverage, and duplicates have zero missing and other counts by construction because their fixed value lists cover every row in internal/store/query_snapshot_facets.go.
+  // media_family, size, text_coverage, and duplicates have zero missing and other counts by construction because their fixed value lists cover every row in internal/querystore/query_snapshot_facets.go.
   const summary: Partial<
     Record<Facet["dimension"], { missing: string; other?: (count: number) => string }>
   > = {
@@ -254,8 +254,10 @@
     if (dimension === "collections")
       return collectionNames[value.key] ?? `Import ${value.key.slice(0, 8)}`;
     if (dimension === "person_role") return value.label || `Person ${value.key.slice(0, 8)}`;
-    if (["camera", "lens", "location", "set"].includes(dimension)) return value.label;
-    return value.label.replaceAll("_", " ");
+    // These are docbank's own values. Every other name is shown as the user wrote it.
+    if (dimension === "media_family" || dimension === "text_coverage")
+      return value.label.replaceAll("_", " ");
+    return value.label;
   }
 
   function yearBefore(year: string) {
@@ -419,8 +421,9 @@
                     aria-label={`${label("person_role", value)}, selected`}
                     {disabled}
                     onclick={() => onchange(personQuery(value))}
-                    >{label("person_role", value)}</button
                   >
+                    {label("person_role", value)}
+                  </button>
                 {/each}
               </div>
             {/if}
@@ -435,16 +438,24 @@
                     class:selected={selected(facet.dimension, value)}
                     aria-pressed={selected(facet.dimension, value)}
                     {disabled}
-                    aria-label={facet.selectedOnly
-                      ? `${valueLabel}, selected`
-                      : `${valueLabel}${roles ? `, ${roles}` : ""}, ${value.count} ${unit}${selected(facet.dimension, value) ? ", selected" : ""}`}
+                    aria-label={
+                      facet.selectedOnly
+                        ? `${valueLabel}, selected`
+                        : `${valueLabel}${roles ? `, ${roles}` : ""}, ${value.count} ${unit}${selected(facet.dimension, value) ? ", selected" : ""}`
+                    }
                     onclick={() => apply(facet.dimension, value)}
                   >
-                    {#if roles}<span class="value-text"
-                        ><span>{valueLabel}</span><span class="roles">{roles}</span></span
-                      >{:else}<span>{valueLabel}</span>{/if}{#if !facet.selectedOnly}<strong
-                        >{value.count}</strong
-                      >{/if}
+                    {#if roles}
+                      <span class="value-text">
+                        <span>{valueLabel}</span><span class="roles">{roles}</span>
+                      </span>
+                    {:else}
+                      <span>{valueLabel}</span>
+                    {/if}{#if !facet.selectedOnly}
+                      <strong>
+                        {value.count}
+                      </strong>
+                    {/if}
                   </button>
                 {:else}
                   <span class="informational">{valueLabel} · {value.count} · informational</span>
@@ -455,17 +466,29 @@
             {@const missing =
               wording && (facet.missing ?? 0) > 0 ? `${facet.missing} ${wording.missing}` : ""}
             {@const other = (facet.other ?? 0) > 0 ? wording?.other?.(facet.other!) : ""}
-            {#if missing || other || (facet.dimension === "tags" && (query.filters.no_tags || query.filters.tag_ids?.length))}
+            {#if
+              missing ||
+              other ||
+              (facet.dimension === "tags" &&
+                (query.filters.no_tags || query.filters.tag_ids?.length))
+            }
               <div class="summary">
-                {#if facet.dimension === "tags" && (missing || query.filters.no_tags || query.filters.tag_ids?.length)}
+                {#if
+                  facet.dimension === "tags" &&
+                  (missing || query.filters.no_tags || query.filters.tag_ids?.length)
+                }
                   <button
                     type="button"
                     class:selected={query.filters.no_tags === true}
                     aria-pressed={query.filters.no_tags === true}
                     {disabled}
-                    onclick={toggleMissingTags}>{missing || "No tags"}</button
+                    onclick={toggleMissingTags}
                   >
-                {:else if missing}<span>{missing}</span>{/if}
+                    {missing || "No tags"}
+                  </button>
+                {:else if missing}
+                  <span>{missing}</span>
+                {/if}
                 {#if other}<span>{other}</span>{/if}
               </div>
             {/if}

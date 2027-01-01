@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 func TestPrepareMemoryProcessesBytesWithoutDisk(t *testing.T) {
@@ -33,16 +34,14 @@ func TestPrepareMemoryProcessesBytesWithoutDisk(t *testing.T) {
 	assert.Equal(t, staged.SHA256(), prepared.SHA256())
 
 	var requestBody []byte
-	client := clientWithTransport(t, policy, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := clientWithTransport(t, policy, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		var readErr error
 		requestBody, readErr = io.ReadAll(request.Body)
 		require.NoError(t, readErr)
 		return probeHTTPResponse(request, http.StatusOK, testSuccessfulResponse), nil
 	}))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
-	_, err = client.Process(t.Context(), prepared, authorization)
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
+	mustProcess(t, client, prepared, authorization)
 	var decoded struct {
 		Document struct {
 			URL string `json:"document_url"`
@@ -78,18 +77,16 @@ func TestPrepareMemoryReleaseDuringProcess(t *testing.T) {
 	prepared, err := PrepareMemory(t.Context(), content, policy, MemoryPrepareOptions{DeclaredMediaType: mediaTypePDF})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, prepared.Release()) })
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 
-	client := clientWithTransport(t, policy, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := clientWithTransport(t, policy, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		require.NoError(t, prepared.Release())
 		body, readErr := io.ReadAll(request.Body)
 		require.NoError(t, readErr)
 		assert.Contains(t, string(body), "data:"+mediaTypePDF+";base64,"+base64.StdEncoding.EncodeToString(content))
 		return probeHTTPResponse(request, http.StatusOK, testSuccessfulResponse), nil
 	}))
-	result, err := client.Process(t.Context(), prepared, authorization)
-	require.NoError(t, err)
+	result := mustProcess(t, client, prepared, authorization)
 	assert.Equal(t, 1, result.Metrics.Requests)
 }
 

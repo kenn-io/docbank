@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -33,10 +32,7 @@ func TestTermReportDirectDownloadsOutliveRequestTimeout(t *testing.T) {
 		request.Terms = append(request.Terms, report.Term{Number: i, Expression: string(expression), Syntax: "simple",
 			Dates: report.DateRange{Start: "2026-01-01", End: "2026-12-31"}})
 	}
-	response, body := do(t, ts, http.MethodPost, "/api/v1/search-exports", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := doJSON[report.Summary](t, ts, http.MethodPost, "/api/v1/search-exports", nil, request, http.StatusOK)
 	for _, format := range []string{"csv", "bundle"} {
 		t.Run(format, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

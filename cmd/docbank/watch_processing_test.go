@@ -20,10 +20,12 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
-	asr := newDaemonDoclingServer(t)
+	asr := daemonservertest.NewDoclingServer(t)
 	var embeddingCalls atomic.Int64
 	embedder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		embeddingCalls.Add(1)
@@ -43,8 +45,8 @@ func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
 	}))
 	t.Cleanup(embedder.Close)
 	const embeddingKey = "DOCBANK_TEST_WATCH_EMBEDDING_KEY"
-	embeddingConfig, _ := syntheticLoopbackOpenAIConfig(t, embedder.URL, embeddingKey)
-	cfg, _ := doclingASRProcessingConfig(t, asr.URL())
+	embeddingConfig, _ := modelruntimetest.SyntheticLoopbackOpenAIConfig(t, embedder.URL, embeddingKey)
+	cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, asr.URL())
 	cfg.EmbeddingProfiles = embeddingConfig.EmbeddingProfiles
 	cfg.CredentialBindings["semantic"] = embeddingConfig.CredentialBindings["semantic"]
 	embedding := cfg.EmbeddingProfiles["semantic"]
@@ -54,28 +56,24 @@ func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
 	profile.Embeddings = []string{"semantic"}
 	cfg.ProcessingProfiles["asr"] = profile
 	inbox := t.TempDir()
-	cfg.Server.APIKey = daemonASRAPIKey
+	cfg.Server.APIKey = daemonservertest.DoclingAPIKey
 	cfg.Watches = []config.WatchConfig{{Name: "audio", Source: inbox, Destination: "/audio",
 		Profiles: config.WatchProfiles{"audio_video": "asr"}, CaptureOnChange: true,
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Hour)}}
 	require.NoError(t, cfg.Validate())
 	root := t.TempDir()
-	writeDaemonEmbeddingConfig(t, root, cfg)
+	daemonservertest.WriteEmbeddingConfig(t, root, cfg)
 	t.Setenv("DOCBANK_HOME", root)
-	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonASRProviderKey)
+	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonservertest.DoclingProviderKey)
 	t.Setenv(embeddingKey, "synthetic-embedding-key")
-	startServe(t)
-	daemon := daemonconn.New("http://"+waitForDaemon(t, root).Address, cfg.Server.APIKey)
+	daemonservertest.Start(t)
+	daemon := daemonconn.New("http://"+daemonservertest.WaitFor(t, root).Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 
 	seed := filepath.Join(t.TempDir(), "review.wav")
 	require.NoError(t, os.WriteFile(seed, mediatest.WAV(), 0600))
-	_, err := runCLI(t, "add", seed, "--dest", "/review")
-	require.NoError(t, err)
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
-		Query: &apiclient.ResolvePathQuery{Path: "/review/review.wav"},
-	})
-	require.NoError(t, err)
+	mustCLI(t, "add", seed, "--dest", "/review")
+	node := daemonservertest.ResolveNode(t, daemon, "/review/review.wav")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "asr"}
 	preview := func() *api.ProcessingPlan {
 		t.Helper()
@@ -97,18 +95,17 @@ func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
 	require.Equal(t, "required", plan.WatchEmbeddingConsent.State)
 	grantBuild(plan)
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "memo.wav"), mediatest.WAV(), 0600))
-	settleDaemon(t)
-	require.EqualValues(t, 1, asr.submissions.Load())
+	daemonservertest.Settle(t)
+	require.EqualValues(t, 1, asr.Submissions.Load())
 	require.Zero(t, embeddingCalls.Load(), "build consent permits transcription alone")
 
 	args := []string{"processing", "consent-watch-embeddings", "/review/review.wav", "--profile", "asr", "--plan-fingerprint", plan.WatchEmbeddingConsent.Fingerprint}
-	_, err = runCLI(t, args...)
+	_, err := runCLI(t, args...)
 	require.ErrorContains(t, err, "--consent is required")
-	_, err = runCLI(t, append(args, "--consent")...)
-	require.NoError(t, err)
-	settleDaemon(t)
+	mustCLI(t, append(args, "--consent")...)
+	daemonservertest.Settle(t)
 	require.Positive(t, embeddingCalls.Load(), "opt-in picks up the published transcript")
-	require.EqualValues(t, 1, asr.submissions.Load(), "backfill reuses the transcript")
+	require.EqualValues(t, 1, asr.Submissions.Load(), "backfill reuses the transcript")
 	require.Equal(t, "active", preview().WatchEmbeddingConsent.State)
 
 	_, err = daemon.API().RevokeDocumentProcessingConsent(t.Context())
@@ -129,17 +126,17 @@ func TestDaemonRejectsWatchProfileWithoutRuntime(t *testing.T) {
 		{name: "mapped", routes: map[string]string{"document": "documents", "audio_video": "asr"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _ := mistralOCRProcessingConfig(t)
+			cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 			profile := cfg.RenditionProfiles["documents"]
 			profile.Runtime = nil
 			cfg.RenditionProfiles["documents"] = profile
-			asr, _ := doclingASRProcessingConfig(t, "http://127.0.0.1:1")
+			asr, _ := modelruntimetest.DoclingASRProcessingConfig(t, "http://127.0.0.1:1")
 			cfg.RenditionProfiles["asr"] = asr.RenditionProfiles["asr"]
 			cfg.ProcessingProfiles["asr"] = asr.ProcessingProfiles["asr"]
 			cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: t.TempDir(), Destination: "/inbox", Profile: tc.profile, Profiles: tc.routes, CaptureOnChange: true, SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}}
 			require.NoError(t, cfg.Validate())
 			root := t.TempDir()
-			require.NoError(t, writeDaemonASRConfig(root, cfg))
+			require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 			t.Setenv("DOCBANK_HOME", root)
 			require.ErrorContains(t, runServe(t.Context()), `watch "inbox" profile "documents" has no executable runtime`)
 		})
@@ -173,8 +170,8 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 	}
 	docs := provider("documents")
 	audio := provider("asr")
-	cfg, _ := doclingDocumentProcessingConfig(t, docs.URL)
-	asr, _ := doclingASRProcessingConfig(t, audio.URL)
+	cfg, _ := modelruntimetest.DoclingDocumentProcessingConfig(t, docs.URL)
+	asr, _ := modelruntimetest.DoclingASRProcessingConfig(t, audio.URL)
 	cfg.RenditionProfiles["asr"] = asr.RenditionProfiles["asr"]
 	cfg.ProcessingProfiles["asr"] = asr.ProcessingProfiles["asr"]
 	for _, name := range []string{"documents", "asr"} {
@@ -183,15 +180,15 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 		cfg.RenditionProfiles[name] = profile
 	}
 	inbox := t.TempDir()
-	cfg.Server.APIKey = daemonASRAPIKey
+	cfg.Server.APIKey = daemonservertest.DoclingAPIKey
 	cfg.Watches = []config.WatchConfig{{Name: "mixed", Source: inbox, Destination: "/mixed", Profiles: map[string]string{"document": "documents", "audio_video": "asr"}, CaptureOnChange: true, SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Hour)}}
 	require.NoError(t, cfg.Validate())
 	root := t.TempDir()
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
-	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonASRProviderKey)
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
+	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonservertest.DoclingProviderKey)
 	t.Setenv("DOCBANK_HOME", root)
-	startServe(t)
-	record := waitForDaemon(t, root)
+	daemonservertest.Start(t)
+	record := daemonservertest.WaitFor(t, root)
 	daemon := daemonconn.New("http://"+record.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	sources := []struct {
@@ -205,10 +202,8 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 	for _, source := range sources {
 		path := filepath.Join(t.TempDir(), source.name)
 		require.NoError(t, os.WriteFile(path, source.content, 0600))
-		_, err := runCLI(t, "add", path, "--dest", "/consent")
-		require.NoError(t, err)
-		node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/consent/" + source.name}})
-		require.NoError(t, err)
+		mustCLI(t, "add", path, "--dest", "/consent")
+		node := daemonservertest.ResolveNode(t, daemon, "/consent/"+source.name)
 		selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: source.profile}
 		plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 		require.NoError(t, err)
@@ -218,32 +213,8 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 	for _, source := range sources {
 		require.NoError(t, os.WriteFile(filepath.Join(inbox, source.name), source.content, 0600))
 	}
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, map[string][]string{"documents": {"report.pdf"}, "asr": {"memo.wav"}}, received)
-}
-
-func TestWatchProfileNames(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name    string
-		watches []config.WatchConfig
-		want    []string
-	}{
-		{name: "single profile", watches: []config.WatchConfig{{Profile: "docling"}}, want: []string{"docling"}},
-		{
-			name: "deduplicate and sort across watches",
-			watches: []config.WatchConfig{
-				{Profile: "docling"},
-				{Profiles: map[string]string{"document": "docling", "audio_video": "asr", "image": "docling"}},
-			},
-			want: []string{"asr", "docling"},
-		},
-		{name: "empty names", watches: []config.WatchConfig{{}, {Profiles: map[string]string{"document": ""}}}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, watchProfileNames(tt.watches))
-		})
-	}
 }

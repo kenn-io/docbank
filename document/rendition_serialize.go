@@ -71,7 +71,7 @@ func finishRenditionMarkdown(value string) string {
 }
 
 func canonicalNonnegativeDecimal(value string) (string, bool) {
-	value = strings.TrimPrefix(value, "+")
+	value = strings.TrimPrefix(strings.TrimSpace(value), "+")
 	if value == "" {
 		return "", false
 	}

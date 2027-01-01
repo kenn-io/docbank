@@ -14,7 +14,15 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import XIcon from "@lucide/svelte/icons/x";
-  import { Disclosure, Button, IconButton, Notice, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Disclosure,
+    Button,
+    IconButton,
+    Notice,
+    Spinner,
+    TextInput,
+    escapeLayer,
+  } from "@kenn-io/kit-ui";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { showToast } from "./toast.svelte.js";
@@ -29,6 +37,7 @@
     createSavedQuery,
     deleteSavedQuery,
     listSavedQueries,
+    refreshDefinitionViews,
     SavedQueryReceiptError,
     subscribeSavedQueries,
     updateSavedQuery,
@@ -79,12 +88,14 @@
   let description = $state("");
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
-  let baseline = "";
+  let baseline = $state("");
   let writtenKey = "";
 
   function snapshot(): string {
     return JSON.stringify({ name, description, rawQuery, terms });
   }
+
+  const changed = $derived(snapshot() !== baseline);
 
   // A restored draft keeps the revision it was typed against.
   function storedRevision(): number | undefined {
@@ -273,6 +284,12 @@
     }
   }
 
+  function cancelDelete(): void {
+    if (pending) return;
+    deleting = null;
+    failure = "";
+  }
+
   async function remove(): Promise<void> {
     if (!deleting || pending) return;
     pending = true;
@@ -321,38 +338,41 @@
       size="sm"
       disabled={pending}
       label="New highlight list"
-      onclick={() => fresh("highlight_set")}><PlusIcon size="14" aria-hidden="true" /></Button
+      onclick={() => fresh("highlight_set")}
     >
+      <PlusIcon size="14" aria-hidden="true" />
+    </Button>
     <IconButton
       size="sm"
       ariaLabel="Refresh searches"
       title="Refresh"
       disabled={pending || loading}
-      onclick={() => void refresh()}><RefreshCwIcon size="14" aria-hidden="true" /></IconButton
+      onclick={() => void refreshDefinitionViews(session).catch(() => {})}
     >
+      <RefreshCwIcon size="14" aria-hidden="true" />
+    </IconButton>
   {/snippet}
   <div class="tool-body">
     {#if failure}<p class="tool-error" role="alert">{failure}</p>{/if}
     {#if notice}<p class="tool-muted" role="status">{notice}</p>{/if}
 
     {#if deleting}
-      <section aria-label="Delete saved definition" class="tool-section">
+      <section
+        aria-label="Delete saved definition"
+        class="tool-section"
+        {@attach (section) => escapeLayer(cancelDelete, section)}
+      >
         <h3>Delete {deleting.name}?</h3>
         <div class="tool-actions">
-          <Button
-            disabled={pending}
-            onclick={() => {
-              deleting = null;
-              failure = "";
-            }}>Cancel</Button
-          >
-          <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}
-            >Confirm deletion</Button
-          >
+          <Button disabled={pending} onclick={cancelDelete}>Cancel</Button>
+          <Button tone="danger" surface="solid" disabled={pending} onclick={() => void remove()}>
+            Confirm deletion
+          </Button>
         </div>
       </section>
     {:else}
-      {#if editorOpen}<section class="tool-section" aria-label="Definition editor">
+      {#if editorOpen}
+        <section class="tool-section" aria-label="Definition editor">
           <h3>
             {selected
               ? `Edit ${selected.name}`
@@ -379,7 +399,8 @@
                 bind:value={description}
                 disabled={pending}
                 rows="2"
-                maxlength="4096"></textarea>
+                maxlength="4096"
+              ></textarea>
             </div>
             {#if kind === "query"}
               <Disclosure variant="plain" class="tool-disclosure tool-span-all">
@@ -392,11 +413,12 @@
                     disabled={pending}
                     rows="10"
                     maxlength="131072"
-                    spellcheck="false"></textarea>
+                    spellcheck="false"
+                  ></textarea>
                   <div class="tool-actions tool-actions--start">
-                    <Button size="sm" disabled={pending} onclick={keepDraft}
-                      >Keep query draft</Button
-                    >
+                    <Button size="sm" disabled={pending} onclick={keepDraft}>
+                      Keep query draft
+                    </Button>
                   </div>
                 </div>
               </Disclosure>
@@ -417,17 +439,21 @@
                       disabled={pending}
                       block
                     />
-                    <span
-                      >{#if terms.length > 1}<IconButton
+                    <span>
+                      {#if terms.length > 1}
+                        <IconButton
                           size="sm"
                           ariaLabel={`Remove term ${index + 1}`}
                           title="Remove term"
                           disabled={pending}
                           onclick={() => {
                             terms = terms.filter((_, i) => i !== index);
-                          }}><XIcon size="14" aria-hidden="true" /></IconButton
-                        >{/if}</span
-                    >
+                          }}
+                        >
+                          <XIcon size="14" aria-hidden="true" />
+                        </IconButton>
+                      {/if}
+                    </span>
                   </div>
                 {/each}
                 <div class="tool-actions tool-actions--start">
@@ -437,8 +463,10 @@
                     label="Add term"
                     onclick={() => {
                       terms = [...terms, { text: "", color: "#ffcc00" }];
-                    }}><PlusIcon size="14" aria-hidden="true" /></Button
+                    }}
                   >
+                    <PlusIcon size="14" aria-hidden="true" />
+                  </Button>
                 </div>
               </div>
             {/if}
@@ -451,57 +479,78 @@
             />
           {/if}
           <div class="tool-actions">
-            <Button
-              disabled={pending}
-              onclick={() => {
-                definitionDrafts.discard(editorKey);
-                editorOpen = false;
-              }}>Cancel</Button
-            >
+            {#if changed}
+              <Button
+                disabled={pending}
+                onclick={() => {
+                  definitionDrafts.discard(editorKey);
+                  editorOpen = false;
+                }}
+              >
+                Discard
+              </Button>
+            {/if}
+            <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
             <Button
               tone={selected ? "neutral" : "info"}
               surface={selected ? "outline" : "solid"}
               disabled={pending || receiptFailed || !name}
-              onclick={() => void save(true)}>Save as new</Button
+              onclick={() => void save(true)}
             >
-            {#if selected}<Button
+              Save as new
+            </Button>
+            {#if selected}
+              <Button
                 tone="info"
                 surface="solid"
                 disabled={pending || receiptFailed || !name}
-                onclick={() => void save(false)}>Save changes</Button
-              >{/if}
+                onclick={() => void save(false)}
+              >
+                Save changes
+              </Button>
+            {/if}
           </div>
-        </section>{/if}
+        </section>
+      {/if}
 
       <section aria-label="Saved definitions" class="tool-section">
-        {#if loading}<p class="tool-muted"><Spinner size={14} /> Loading…</p>{/if}
+        {#if loading}
+          <p class="tool-muted"><Spinner size={14} /> Loading…</p>
+        {/if}
         {#if items.length}
           <ul class="tool-list">
             {#each items as item (item.id)}
               <li>
                 <div class="tool-row-main">
                   <strong>{item.name}</strong>
-                  {#if item.description || item.kind === "highlight_set"}<span
-                      >{[item.kind === "highlight_set" ? "Highlight list" : "", item.description]
+                  {#if item.description || item.kind === "highlight_set"}
+                    <span>
+                      {[item.kind === "highlight_set" ? "Highlight list" : "", item.description]
                         .filter(Boolean)
-                        .join(" · ")}</span
-                    >{/if}
+                        .join(" · ")}
+                    </span>
+                  {/if}
                 </div>
                 <div class="tool-row-actions">
-                  {#if item.kind === "query" && onopenquery}<Button
+                  {#if item.kind === "query" && onopenquery}
+                    <Button
                       size="sm"
                       disabled={pending}
                       ariaLabel={`Run ${item.name}`}
                       onclick={() => item.kind === "query" && onopenquery?.(item.payload)}
-                      >Run</Button
-                    >{/if}
+                    >
+                      Run
+                    </Button>
+                  {/if}
                   <IconButton
                     size="sm"
                     disabled={pending}
                     onclick={() => edit(item)}
                     title="Rename"
-                    ariaLabel={`Rename ${item.name}`}><PencilIcon size="14" /></IconButton
+                    ariaLabel={`Rename ${item.name}`}
                   >
+                    <PencilIcon size="14" />
+                  </IconButton>
                   <IconButton
                     size="sm"
                     disabled={pending}
@@ -511,28 +560,36 @@
                       notice = "";
                     }}
                     title="Delete"
-                    ariaLabel={`Delete ${item.name}`}><Trash2Icon size="14" /></IconButton
+                    ariaLabel={`Delete ${item.name}`}
                   >
+                    <Trash2Icon size="14" />
+                  </IconButton>
                 </div>
               </li>
             {/each}
           </ul>
-        {:else if !loading}<p class="tool-muted">
-            No searches yet. Save one from Filter → Save….
-          </p>{/if}
-        {#if total > 100}<div class="tool-actions">
+        {:else if !loading}
+          <p class="tool-muted">No searches yet. Save one from Filter → Save….</p>
+        {/if}
+        {#if total > 100}
+          <div class="tool-actions">
             <span class="tool-muted">{offset + 1}–{offset + items.length} of {total}</span>
             <Button
               size="sm"
               disabled={pending || loading || offset === 0}
-              onclick={() => void refresh(Math.max(0, offset - 100))}>Previous</Button
+              onclick={() => void refresh(Math.max(0, offset - 100))}
             >
+              Previous
+            </Button>
             <Button
               size="sm"
               disabled={pending || loading || offset + 100 >= total}
-              onclick={() => void refresh(offset + 100)}>Next</Button
+              onclick={() => void refresh(offset + 100)}
             >
-          </div>{/if}
+              Next
+            </Button>
+          </div>
+        {/if}
       </section>
     {/if}
   </div>

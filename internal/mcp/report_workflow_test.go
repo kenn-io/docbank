@@ -12,7 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -25,9 +26,9 @@ func TestMCPReportAndNativeExportWorkflow(t *testing.T) {
 	f.addFile(t, "excluded.txt", "Alpha. Document dated 2024-05-06.")
 	originals := []bundle.Member{first, second}
 	for i, member := range originals {
-		require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+		require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 			BlobHash: member.SHA256, Extractor: "synthetic-native", ExtractorVersion: 1,
-			Status: store.ExtractionOK, Text: contents[i],
+			Status: processingstore.ExtractionOK, Text: contents[i],
 		}))
 	}
 	server := newServerWithOptionsAndDaemon(testImplementation(),

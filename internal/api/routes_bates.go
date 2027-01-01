@@ -17,7 +17,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,7 +29,7 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 	huma.Register(api, huma.Operation{OperationID: "createBatesNamespace", Method: http.MethodPost,
 		Path: "/api/v1/bates/namespaces", Summary: "Create or find a Bates namespace", DefaultStatus: http.StatusCreated,
 		MaxBodyBytes: 4096}, func(ctx context.Context, in *struct{ Body BatesNamespaceRequest }) (*struct{ Body BatesNamespace }, error) {
-		var result store.BatesNamespace
+		var result productionstore.BatesNamespace
 		err := g.mutate(ctx, func() error {
 			var err error
 			result, err = d.Store.EnsureBatesNamespace(ctx, in.Body.Prefix, in.Body.Suffix, in.Body.Padding)
@@ -96,10 +98,10 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
-		if err := processing.CheckBatesSources(ctx, d.Blobs, request.Pages); err != nil {
+		if err := processing.CheckBatesSources(ctx, d.Blobs, d.Store, request); err != nil {
 			return nil, FromStoreError(err)
 		}
-		var allocation store.BatesAllocation
+		var allocation productionstore.BatesAllocation
 		err = g.mutate(ctx, func() error {
 			var err error
 			allocation, err = d.Store.ReserveBatesRange(ctx, request)
@@ -126,7 +128,7 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 		if in.Body.AllocationID == "" {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", "allocation_id is required")
 		}
-		var artifact store.BatesArtifact
+		var artifact productionstore.BatesArtifact
 		err := g.MutateContext(ctx, func() error {
 			var err error
 			artifact, err = processing.PublishBatesExport(ctx, d.Store, d.Blobs, in.Body.AllocationID, in.Body.Recipe)
@@ -159,11 +161,11 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 		Cursor         string `query:"cursor" maxLength:"4096"`
 		Limit          int    `query:"limit" minimum:"0" maximum:"250"`
 	}) (*struct{ Body BatesCandidatePage }, error) {
-		selector := store.BatesArtifactSelector{BatesLabel: in.BatesLabel,
+		selector := productionstore.BatesArtifactSelector{BatesLabel: in.BatesLabel,
 			CustodianLabel: in.CustodianLabel, PersonID: in.PersonID}
 		key, value := batesSelectorIdentity(selector)
 		if key == "" {
-			return nil, FromStoreError(store.ErrInvalidBatesSelector)
+			return nil, FromStoreError(productionstore.ErrInvalidBatesSelector)
 		}
 		position, evidenceArtifactID, evidenceOffset, cursorEpoch, err := decodeBatesCandidateCursor(cursors, in.Cursor, key, value)
 		if err != nil {
@@ -173,7 +175,7 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 		if limit == 0 {
 			limit = 100
 		}
-		var page store.BatesArtifactCandidatePage
+		var page productionstore.BatesArtifactCandidatePage
 		if evidenceArtifactID != "" {
 			page, err = d.Store.FindBatesArtifactEvidence(ctx, selector, evidenceArtifactID, evidenceOffset)
 		} else {
@@ -315,20 +317,20 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 }
 
 // BindBatesPlan resolves a preview request to its namespace and sealed pages.
-func BindBatesPlan(ctx context.Context, s *store.Store, value BatesPlanRequest) (store.BatesPlanRequest, error) {
-	if len(value.Pages) > store.MaxBatesExportPages {
-		return store.BatesPlanRequest{}, store.ErrBatesPageLimit
+func BindBatesPlan(ctx context.Context, s *store.Store, value BatesPlanRequest) (productionstore.BatesPlanRequest, error) {
+	if len(value.Pages) > productionstore.MaxBatesExportPages {
+		return productionstore.BatesPlanRequest{}, productionstore.ErrBatesPageLimit
 	}
 	namespace, err := s.BatesNamespace(ctx, value.NamespaceID, value.Prefix, value.Suffix, value.Padding)
 	if err != nil {
-		return store.BatesPlanRequest{}, err
+		return productionstore.BatesPlanRequest{}, err
 	}
 	request := batesPlanRequestStore(value)
 	request.NamespaceID = namespace.NamespaceID
 	if len(request.Pages) == 0 {
 		request.Pages, err = s.SnapshotBatesPages(ctx, value.SnapshotID)
 		if err != nil {
-			return store.BatesPlanRequest{}, err
+			return productionstore.BatesPlanRequest{}, err
 		}
 	}
 	return request, nil
@@ -347,7 +349,7 @@ type batesCandidateCursor struct {
 
 const batesCandidateCursorVersion = 1
 
-func batesSelectorIdentity(selector store.BatesArtifactSelector) (string, string) {
+func batesSelectorIdentity(selector productionstore.BatesArtifactSelector) (string, string) {
 	count := 0
 	kind, value := "", ""
 	if selector.BatesLabel != "" {
@@ -366,7 +368,7 @@ func batesSelectorIdentity(selector store.BatesArtifactSelector) (string, string
 }
 
 func encodeBatesCandidateCursor(service *documentQueryService, kind, value string, epoch int64,
-	position store.BatesArtifactPosition,
+	position productionstore.BatesArtifactPosition,
 ) (string, error) {
 	return encodeBatesCursor(service, batesCandidateCursor{SelectorKind: kind, SelectorValue: value,
 		BindingEpoch: epoch, CreatedAt: position.CreatedAt, ArtifactID: position.ArtifactID})
@@ -391,14 +393,14 @@ func encodeBatesCursor(service *documentQueryService, cursor batesCandidateCurso
 }
 
 func decodeBatesCandidateCursor(service *documentQueryService, raw, kind, value string) (
-	store.BatesArtifactPosition, string, int, int64, error,
+	productionstore.BatesArtifactPosition, string, int, int64, error,
 ) {
 	if raw == "" {
-		return store.BatesArtifactPosition{}, "", 0, 0, nil
+		return productionstore.BatesArtifactPosition{}, "", 0, 0, nil
 	}
 	parts := strings.Split(raw, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return store.BatesArtifactPosition{}, "", 0, 0, store.ErrInvalidBatesCursor
+		return productionstore.BatesArtifactPosition{}, "", 0, 0, productionstore.ErrInvalidBatesCursor
 	}
 	strict := base64.RawURLEncoding.Strict()
 	encoded, err := strict.DecodeString(parts[0])
@@ -406,26 +408,26 @@ func decodeBatesCandidateCursor(service *documentQueryService, raw, kind, value 
 	mac := hmac.New(sha256.New, service.key[:])
 	_, _ = mac.Write(encoded)
 	if err != nil || signatureErr != nil || len(signature) != sha256.Size || !hmac.Equal(signature, mac.Sum(nil)) {
-		return store.BatesArtifactPosition{}, "", 0, 0, store.ErrInvalidBatesCursor
+		return productionstore.BatesArtifactPosition{}, "", 0, 0, productionstore.ErrInvalidBatesCursor
 	}
 	var cursor batesCandidateCursor
 	if err := json.Unmarshal(encoded, &cursor, json.RejectUnknownMembers(true)); err != nil ||
 		cursor.Version != batesCandidateCursorVersion || cursor.SelectorKind != kind || cursor.SelectorValue != value ||
 		cursor.ArtifactID == "" || service.now().Before(time.Unix(cursor.IssuedAt, 0)) ||
 		(cursor.EvidenceOffset == 0) == (cursor.CreatedAt == "") {
-		return store.BatesArtifactPosition{}, "", 0, 0, store.ErrInvalidBatesCursor
+		return productionstore.BatesArtifactPosition{}, "", 0, 0, productionstore.ErrInvalidBatesCursor
 	}
 	if !service.now().Before(time.Unix(cursor.IssuedAt, 0).Add(documentCursorTTL)) {
-		return store.BatesArtifactPosition{}, "", 0, 0, store.ErrDocumentCursorExpired
+		return productionstore.BatesArtifactPosition{}, "", 0, 0, corestore.ErrDocumentCursorExpired
 	}
 	if cursor.EvidenceOffset > 0 {
-		return store.BatesArtifactPosition{}, cursor.ArtifactID, cursor.EvidenceOffset, cursor.BindingEpoch, nil
+		return productionstore.BatesArtifactPosition{}, cursor.ArtifactID, cursor.EvidenceOffset, cursor.BindingEpoch, nil
 	}
-	return store.BatesArtifactPosition{CreatedAt: cursor.CreatedAt, ArtifactID: cursor.ArtifactID}, "", 0,
+	return productionstore.BatesArtifactPosition{CreatedAt: cursor.CreatedAt, ArtifactID: cursor.ArtifactID}, "", 0,
 		cursor.BindingEpoch, nil
 }
 
-func batesCandidateDTO(value store.BatesArtifactCandidate) BatesCandidate {
+func batesCandidateDTO(value productionstore.BatesArtifactCandidate) BatesCandidate {
 	evidence := make([]BatesCandidateEvidence, len(value.Evidence))
 	for index, item := range value.Evidence {
 		evidence[index] = BatesCandidateEvidence{Kind: item.Kind, OccurrenceID: item.OccurrenceID,
@@ -439,7 +441,7 @@ func batesCandidateDTO(value store.BatesArtifactCandidate) BatesCandidate {
 		State: value.State, CreatedAt: value.CreatedAt, Evidence: evidence, EvidenceTruncated: value.EvidenceTruncated}
 }
 
-func batesExportDetail(ctx context.Context, catalog *store.Store, artifact store.BatesArtifact) (BatesExport, error) {
+func batesExportDetail(ctx context.Context, catalog *store.Store, artifact productionstore.BatesArtifact) (BatesExport, error) {
 	allocation, err := catalog.BatesAllocation(ctx, artifact.AllocationID)
 	if err != nil {
 		return BatesExport{}, err

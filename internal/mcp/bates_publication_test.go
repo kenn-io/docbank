@@ -24,7 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func publicationArguments(f reviewedBatesFixture) map[string]any {
@@ -64,7 +64,7 @@ func TestPublishNumberedPDFRefusesUnboundReplies(t *testing.T) {
 				request, err := f.numbered.PlanRequest(uuid.MustParse(testBatesSnapshotID))
 				require.NoError(t, err)
 				request.RecipeSHA256 = digest
-				requestDigest, err := store.BatesRequestDigest(request)
+				requestDigest, err := productionstore.BatesRequestDigest(request)
 				require.NoError(t, err)
 				changed.receipt.Recipe, changed.receipt.RecipeSHA256 = encoded, digest
 				changed.receipt.Allocation.RecipeSHA256 = digest
@@ -201,6 +201,10 @@ func TestPublishNumberedPDFDaemonRestart(t *testing.T) {
 				t.Cleanup(owner.Close)
 				posts := new(atomic.Int32)
 				daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet && r.URL.Path == "/api/v1/vault" {
+						writeDaemonJSON(t, w, api.VaultIdentity{VaultID: testBatesSnapshotID})
+						return
+					}
 					if r.Method != http.MethodPost || r.URL.Path != "/api/v1/redaction/publications" {
 						owner.Handler().ServeHTTP(w, r)
 						return

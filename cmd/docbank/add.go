@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var (
@@ -37,8 +39,9 @@ var addCmd = &cobra.Command{
 Missing destination directories are created. Re-adding the same content under
 the same name is skipped. Other name collisions add a suffixed sibling unless
 --replace adds a new version of the existing file instead.
-Text search covers text/*, JSON and email bodies once indexed (seconds); other
-formats are stored and verified but need "docbank processing" for text.
+Every format is stored and verified. The daemon indexes text/*, JSON, email
+bodies, and PDF text layers for search in the background. Office files
+and EPUB need "docbank processing" for text; scanned pages need OCR.
 Output: progress on stderr; --json prints
 {ingest_id, added, skipped, excluded, failed}.
 Exit 1 if any file failed (each failure is listed).`,
@@ -76,7 +79,7 @@ Exit 1 if any file failed (each failure is listed).`,
 				return usageError(fmt.Errorf(
 					"ingest source path %s is not valid UTF-8", strconv.QuoteToASCII(a)))
 			}
-			p, err := filepath.Abs(a)
+			p, err := home.AbsolutePath(a)
 			if err != nil {
 				return fmt.Errorf("resolving %q: %w", a, err)
 			}
@@ -94,7 +97,7 @@ Exit 1 if any file failed (each failure is listed).`,
 			}
 		}
 		opts := daemonconn.IngestOptions{Include: addInclude, Exclude: addExclude, Replace: addReplace}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := ensureReadyVault(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
@@ -230,8 +233,9 @@ func printIngestPreflight(cmd *cobra.Command, rep api.IngestPreflightReport) {
 			if name == "" {
 				name = "(no extension)"
 			}
-			_, _ = fmt.Fprintf(out, "  %-16s %8d file(s)  %s\n",
-				name, fileType.Files, formatBackupBytes(fileType.Bytes))
+			pad := strings.Repeat(" ", max(16-termtext.DisplayWidth(name), 0))
+			_, _ = fmt.Fprintf(out, "  %s%s %8d file(s)  %s\n",
+				name, pad, fileType.Files, formatBackupBytes(fileType.Bytes))
 		}
 		if len(rep.FileTypes) > limit || rep.FileTypesTruncated {
 			_, _ = fmt.Fprintln(out, "  ... use --json for the full bounded summary")

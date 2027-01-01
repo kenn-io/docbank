@@ -142,11 +142,9 @@ func TestProviderAccessNeedsApprovalThenOpensRenewsAndReleases(t *testing.T) {
 	require.Empty(t, exampleServiceState(t, state).Opens)
 
 	require.Equal(t, "Approved 1 waiting open(s)\n", exampleService(t, state, "approve"))
-	out, err = runCLI(t, "provider", "access", "work", "Studio documents", "--wait", "0", "--json")
-	require.NoError(t, err, out)
+	out = mustCLI(t, "provider", "access", "work", "Studio documents", "--wait", "0", "--json")
 	require.NotContains(t, out, "example_", "the credential is never printed")
-	var access providerAccess
-	require.NoError(t, json.Unmarshal([]byte(out), &access))
+	access := decodeJSON[providerAccess](t, out)
 	require.Equal(t, "Studio documents", access.Vault.Name)
 	require.Equal(t, []provider.Action{provider.ActionRead}, access.Actions)
 	require.Equal(t, "https://vaults.example.test/documents/"+access.Vault.ID.String(), access.Mount)
@@ -169,8 +167,7 @@ func TestProviderAccessNeedsApprovalThenOpensRenewsAndReleases(t *testing.T) {
 func TestProviderAccessWaitsWhileThePersonDecides(t *testing.T) {
 	state := exampleProvider(t)
 	decideWhenAsked(t, state, "approve")
-	out, err := runCLI(t, "provider", "access", "work", "Studio documents", "--actions", "read,upload", "--wait", "1m")
-	require.NoError(t, err, out)
+	out := mustCLI(t, "provider", "access", "work", "Studio documents", "--actions", "read,upload", "--wait", "1m")
 	page, rest, found := strings.Cut(out, "\nProvider work lets this computer read and upload to Studio documents\n")
 	require.True(t, found, out)
 	require.Regexp(t, `^Approve this request in your browser:\n  https://app\.example\.test/approve/[0-9a-f-]+$`, page)

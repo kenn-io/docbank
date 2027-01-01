@@ -1,10 +1,8 @@
 package mcp
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,7 +21,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -48,7 +46,7 @@ func newCitationMCPFixture(t *testing.T) (*Server, document.TextCitation) {
 	version, err := catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	_, err = processing.EnsureEmailTarget(t.Context(), catalog, blobs, filepath.Join(root, "spool"),
-		store.EmailTarget{Version: version})
+		peoplestore.EmailTarget{Version: version})
 	require.NoError(t, err)
 	profile, err := processing.EmailBodyProfileFingerprint()
 	require.NoError(t, err)
@@ -121,10 +119,7 @@ func citationMCPArguments() map[string]any {
 
 func TestMCPTextCitationFailures(t *testing.T) {
 	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errors.New("unexpected acquisition")
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&acquisitions)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	valid := citationMCPArguments()
 	var invalid []map[string]any

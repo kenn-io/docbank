@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import { themeFirstPaint } from "@kenn-io/kit-ui/vite";
 import { verifyEmbedPDFPatch } from "./scripts/patch-embedpdf.mjs";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
@@ -120,7 +121,10 @@ export default defineConfig({
     ignorePatterns: ["src/generated/docbank.ts"],
   },
   lint: {
-    jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
+    jsPlugins: [
+      { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
+      { name: "docbank", specifier: "./scripts/no-real-waits.mjs" },
+    ],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -129,6 +133,10 @@ export default defineConfig({
       "vite-plus/prefer-vite-plus-imports": "error",
     },
     overrides: [
+      {
+        files: ["**/*.test.ts", "screenshots/**/*.{ts,mjs}", "test-support/**"],
+        rules: { "docbank/no-real-waits": "error" },
+      },
       {
         // Plain JavaScript has no types to check, so these rules cover TypeScript and Svelte.
         files: ["**/*.{ts,mts,cts,tsx,svelte}"],
@@ -156,6 +164,7 @@ export default defineConfig({
   },
   plugins: [
     svelte(),
+    themeFirstPaint({ storageKey: "docbank-theme" }),
     { name: "verify-embedpdf", apply: "build", buildStart: () => verifyEmbedPDFPatch() },
   ],
   resolve: {

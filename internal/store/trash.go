@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"time"
 )
 
@@ -18,45 +20,49 @@ const maxTrashPageSize = 1000
 // pre-trash path — computed inside the same transaction, because trashing
 // re-parents the node (making the path uncomputable afterwards) and a
 // concurrent ancestor move could stale a path captured beforehand.
-func (s *Store) Trash(ctx context.Context, id, ifRev int64) (Node, string, error) {
-	s.photoPublicationTreeMu.Lock()
-	defer s.photoPublicationTreeMu.Unlock()
-	if id == s.rootID {
-		return Node{}, "", ErrIsRoot
+func (s *Store) Trash(ctx context.Context, id, ifRev int64) (corestore.Node, string, error) {
+	s.PhotoPublicationTreeMu.Lock()
+	defer s.PhotoPublicationTreeMu.Unlock()
+	if id == s.Root {
+		return corestore.Node{}, "", corestore.ErrIsRoot
 	}
-	var trashed Node
+	var trashed corestore.Node
 	var origPath string
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		n, err := nodeByIDTx(ctx, tx, id)
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		n, err := corestore.NodeByIDTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		active, err := auditAuthorityActiveTx(ctx, tx)
+		active, err := corestore.AuditAuthorityActiveTx(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if active {
-			trashed, origPath, err = s.trashAuditedTx(ctx, tx, n, ifRev)
+			trashed, origPath, err = s.TrashAuditedTx(ctx, tx, n, ifRev, false)
 			return err
 		}
 		if n.TrashedAt != nil {
-			return fmt.Errorf("node %d already trashed: %w", id, ErrNotFound)
+			return fmt.Errorf("node %d already trashed: %w", id, corestore.ErrNotFound)
 		}
-		if ifRev != UnconditionalRev && n.Revision != ifRev {
+		if ifRev != corestore.UnconditionalRev && n.Revision != ifRev {
 			return fmt.Errorf("node %d at revision %d, expected %d: %w",
-				id, n.Revision, ifRev, ErrStaleRevision)
+				id, n.Revision, ifRev, corestore.ErrStaleRevision)
 		}
-		if origPath, err = pathOf(ctx, tx, id); err != nil {
+		if origPath, err = corestore.PathOf(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.trashNodeTx(ctx, tx, n, nowRFC3339()); err != nil {
+		now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+		if err != nil {
 			return err
 		}
-		trashed, err = nodeByIDTx(ctx, tx, id)
+		if err := s.TrashNodeTx(ctx, tx, n, now, false); err != nil {
+			return err
+		}
+		trashed, err = corestore.NodeByIDTx(ctx, tx, id)
 		return err
 	})
 	if err != nil {
-		return Node{}, "", err
+		return corestore.Node{}, "", err
 	}
 	return trashed, origPath, nil
 }
@@ -65,176 +71,57 @@ func (s *Store) Trash(ctx context.Context, id, ifRev int64) (Node, string, error
 // concurrent move cannot relocate the node or an ancestor between resolution
 // and mutation. Returns the node that was trashed and its canonical
 // pre-trash path (see Trash).
-func (s *Store) TrashPath(ctx context.Context, path string) (Node, string, error) {
-	return s.TrashPathRevision(ctx, path, UnconditionalRev)
+func (s *Store) TrashPath(ctx context.Context, path string) (corestore.Node, string, error) {
+	return s.TrashPathRevision(ctx, path, corestore.UnconditionalRev)
 }
 
 // TrashPathRevision is TrashPath with an exact optional revision precondition.
 func (s *Store) TrashPathRevision(
 	ctx context.Context, path string, ifRev int64,
-) (Node, string, error) {
-	s.photoPublicationTreeMu.Lock()
-	defer s.photoPublicationTreeMu.Unlock()
-	var trashed Node
+) (corestore.Node, string, error) {
+	s.PhotoPublicationTreeMu.Lock()
+	defer s.PhotoPublicationTreeMu.Unlock()
+	var trashed corestore.Node
 	var origPath string
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		n, err := s.nodeByPath(ctx, tx, path)
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		n, err := s.NodeByPathIn(ctx, tx, path)
 		if err != nil {
 			return fmt.Errorf("resolving %q: %w", path, err)
 		}
-		if n.ID == s.rootID {
-			return ErrIsRoot
+		if n.ID == s.Root {
+			return corestore.ErrIsRoot
 		}
-		active, err := auditAuthorityActiveTx(ctx, tx)
+		active, err := corestore.AuditAuthorityActiveTx(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if active {
-			trashed, origPath, err = s.trashAuditedTx(
-				ctx, tx, n, ifRev,
+			trashed, origPath, err = s.TrashAuditedTx(
+				ctx, tx, n, ifRev, false,
 			)
 			return err
 		}
-		if ifRev != UnconditionalRev && n.Revision != ifRev {
+		if ifRev != corestore.UnconditionalRev && n.Revision != ifRev {
 			return fmt.Errorf("node %d at revision %d, expected %d: %w",
-				n.ID, n.Revision, ifRev, ErrStaleRevision)
+				n.ID, n.Revision, ifRev, corestore.ErrStaleRevision)
 		}
-		if origPath, err = pathOf(ctx, tx, n.ID); err != nil {
+		if origPath, err = corestore.PathOf(ctx, tx, n.ID); err != nil {
 			return err
 		}
-		if err := s.trashNodeTx(ctx, tx, n, nowRFC3339()); err != nil {
+		now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+		if err != nil {
 			return err
 		}
-		trashed, err = nodeByIDTx(ctx, tx, n.ID)
+		if err := s.TrashNodeTx(ctx, tx, n, now, false); err != nil {
+			return err
+		}
+		trashed, err = corestore.NodeByIDTx(ctx, tx, n.ID)
 		return err
 	})
 	if err != nil {
-		return Node{}, "", err
+		return corestore.Node{}, "", err
 	}
 	return trashed, origPath, nil
-}
-
-// trashNodeTx trashes a live node n (pre-checked by the caller) and its live
-// subtree within the caller's transaction.
-func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string) error {
-	var changeIDs []int64
-	removed, trashedNodes := map[string]int64{}, map[int64]Node{}
-	if err := queryRows(ctx, tx, `
-			WITH RECURSIVE subtree(id) AS (
-				SELECT id FROM nodes WHERE id = $1
-				UNION ALL
-				SELECT n.id FROM nodes n
-				JOIN subtree st ON n.parent_id = st.id
-				WHERE n.trashed_at IS NULL
-			)
-			UPDATE nodes SET trashed_at = $2, revision = revision + 1, modified_at = $3
-			WHERE id IN (SELECT id FROM subtree)
-			RETURNING id,name,parent_id,(SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
-			(SELECT o.node_id FROM photo_files f JOIN photo_files o ON o.file_id=f.sidecar_of_file_id WHERE f.node_id=nodes.id)`, []any{n.ID, now, now}, func(rows *sql.Rows) error {
-		var node Node
-		var fileID sql.NullString
-		var originalNode sql.NullInt64
-		if err := rows.Scan(&node.ID, &node.Name, &node.ParentID, &fileID, &originalNode); err != nil {
-			return err
-		}
-		changeIDs = append(changeIDs, node.ID)
-		trashedNodes[node.ID] = node
-		if fileID.Valid {
-			removed[fileID.String] = originalNode.Int64
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("trashing subtree of node %d: %w", n.ID, err)
-	}
-	// Detach the trash root from its original parent (parent_id has ON
-	// DELETE CASCADE, so leaving it in place would silently destroy this
-	// trash root if the original parent were ever hard-deleted). The
-	// origin travels in trash_parent/trash_name; parent_id points at the
-	// tree root because the one_root index forbids a second NULL parent.
-	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET parent_id = $1, trash_parent = $2, trash_name = $3 WHERE id = $4`,
-		s.rootID, *n.ParentID, n.Name, n.ID); err != nil {
-		return fmt.Errorf("recording trash origin of node %d: %w", n.ID, err)
-	}
-	for fileID, originalNode := range removed {
-		// An original trashed in this operation is ineligible, and its restore brings the sidecar back with it.
-		if _, together := trashedNodes[originalNode]; together {
-			continue
-		}
-		if err := s.recordPhotoXMPDetachedTx(ctx, tx, fileID, false); err != nil {
-			return err
-		}
-	}
-	if err := recordVaultChangesTx(ctx, tx, "trashed", changeIDs...); err != nil {
-		return err
-	}
-	trashedNodes[n.ID] = Node{ID: n.ID, Name: n.Name, ParentID: &s.rootID}
-	if err := s.refreshTrashedNodeWorkTx(ctx, tx, trashedNodes, n); err != nil {
-		return err
-	}
-	return bumpRevisionTx(ctx, tx, *n.ParentID, now)
-}
-
-// The mutation returns the names and parents needed for sidecar pairing, so a
-// subtree needs no node-by-node metadata reload. Close its result set first.
-func (s *Store) refreshTrashedNodeWorkTx(ctx context.Context, tx *sql.Tx, nodes map[int64]Node, prior Node) error {
-	if s.postgresSchema == "" {
-		return nil
-	}
-	ids := make([]int64, 0, len(nodes))
-	for id := range nodes {
-		ids = append(ids, id)
-	}
-	if err := invalidateNodeVectorMembershipTx(ctx, tx, true, ids, false); err != nil {
-		return err
-	}
-	for id, node := range nodes {
-		var before *Node
-		if id == prior.ID {
-			before = &prior
-		}
-		if err := s.refreshNodePhotoWorkTx(ctx, tx, node, before); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// nextFreeNameTx finds the smallest free suffix candidate among live
-// siblings: name, "name (2)", "name (3)", ...
-func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string) (string, error) {
-	base, ext := splitSuffix(name)
-	// Keep the common original-name and first-suffix cases as point lookups.
-	for n := 1; n <= 2; n++ {
-		candidate := suffixedName(base, ext, n)
-		var one int
-		err := tx.QueryRowContext(ctx,
-			`SELECT 1 FROM nodes WHERE parent_id = $1 AND name = $2 AND trashed_at IS NULL`,
-			parentID, candidate).Scan(&one)
-		if errors.Is(err, sql.ErrNoRows) {
-			return candidate, nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("probing name %q: %w", candidate, err)
-		}
-	}
-	// Probe exact candidates through the live sibling index in one statement.
-	// Stop at the first gap, including when later suffixes are already taken.
-	var ordinal int
-	err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE candidates(n) AS (
-			SELECT 3
-			UNION ALL
-			SELECT n + 1 FROM candidates
-			WHERE EXISTS (
-				SELECT 1 FROM nodes WHERE parent_id = $1 AND trashed_at IS NULL
-				AND name = $2 || ' (' || candidates.n || ')' || $3
-			)
-		)
-		SELECT MAX(n) FROM candidates`, parentID, base, ext).Scan(&ordinal)
-	if err != nil {
-		return "", fmt.Errorf("finding free suffix for %q: %w", name, err)
-	}
-	return suffixedName(base, ext, ordinal), nil
 }
 
 // Restore returns a trash root or photo member to its original location (or the tree root if
@@ -245,132 +132,42 @@ func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string
 // UnconditionalRev, the mutation fails with ErrStaleRevision unless ifRev
 // matches the node's current revision. The returned canonical path is captured
 // in the restore transaction with the returned node.
-func (s *Store) Restore(ctx context.Context, id, ifRev int64) (Node, string, error) {
-	var restored Node
+func (s *Store) Restore(ctx context.Context, id, ifRev int64) (corestore.Node, string, error) {
+	var restored corestore.Node
 	var restoredPath string
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		n, err := nodeByIDTx(ctx, tx, id)
+	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		n, err := corestore.NodeByIDTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		active, err := auditAuthorityActiveTx(ctx, tx)
+		active, err := corestore.AuditAuthorityActiveTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		restored, err = s.restorePhotoGroupTx(ctx, tx, n, ifRev, active)
+		restored, err = s.RestorePhotoGroupTx(ctx, tx, n, ifRev, active)
 		if err == nil {
-			restoredPath, err = pathOf(ctx, tx, restored.ID)
+			restoredPath, err = corestore.PathOf(ctx, tx, restored.ID)
 		}
 		return err
 	})
 	if err != nil {
-		return Node{}, "", err
+		return corestore.Node{}, "", err
 	}
 	return restored, restoredPath, nil
 }
 
-type restoreTarget struct {
-	destID         int64
-	originParentID *int64
-	originalName   string
-	finalName      string
-}
-
-func (s *Store) restoreTargetTx(ctx context.Context, tx *sql.Tx, node Node) (restoreTarget, error) {
-	var trashParent sql.NullInt64
-	var trashName sql.NullString
-	if err := tx.QueryRowContext(ctx,
-		`SELECT trash_parent, trash_name FROM nodes WHERE id = $1`, node.ID,
-	).Scan(&trashParent, &trashName); err != nil {
-		return restoreTarget{}, fmt.Errorf("reading trash origin of node %d: %w", node.ID, err)
-	}
-	if !trashName.Valid {
-		return restoreTarget{}, fmt.Errorf("node %d is not a trash root: %w", node.ID, ErrNotTrashed)
-	}
-	target := restoreTarget{destID: s.rootID, originalName: trashName.String}
-	if trashParent.Valid {
-		originParentID := trashParent.Int64
-		target.originParentID = &originParentID
-		if _, err := liveDirTx(ctx, tx, originParentID); err == nil {
-			target.destID = originParentID
-		} else if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotDir) {
-			return restoreTarget{}, err
-		}
-	}
-	finalName, err := nextFreeNameTx(ctx, tx, target.destID, target.originalName)
-	if err != nil {
-		return restoreTarget{}, err
-	}
-	target.finalName = finalName
-	return target, nil
-}
-
-func (s *Store) restoreNodeTx(
-	ctx context.Context, tx *sql.Tx, node Node, target restoreTarget, now string,
-) (Node, error) {
-	ids, err := trashedSubtreeIDsTx(ctx, tx, node.ID, *node.TrashedAt)
-	if err != nil {
-		return Node{}, err
-	}
-	// Reattach the top node FIRST — parent, final (possibly re-suffixed)
-	// name, and liveness in one statement. Un-trashing before renaming
-	// would trip the live-sibling unique index whenever the original
-	// name was reused while this node sat in the trash.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE nodes SET parent_id = $1, name = $2, trashed_at = NULL,
-		        trash_parent = NULL, trash_name = NULL,
-		        revision = revision + 1, modified_at = $3 WHERE id = $4`,
-		target.destID, target.finalName, now, node.ID); err != nil {
-		return Node{}, fmt.Errorf("reattaching node %d: %w", node.ID, err)
-	}
-	// Then un-trash the descendants that share this operation's stamp.
-	// Their (parent, name) pairs cannot conflict: nothing could be
-	// created under a trashed directory in the interim.
-	restoredNodes := map[int64]Node{node.ID: {ID: node.ID, Name: target.finalName, ParentID: &target.destID}}
-	if err := queryRows(ctx, tx, `
-		WITH RECURSIVE subtree(id) AS (
-			SELECT id FROM nodes WHERE id = $1
-			UNION ALL
-			SELECT n.id FROM nodes n
-			JOIN subtree st ON n.parent_id = st.id
-			WHERE n.trashed_at = $2
-		)
-		UPDATE nodes SET trashed_at = NULL, revision = revision + 1, modified_at = $3
-		WHERE id IN (SELECT id FROM subtree) AND trashed_at = $4 RETURNING id,name,parent_id`,
-		[]any{node.ID, *node.TrashedAt, now, *node.TrashedAt}, func(rows *sql.Rows) error {
-			var descendant Node
-			if err := rows.Scan(&descendant.ID, &descendant.Name, &descendant.ParentID); err != nil {
-				return err
-			}
-			restoredNodes[descendant.ID] = descendant
-			return nil
-		}); err != nil {
-		return Node{}, fmt.Errorf("restoring subtree of node %d: %w", node.ID, err)
-	}
-	if err := s.refreshTrashedNodeWorkTx(ctx, tx, restoredNodes, node); err != nil {
-		return Node{}, err
-	}
-	if err := bumpRevisionTx(ctx, tx, target.destID, now); err != nil {
-		return Node{}, err
-	}
-	if err := recordVaultChangesTx(ctx, tx, "restored", ids...); err != nil {
-		return Node{}, err
-	}
-	return nodeByIDTx(ctx, tx, node.ID)
-}
-
 // TrashedRoots lists restorable trash roots, newest first.
-func (s *Store) TrashedRoots(ctx context.Context) ([]Node, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+nodeCols+` FROM `+nodeFrom+`
+func (s *Store) TrashedRoots(ctx context.Context) ([]corestore.Node, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+corestore.NodeCols+` FROM `+corestore.NodeFrom+`
 		 WHERE n.trash_name IS NOT NULL ORDER BY n.trashed_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("listing trash: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var roots []Node
+	var roots []corestore.Node
 	for rows.Next() {
-		n, err := scanNode(rows)
+		n, err := corestore.ScanNode(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -385,7 +182,7 @@ func (s *Store) TrashedRoots(ctx context.Context) ([]Node, error) {
 // TrashItem is one paginated trash row. A grouped photo row names its asset,
 // counts its trashed members, and carries the group's latest trash time.
 type TrashItem struct {
-	Node
+	corestore.Node
 
 	PhotoAssetID   string
 	PhotoFileCount int
@@ -428,7 +225,7 @@ func (s *Store) trashedRootsPage(ctx context.Context, limit, offset int, after *
 		return nil, 0, errors.New("trash offset must not be negative")
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, 0, fmt.Errorf("starting trash snapshot: %w", err)
 	}
@@ -452,9 +249,9 @@ func (s *Store) trashedRootsPage(ctx context.Context, limit, offset int, after *
 		return nil, 0, fmt.Errorf("counting trash: %w", err)
 	}
 	query :=
-		grouped + `SELECT ` + nodeCols + `, COALESCE(g.asset_id, ''),
+		grouped + `SELECT ` + corestore.NodeCols + `, COALESCE(g.asset_id, ''),
 (SELECT COUNT(*) FROM photo_files member JOIN nodes file ON file.id=member.node_id WHERE member.asset_id=g.asset_id AND file.trashed_at IS NOT NULL), g.latest_trash
- FROM ` + nodeFrom + ` JOIN groups g ON g.id=n.id
+ FROM ` + corestore.NodeFrom + ` JOIN groups g ON g.id=n.id
 		 WHERE g.representative=1`
 	args := []any{limit, offset}
 	if after != nil {
@@ -474,7 +271,7 @@ func (s *Store) trashedRootsPage(ctx context.Context, limit, offset int, after *
 	for rows.Next() {
 		var item TrashItem
 		var latestTrash string
-		item.Node, err = scanNode(rows, &item.PhotoAssetID, &item.PhotoFileCount, &latestTrash)
+		item.Node, err = corestore.ScanNode(rows, &item.PhotoAssetID, &item.PhotoFileCount, &latestTrash)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -513,7 +310,7 @@ func (s *Store) TrashEmpty(ctx context.Context, olderThan time.Duration, run boo
 
 // TrashEmptyBounded finishes the last complete photo group even if it exceeds maxRoots.
 // More reports whether another deletable root existed beyond this batch.
-// Retained counts all age-matching roots retained by email publications or photo checkouts, outside the batch limit.
+// Retained counts all age-matching roots whose content is still needed (see trashEmpty), outside the batch limit.
 // Held counts photo-held roots that the batch reached before it stopped.
 func (s *Store) TrashEmptyBounded(
 	ctx context.Context, olderThan time.Duration, maxRoots int, run bool,
@@ -532,61 +329,54 @@ func (s *Store) trashEmpty(
 	var args []any
 	if olderThan > 0 {
 		where += ` AND trashed_at <= $1`
-		args = append(args, Now().UTC().Add(-olderThan).Format(timestampLayout))
+		args = append(args, corestore.Now().UTC().Add(-olderThan).Format(corestore.TimestampLayout))
 	}
-	// Media, mailbox, and package authority retain exact content versions.
-	// Exclude their source and attachment subtrees so a retained document
-	// cannot abort deletion of unrelated trash roots.
-	deletable := where + ` AND NOT EXISTS (
-		WITH RECURSIVE subtree(id) AS (
-			SELECT nodes.id
-			UNION ALL
-			SELECT child.id FROM nodes child JOIN subtree parent ON child.parent_id=parent.id
-		)
-		SELECT 1 FROM content_versions version JOIN subtree ON subtree.id=version.node_id
-		WHERE EXISTS (SELECT 1 FROM media_source_versions source
+	// A trash root is retained when any version under it is still needed. Both
+	// the retained count and the deletion selection use this one list, so a held
+	// root never aborts deletion of unrelated roots.
+	const retainedRoots = `WITH RECURSIVE doomed(root_id, id) AS (
+		SELECT id, id FROM nodes WHERE trash_name IS NOT NULL
+		UNION ALL
+		SELECT d.root_id, n.id FROM nodes n JOIN doomed d ON n.parent_id=d.id
+	)
+	SELECT d.root_id FROM doomed d JOIN content_versions version ON version.node_id=d.id
+	WHERE EXISTS (SELECT 1 FROM media_source_versions source
 			WHERE source.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM media_input_artifacts input
+	   OR EXISTS (SELECT 1 FROM media_input_artifacts input
 			WHERE input.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM mailbox_transfer_receipts receipt
+	   OR EXISTS (SELECT 1 FROM mailbox_transfer_receipts receipt
 			WHERE receipt.target_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM email_document_relations relation
-			JOIN mailbox_transfer_receipts receipt ON receipt.document_publication_id=relation.operation_id
-			WHERE relation.child_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM collection_snapshot_members member
+	   OR EXISTS (SELECT 1 FROM collection_snapshot_members member
 			WHERE member.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM collection_snapshot_representations representation
+	   OR EXISTS (SELECT 1 FROM collection_snapshot_representations representation
 			WHERE representation.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM package_labels label
+	   OR EXISTS (SELECT 1 FROM package_labels label
 			WHERE label.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM package_import_receipts receipt
+	   OR EXISTS (SELECT 1 FROM package_import_receipts receipt
 			WHERE receipt.content_version_id=version.version_id)
-	)`
-	// Protect the entire trash root when any descendant version is retained.
-	// UNION deduplicates ancestors shared by multiple retained occurrences.
-	const retainedNodes = `WITH RECURSIVE retained(id) AS (
-		SELECT v.node_id FROM content_versions v
-		WHERE EXISTS(SELECT 1 FROM email_document_publications p WHERE p.parent_version_id=v.version_id)
-		   OR EXISTS(SELECT 1 FROM email_document_relations r WHERE r.child_version_id=v.version_id)
-		   OR EXISTS(SELECT 1 FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id WHERE e.version_id=v.version_id AND (` + photoCheckoutHoldPredicate + `))
-		UNION
-		SELECT n.parent_id FROM nodes n JOIN retained r ON n.id=r.id WHERE n.parent_id IS NOT NULL
-	) SELECT id FROM retained`
-	deletable += ` AND id NOT IN (` + retainedNodes + `)`
-	runTx := s.withReadTx
+	   OR EXISTS (SELECT 1 FROM email_document_publications publication
+			WHERE publication.parent_version_id=version.version_id)
+	   OR EXISTS (SELECT 1 FROM email_document_relations relation
+			WHERE relation.child_version_id=version.version_id)
+	   OR EXISTS (SELECT 1 FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id
+			WHERE e.version_id=version.version_id AND (` + photostore.PhotoCheckoutHoldPredicate + `))
+	   OR EXISTS (SELECT 1 FROM export_members held
+			WHERE held.version_id=version.version_id)`
+	deletable := where + ` AND id NOT IN (` + retainedRoots + `)`
+	runTx := s.WithReadTx
 	if run {
-		runTx = s.withLogicalTx
+		runTx = s.WithLogicalTx
 	}
 	err := runTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE `+where+` AND id IN (`+retainedNodes+`)`, args...).Scan(&rep.Retained); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE `+where+` AND id IN (`+retainedRoots+`)`, args...).Scan(&rep.Retained); err != nil {
 			return fmt.Errorf("counting retained trash roots: %w", err)
 		}
-		batch, err := s.photoTrashSelectionTx(ctx, tx, deletable, args, maxRoots)
+		batch, err := s.PhotoTrashSelectionTx(ctx, tx, deletable, args, maxRoots)
 		if err != nil {
 			return err
 		}
-		selection, selectionArgs := batch.query, batch.args
-		rep.More, rep.Held = batch.more, batch.held
+		selection, selectionArgs := batch.Query, batch.Args
+		rep.More, rep.Held = batch.More, batch.Held
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+selection+`)`, selectionArgs...).Scan(&rep.Candidates); err != nil {
 			return err
 		}
@@ -623,17 +413,17 @@ func (s *Store) trashEmpty(
 		if err != nil {
 			return err
 		}
-		if err := s.deleteRenditionAuthorityForVersionsTx(ctx, tx, versionIDs); err != nil {
+		if err := s.DeleteRenditionAuthorityForVersionsTx(ctx, tx, versionIDs); err != nil {
 			return err
 		}
-		doomedIDs, err := doomedNodeIDsTx(ctx, tx, selection, selectionArgs...)
+		doomedIDs, err := photostore.DoomedNodeIDsTx(ctx, tx, selection, selectionArgs...)
 		if err != nil {
 			return fmt.Errorf("listing nodes affected by trash empty: %w", err)
 		}
-		if err := recordVaultChangesTx(ctx, tx, "removed", doomedIDs...); err != nil {
+		if err := corestore.RecordVaultChangesTx(ctx, tx, "removed", doomedIDs...); err != nil {
 			return err
 		}
-		if err := s.adjustPhotosForPurgedNodesTx(ctx, tx, doomedIDs); err != nil {
+		if err := s.AdjustPhotosForPurgedNodesTx(ctx, tx, doomedIDs); err != nil {
 			return err
 		}
 		// One trash-empty operation advances each affected tag once, even when
@@ -653,14 +443,14 @@ func (s *Store) trashEmpty(
 			) gone WHERE tags.id = gone.tag_id`, selectionArgs...); err != nil {
 			return fmt.Errorf("advancing tags affected by trash empty: %w", err)
 		}
-		if err := s.beforeContentVersionDeletionTx(ctx, tx, versionIDs); err != nil {
+		if err := s.BeforeContentVersionDeletionTx(ctx, tx, versionIDs); err != nil {
 			return err
 		}
 		// Capture paired originals before cascading node deletion loses the old
 		// sidecar names and parents. Ordinary nodes need no export-work lookup.
 		var pairedAssets []string
-		if s.postgresSchema != "" {
-			err := queryRows(ctx, tx, `WITH RECURSIVE roots(id) AS (`+selection+`),
+		if s.PostgresSchema != "" {
+			err := corestore.QueryRows(ctx, tx, `WITH RECURSIVE roots(id) AS (`+selection+`),
     doomed(id) AS (SELECT id FROM roots UNION ALL SELECT n.id FROM nodes n JOIN doomed d ON n.parent_id=d.id)
     SELECT DISTINCT f.asset_id FROM doomed d JOIN nodes sidecar ON sidecar.id=d.id
     JOIN nodes original ON original.parent_id=sidecar.parent_id AND original.name=left(sidecar.name,-4)
@@ -685,7 +475,7 @@ func (s *Store) trashEmpty(
 			return fmt.Errorf("emptying trash: %w", err)
 		}
 		for _, asset := range pairedAssets {
-			if err := s.refreshPhotoAssetWorkTx(ctx, tx, asset); err != nil {
+			if err := s.RefreshPhotoAssetWorkTx(ctx, tx, asset); err != nil {
 				return err
 			}
 		}

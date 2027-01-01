@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // This fixture replaces only the external transcription/embedding boundary.
@@ -331,7 +331,7 @@ func (f *mediaQualificationFixture) control(ctx context.Context, action, id stri
 				if err != nil {
 					return err
 				}
-				return f.catalog.PublishMediaSourceVersion(ctx, store.MediaSourceVersionInput{ID: uuid.New().String(), SourceID: record.SourceID, Revision: 2, ExpectedHeadRevision: 1, ContentVersionID: replacement.ID, CaptureJSON: "{}"})
+				return f.catalog.PublishMediaSourceVersion(ctx, processingstore.MediaSourceVersionInput{ID: uuid.New().String(), SourceID: record.SourceID, Revision: 2, ExpectedHeadRevision: 1, ContentVersionID: replacement.ID, CaptureJSON: "{}"})
 			case "hide":
 				node, err := f.catalog.NodeByID(ctx, record.nodeID)
 				if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	internalblob "go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -25,9 +26,7 @@ func TestVisualPreviewSupportsMediaType(t *testing.T) {
 
 func TestVaultVisualPreviewSizes(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	source := mediatest.JPEG(4200, 8, color.White)
 	created, err := vault.Create(t.Context(), "/photo.jpg", bytes.NewReader(source), CreateOptions{MediaType: "image/jpeg", Expected: contentIdentity(source)})
 	require.NoError(t, err)
@@ -88,14 +87,12 @@ func TestVaultEnsureVisualPreviewReusesOutputAfterPrimaryPlacement(t *testing.T)
 	require.NoError(t, backend.Close())
 	require.NoError(t, metadata.RegisterBlobStore(t.Context(), secondary))
 	require.NoError(t, metadata.Close())
-	vault, err := New(t.Context(), Config{
+	vault := OpenTestVault(t, Config{
 		Root: root,
 		StoreBindings: map[string]StoreBinding{
 			"archive": {Kind: "filesystem", Path: secondaryRoot},
 		},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 
 	source := mediatest.JPEG(4200, 8, color.White)
 	created, err := vault.Create(t.Context(), "/photo.jpg", bytes.NewReader(source), CreateOptions{
@@ -146,7 +143,7 @@ func TestVaultEnsureVisualPreviewReusesOutputAfterPrimaryPlacement(t *testing.T)
 		Metadata: vault.metadata, Blobs: vault.blobs,
 	}).Run(t.Context(), operation.ID))
 	_, err = vault.metadata.PhysicalContent(t.Context(), preview.Output.BlobSHA256)
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 	retry, err := vault.EnsureVisualPreview(t.Context(), created.Version.ID)
 	require.NoError(t, err)

@@ -10,7 +10,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func init() {
@@ -46,11 +46,11 @@ Output: path, page count and SHA-256.`,
 		}
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
-		for store.RenditionJobState(job.State) != store.RenditionJobCompleted {
-			switch store.RenditionJobState(job.State) {
-			case store.RenditionJobFailed, store.RenditionJobOperatorRequired:
+		for processingstore.RenditionJobState(job.State) != processingstore.RenditionJobCompleted {
+			switch processingstore.RenditionJobState(job.State) {
+			case processingstore.RenditionJobFailed, processingstore.RenditionJobOperatorRequired:
 				return fmt.Errorf("email PDF job %s ended %s; inspect processing jobs", job.JobID, job.State)
-			case store.RenditionJobQueued, store.RenditionJobRunning, store.RenditionJobRetryWait, store.RenditionJobCompleted:
+			case processingstore.RenditionJobQueued, processingstore.RenditionJobRunning, processingstore.RenditionJobRetryWait, processingstore.RenditionJobCompleted:
 			}
 			select {
 			case <-cmd.Context().Done():

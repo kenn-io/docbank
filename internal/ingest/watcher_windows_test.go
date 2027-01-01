@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestOpenWatchLeafRetriesDirectoryReplacement(t *testing.T) {
@@ -37,6 +37,20 @@ func TestOpenWatchLeafRetriesDirectoryReplacement(t *testing.T) {
 	require.Nil(t, file)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NotErrorIs(t, err, ErrSourceChanged)
+}
+
+// EvalSymlinks returns a volume root without checking it exists, so an unplugged
+// drive fails later than a missing folder does.
+func TestWatcherMissingDriveSummary(t *testing.T) {
+	drives, err := windows.GetLogicalDrives()
+	require.NoError(t, err)
+	for letter := 'Z'; letter >= 'D'; letter-- {
+		if drives&(1<<(letter-'A')) == 0 {
+			assertMissingSourceSummary(t, string(letter)+`:\`)
+			return
+		}
+	}
+	t.Skip("every drive letter is in use")
 }
 
 func TestWatcherImportsLongPath(t *testing.T) {
@@ -88,7 +102,7 @@ func TestWatcherRetriesExclusivelyOpenedFile(t *testing.T) {
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Second)))
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
-	require.ErrorIs(t, err, store.ErrNotFound,
+	require.ErrorIs(t, err, corestore.ErrNotFound,
 		"an exclusively held file must remain unprocessed instead of stopping the watcher")
 	assert.Empty(t, watcher.observations,
 		"a failed locked-file read must restart the settle window")

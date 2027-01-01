@@ -6,11 +6,18 @@
   import { Button, Chip, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
   import FileChooser from "./FileChooser.svelte";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import "./toolForm.css";
-  import { APIError, sessionEmpty } from "./api-transport.js";
+  import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
-  import type { Node } from "./generated/docbank.js";
-  import { formatBytes } from "./format.js";
+  import {
+    abortMailboxContainer,
+    listMailboxJobs,
+    listUnfinishedMailboxContainers,
+    type MailboxContainer as UnfinishedUpload,
+    type Node,
+  } from "./generated/docbank.js";
+  import { formatBytes, formatDate } from "./format.js";
   import {
     mailboxJSON,
     uploadMailboxArchive,
@@ -48,23 +55,33 @@
     dialect = $state("mboxrd"),
     busy = $state(false),
     error = $state(""),
+    refreshError = $state(""),
     stage = $state("");
   let processed = $state(0),
     total = $state(0),
     containerID = $state("");
   let jobID = "";
+  let confirmation = $state<PhotoCullConfirmation>();
   let container = $state<MailboxContainer | null>(null),
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
-    prior = $state<MailboxJob[]>([]);
+    prior = $state<MailboxJob[]>([]),
+    unfinished = $state<UnfinishedUpload[]>([]);
   let controller: AbortController | null = null;
   const lifecycle = new AbortController();
   let refreshing = false;
   onMount(() => {
     void refreshJobs();
+    void refreshUnfinished();
   });
   const active = $derived(
     [job, ...prior].some((item) => item && ["running", "queued"].includes(item.state)),
+  );
+  // The server names upload IDs for the command line; here the list identifies them.
+  const shownError = $derived(
+    unfinished.length && /unfinished uploads:/.test(error)
+      ? "Finish or discard an unfinished upload below, then try again."
+      : error,
   );
   $effect(() => {
     if (!active) return;
@@ -75,9 +92,12 @@
     controller?.abort();
     lifecycle.abort();
   });
-  function fail(cause: unknown): void {
+  // A failed status read is cleared by the next good one; errors from actions stay.
+  function fail(cause: unknown, fromRefresh = false): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
-    error = cause instanceof Error ? cause.message : String(cause);
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (fromRefresh) refreshError = message;
+    else error = message;
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
   }
   async function refreshJobs(): Promise<void> {
@@ -105,11 +125,46 @@
         if (["running", "queued"].includes(previous) && !["running", "queued"].includes(job.state))
           await oncomplete();
       } else if (!file && prior.length) job = prior[0];
+      refreshError = "";
     } catch (cause) {
-      fail(cause);
+      fail(cause, true);
     } finally {
       refreshing = false;
     }
+  }
+  async function refreshUnfinished(): Promise<void> {
+    try {
+      const items = await listUnfinishedMailboxContainers({ session, signal: lifecycle.signal });
+      if (!lifecycle.signal.aborted) unfinished = items;
+    } catch {
+      // Keep the last list, and any error from the user's own action.
+    }
+  }
+  function uploadedBytes(item: UnfinishedUpload): number {
+    return item.chunks.reduce((sum, chunk) => sum + chunk.size, 0);
+  }
+  async function deleteUpload(id: string): Promise<void> {
+    await abortMailboxContainer(id, { session }).catch((cause: unknown) => {
+      // Already gone, or a canceled create request never reached the server.
+      if (!(cause instanceof APIError && cause.status === 404)) throw cause;
+    });
+  }
+  async function discard(row: UnfinishedUpload): Promise<void> {
+    error = "";
+    try {
+      // The row may be stale: its ID can be discarded elsewhere and reused for another file.
+      const items = await listUnfinishedMailboxContainers({ session });
+      if (
+        items.some(
+          (item) =>
+            item.id === row.id && item.sha256 === row.sha256 && item.created_at === row.created_at,
+        )
+      )
+        await deleteUpload(row.id);
+    } catch (cause) {
+      fail(cause);
+    }
+    await refreshUnfinished();
   }
   function choose(event: Event): void {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
@@ -119,13 +174,13 @@
     jobID = "";
     job = null;
     error = "";
+    refreshError = "";
   }
   async function upload(): Promise<void> {
     if (!file || busy || disabledReason) return;
     busy = true;
     error = "";
     controller = new AbortController();
-    if (!containerID) containerID = randomUUID();
     try {
       container = await uploadMailboxArchive(
         session,
@@ -138,6 +193,9 @@
           processed = p.processed;
           total = p.total;
         },
+        (id) => {
+          containerID = id;
+        },
       );
       stage = "Previewing messages";
       preview = await mailboxJSON<MailboxPreview>(
@@ -147,19 +205,60 @@
         controller.signal,
       );
       stage = "Source verified";
+      void refreshUnfinished();
     } catch (cause) {
       fail(cause);
+      // A canceled upload is reloaded by cancel(), after its DELETE.
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) void refreshUnfinished();
     } finally {
       busy = false;
       controller = null;
     }
   }
+  // An earlier import whose messages, added or still to come, starting this one would copy again.
+  async function earlierImport(sha256: string) {
+    for (let after: string | undefined; ;) {
+      const items = await listMailboxJobs(
+        { after, limit: 20 },
+        { session, signal: lifecycle.signal },
+      );
+      const match = items.find(
+        (item) =>
+          item.id !== jobID &&
+          (["queued", "running"].includes(item.state) || item.imported > 0) &&
+          item.container_sha256 === sha256 &&
+          item.settings.dialect === dialect &&
+          item.settings.destination_id === directory.id,
+      );
+      if (match || items.length < 20) return match;
+      after = items[items.length - 1]!.id;
+    }
+  }
+  function repeatWarning(earlier: { state: string; started_at: string }) {
+    const date = formatDate(earlier.started_at);
+    const found = ["queued", "running"].includes(earlier.state)
+      ? `An import of this mailbox into this folder from ${date} is still ${earlier.state}.`
+      : `An import on ${date} already added messages from this mailbox to this folder.`;
+    return `${found} Importing the mailbox again adds another copy of its messages and attachments.`;
+  }
   async function start(): Promise<void> {
     if (!container || !preview || busy) return;
     busy = true;
     error = "";
-    if (!jobID) jobID = randomUUID();
     try {
+      const earlier = await earlierImport(container.sha256);
+      if (earlier) {
+        // Nothing is running while the question is open.
+        busy = false;
+        const again = await confirmation?.confirm(
+          "Import this mailbox again?",
+          "Import again",
+          repeatWarning(earlier),
+        );
+        if (!again) return;
+        busy = true;
+      }
+      if (!jobID) jobID = randomUUID();
       job = await mailboxJSON<MailboxJob>(
         session,
         "/jobs",
@@ -211,16 +310,17 @@
           lifecycle.signal,
         );
         await refreshJobs();
-      } else if (containerID && !container) {
-        await sessionEmpty(`/api/v1/mailbox/containers/${encodeURIComponent(containerID)}`, {
-          session,
-          method: "DELETE",
-        });
-        containerID = "";
-        stage = "Upload canceled";
+      } else {
+        if (containerID && !container) {
+          await deleteUpload(containerID);
+          containerID = "";
+          stage = "Upload canceled";
+        }
+        await refreshUnfinished();
       }
     } catch (cause) {
       fail(cause);
+      await refreshUnfinished();
     }
   }
 </script>
@@ -267,23 +367,30 @@
           />
         </div>
       </div>
-      {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
+      {#if error || refreshError}
+        <p role="alert" class="tool-error">
+          {shownError || refreshError}
+        </p>
+      {/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}
       {#if !job && !(preview && container)}
         <div class="tool-actions">
-          {#if busy}<span class="tool-muted" aria-live="polite"
-              ><Spinner size={14} />
-              {stage} · {formatBytes(processed)} of {formatBytes(total)}</span
-            ><Button onclick={() => void cancel()}>Cancel upload</Button>{/if}
+          {#if busy}
+            <span class="tool-muted" aria-live="polite">
+              <Spinner size={14} />
+              {stage} · {formatBytes(processed)} of {formatBytes(total)}
+            </span><Button onclick={() => void cancel()}>Cancel upload</Button>
+          {/if}
           <Button
             tone="info"
             surface="solid"
             disabled={busy || !file || Boolean(disabledReason)}
             onclick={() => void upload()}
-            >{container ? "Refresh preview" : "Upload and preview"}</Button
           >
+            {container ? "Refresh preview" : "Upload and preview"}
+          </Button>
         </div>
       {/if}
     </section>
@@ -291,21 +398,23 @@
       <section class="tool-section" aria-label="Import preview">
         <div class="tool-heading">
           <h3>Source verified</h3>
-          <span class="tool-muted"
-            >{preview.entry_count}
-            {preview.entry_count === 1 ? "message" : "messages"} · {preview.dialect}</span
-          >
+          <span class="tool-muted">
+            {preview.entry_count}
+            {preview.entry_count === 1 ? "mailbox file" : "mailbox files"} · {preview.dialect}
+          </span>
         </div>
-        {#if preview.samples.some((sample) => sample.rejection)}<p class="tool-error">
+        {#if preview.samples.some((sample) => sample.rejection)}
+          <p class="tool-error">
             Some messages exceed the import limits and will be reported as rejected.
-          </p>{/if}
+          </p>
+        {/if}
         <div class="tool-actions">
-          <Button disabled={busy || Boolean(disabledReason)} onclick={() => void upload()}
-            >Refresh preview</Button
-          >
-          <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}
-            >Import messages</Button
-          >
+          <Button disabled={busy || Boolean(disabledReason)} onclick={() => void upload()}>
+            Refresh preview
+          </Button>
+          <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}>
+            Import messages
+          </Button>
         </div>
       </section>
     {/if}
@@ -316,8 +425,9 @@
           <Chip
             size="xs"
             tone={job.state === "complete" ? "success" : job.state === "failed" ? "danger" : "info"}
-            >{job.state}</Chip
           >
+            {job.state}
+          </Chip>
         </div>
         <dl class="tool-stats" aria-live="polite">
           <div>
@@ -341,24 +451,54 @@
         {#if job.reason}<p>{job.reason}</p>{/if}
         <p class="tool-muted">Import {job.id}</p>
         <div class="tool-actions">
-          {#if ["queued", "running"].includes(job.state)}<Button onclick={() => void cancel()}
-              >Cancel import</Button
-            >{/if}
-          {#if job.state === "complete" && job.imported > 0 && onexport}<Button
-              onclick={() => onexport?.(job!.collection_id, job!.imported)}
-              >Export these messages</Button
-            >{/if}
-          {#if job.state === "partial" && !job.scanned_tail}<Button
-              tone="info"
-              surface="solid"
-              onclick={() => void resume(true)}>Continue import</Button
-            >{/if}
-          {#if ["failed", "canceled"].includes(job.state) && !job.scanned_tail}<Button
-              tone="info"
-              surface="solid"
-              onclick={() => void resume(false)}>Resume import</Button
-            >{/if}
+          {#if ["queued", "running"].includes(job.state)}
+            <Button onclick={() => void cancel()}>Cancel import</Button>
+          {/if}
+          {#if job.state === "complete" && job.imported > 0 && onexport}
+            <Button onclick={() => onexport?.(job!.collection_id, job!.imported)}>
+              Export these messages
+            </Button>
+          {/if}
+          {#if job.state === "partial" && !job.scanned_tail}
+            <Button tone="info" surface="solid" onclick={() => void resume(true)}>
+              Continue import
+            </Button>
+          {/if}
+          {#if ["failed", "canceled"].includes(job.state) && !job.scanned_tail}
+            <Button tone="info" surface="solid" onclick={() => void resume(false)}>
+              Resume import
+            </Button>
+          {/if}
         </div>
+      </section>
+    {/if}
+    {#if unfinished.length && !busy}
+      <section class="tool-section" aria-labelledby="mailbox-unfinished-heading">
+        <h3 id="mailbox-unfinished-heading">Unfinished uploads</h3>
+        <p class="tool-muted">Choose the same file again to finish its upload.</p>
+        <ul class="tool-list">
+          {#each unfinished as item (item.id)}
+            {@const size = `${formatBytes(uploadedBytes(item))} of ${formatBytes(item.size)}`}
+            {@const source = item.sha256.slice(0, 8)}
+            <li>
+              <span class="tool-row-main">
+                <strong>{item.format.toUpperCase()} · {source}</strong>
+                <span>{size}</span>
+                <small>Started {formatDate(item.created_at)}</small>
+              </span>
+              <div class="tool-row-actions">
+                <Button
+                  size="sm"
+                  ariaLabel={`Discard upload ${source}, ${size}, started ${formatDate(item.created_at)}`}
+                  disabled={Boolean(disabledReason)}
+                  onclick={() => void discard(item)}
+                >
+                  Discard
+                </Button>
+              </div>
+            </li>
+          {/each}
+        </ul>
       </section>
     {/if}
     {#if prior.length > 1}
@@ -375,8 +515,10 @@
                   disabled={job?.id === item.id}
                   onclick={() => {
                     job = item;
-                  }}>Show</Button
+                  }}
                 >
+                  Show
+                </Button>
               </div>
             </li>
           {/each}
@@ -385,6 +527,8 @@
     {/if}
   </div>
 </DrawerShell>
+
+<PhotoCullConfirmation bind:this={confirmation} />
 
 <style>
   progress {

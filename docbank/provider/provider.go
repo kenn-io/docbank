@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os/exec"
 	"path"
@@ -300,7 +301,10 @@ func Exchange(parent context.Context, argv []string, request Request) (Response,
 	command.WaitDelay = time.Second
 	out := &boundedOutput{cancel: cancel}
 	command.Stdout = out
-	runErr := command.Run()
+	if err := command.Start(); err != nil && ctx.Err() == nil {
+		return Response{}, fmt.Errorf("%w: cannot start %s: %w", ErrHelperFailed, argv[0], startReason(err))
+	}
+	runErr := command.Wait()
 	switch {
 	case out.overflow:
 		return Response{}, ErrInvalidResponse
@@ -313,6 +317,18 @@ func Exchange(parent context.Context, argv []string, request Request) (Response,
 		return Response{}, ErrHelperFailed
 	}
 	return decodeResponse(out.buffer.Bytes(), request)
+}
+
+// startReason drops the wrapping around a start failure, which repeats the
+// helper path.
+func startReason(err error) error {
+	if failed, ok := errors.AsType[*fs.PathError](err); ok {
+		return failed.Err
+	}
+	if failed, ok := errors.AsType[*exec.Error](err); ok {
+		return failed.Err
+	}
+	return err
 }
 
 // ValidateHelper checks a configured helper command: an absolute executable
@@ -349,6 +365,15 @@ func ValidateOrigin(origin string) error {
 		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" ||
 		strings.HasSuffix(origin, "?") || strings.HasSuffix(origin, "#") || origin != parsed.String() {
 		return fmt.Errorf("origin %q must be an HTTPS origin such as https://vaults.example.org", origin)
+	}
+	return nil
+}
+
+// ValidateLabel checks the text a person sees for a connection. It follows the
+// rules for a vault's name.
+func ValidateLabel(label string) error {
+	if !validName(label) {
+		return errors.New("label must be 1 to 1024 bytes of text without control characters or surrounding spaces")
 	}
 	return nil
 }

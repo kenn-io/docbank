@@ -5,9 +5,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import App from "./App.svelte";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
 import { parseQuery } from "./query.js";
+import { VerifiedUploadChannel } from "./upload.js";
 import * as rendition from "./renditionText.js";
 import type { SnapshotRow } from "./snapshots.js";
 import type { Node } from "./generated/docbank.js";
+import { settle } from "./test-settle.js";
 
 vi.mock("./renditionText.js", () => ({
   resolveRenditionText: vi.fn(),
@@ -39,12 +41,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 const readyText: rendition.ReadyRenditionText = {
   state: "ready",
-  profile: { name: "private", configuration: "configured", fingerprint: "b".repeat(64) },
+  profile: {
+    name: "private",
+    configuration: "configured",
+    fingerprint: "b".repeat(64),
+  },
   generationID: "c".repeat(64),
   attachmentID: "d".repeat(64),
   buildID: "e".repeat(64),
@@ -60,20 +65,17 @@ beforeEach(() => {
   // The daemon's shape for a processed version with no readable text.
   vi.mocked(rendition.resolveRenditionText).mockResolvedValue({
     state: "verified_empty",
-    profile: { name: "", configuration: "configured", fingerprint: "b".repeat(64) },
+    profile: {
+      name: "",
+      configuration: "configured",
+      fingerprint: "b".repeat(64),
+    },
     generationID: "",
     attachmentID: "",
     buildID: "",
   });
   vi.mocked(rendition.readVerifiedRenditionText).mockResolvedValue("");
 });
-
-function json(value: unknown): Response {
-  return new Response(JSON.stringify(value), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 function node(id: number, name: string, version: string) {
   return {
@@ -129,6 +131,29 @@ function report(
   };
 }
 
+// A configured processing profile that searches by meaning, without and with a reranker.
+const embeddingProfile = {
+  name: "private",
+  fingerprint: "a".repeat(64),
+  rendition: true,
+  embedding_bindings: ["embed"],
+  reranking_available: false,
+};
+const rerankingProfile = { ...embeddingProfile, reranking_available: true };
+
+// The names-and-text listing's answer when each file matches by name.
+const nameHits = (...files: (ReturnType<typeof node> | Node)[]) => ({
+  hits: files.map((file) => ({ node: file, path: file.path, match: "name" })),
+  limit: 1000,
+  truncated: false,
+});
+
+const rerankedReport = (file: ReturnType<typeof node>, excerpt: string) =>
+  report("hybrid", [result(file, 1, excerpt)], {
+    outcome: "applied",
+    candidate_count: 1,
+  });
+
 interface HarnessOptions {
   profiles: unknown[];
   profilesStatus?: number;
@@ -156,23 +181,12 @@ interface HarnessOptions {
     plan?: () => unknown;
     apply?: () => Promise<Response>;
     restart?: () => Response;
+    enabled?: () => Response;
   };
 }
 
 function installHarness(options: HarnessOptions) {
   history.replaceState(null, "", "/#web_session=short-lived&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const root = {
     id: 1,
     name: "",
@@ -212,6 +226,7 @@ function installHarness(options: HarnessOptions) {
   let legacyCalls = 0;
   const localSetups: unknown[] = [];
   const restarts: unknown[] = [];
+  const localSwitches: unknown[] = [];
   const nodeCalls = new Map<number, number>();
   const rerankPending = new Promise<Response>((resolve) => {
     rerankResolve = resolve;
@@ -223,9 +238,9 @@ function installHarness(options: HarnessOptions) {
       misses.push(JSON.parse(String(init?.body)));
       return new Response(null, { status: 204 });
     }
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
-      return json({
+    if (url === "/api/v1/path?path=%2F") return Response.json(root);
+    if (url.startsWith("/api/v1/nodes/1/children?limit=1000&offset=0")) {
+      return Response.json({
         directory: root,
         items: options.files,
         total: options.files.length,
@@ -233,9 +248,9 @@ function installHarness(options: HarnessOptions) {
         offset: 0,
       });
     }
-    if (url === "/api/v1/nodes/3/children?limit=1000&offset=0") {
+    if (url.startsWith("/api/v1/nodes/3/children?limit=1000&offset=0")) {
       if (options.childrenPending) return childrenPending;
-      return json({
+      return Response.json({
         directory: options.files.find((file) => file.id === 3) ?? root,
         items: [],
         total: 0,
@@ -244,7 +259,7 @@ function installHarness(options: HarnessOptions) {
       });
     }
     if (url === "/api/v1/tags?limit=1000&offset=0") {
-      return json({
+      return Response.json({
         items: [{ id: tagID, name: "reviewed", revision: 1, assignment_count: 1 }],
         total: 1,
         limit: 1000,
@@ -252,7 +267,7 @@ function installHarness(options: HarnessOptions) {
       });
     }
     if (url === `/api/v1/tags/${tagID}/nodes?limit=1000&offset=0&live_only=true`) {
-      return json({
+      return Response.json({
         items: options.files.map((file) => ({ node: file, path: file.path })),
         total: options.files.length,
         limit: 1000,
@@ -262,7 +277,7 @@ function installHarness(options: HarnessOptions) {
     }
     if (url === "/api/v1/workspace/queries") {
       const body = JSON.parse(String(init?.body));
-      return json(
+      return Response.json(
         await snapshotEnvelope(parseQuery(JSON.stringify(body.query)), options.snapshotRows ?? [], {
           page_size: body.page_size,
           facets: (body.facets ?? []).map((dimension: string) => ({
@@ -277,7 +292,7 @@ function installHarness(options: HarnessOptions) {
       );
     }
     if (url === "/api/v1/queries/parse")
-      return json({
+      return Response.json({
         query: JSON.parse(String(init?.body)),
         query_fingerprint: `sha256:${createHash("sha256").update(String(init?.body)).digest("hex")}`,
         dependencies: [],
@@ -287,14 +302,14 @@ function installHarness(options: HarnessOptions) {
       searchHighlightQueries.push(q);
       // The real endpoint answers from the search analyzer; this stands in for
       // its quoted-phrase and plain-word terms.
-      return json({
+      return Response.json({
         terms: [...q.matchAll(/"([^"]+)"|(\S+)/g)].map((match) => match[1] ?? match[2]),
       });
     }
     if (url === "/api/v1/queries/highlights") {
       const query = JSON.parse(String(init?.body)) as Record<string, unknown>;
       highlightQueries.push(query);
-      return json({
+      return Response.json({
         query_fingerprint: `sha256:${createHash("sha256").update(String(init?.body)).digest("hex")}`,
         dependencies: [],
         terms: String(query.text ?? "")
@@ -307,18 +322,20 @@ function installHarness(options: HarnessOptions) {
       if (options.profilesPending) return profilesPending;
       return options.profilesStatus
         ? new Response("profile failure", { status: options.profilesStatus })
-        : json(options.profiles);
+        : Response.json(options.profiles);
     }
     const nodeMatch = url.match(/^\/api\/v1\/nodes\/(\d+)$/);
     if (nodeMatch) {
       const id = Number(nodeMatch[1]);
       if (id === options.nodeFailure?.id)
-        return new Response("node failure", { status: options.nodeFailure.status });
+        return new Response("node failure", {
+          status: options.nodeFailure.status,
+        });
       const calls = nodeCalls.get(id) ?? 0;
       nodeCalls.set(id, calls + 1);
       const file = options.files.find((item) => item.id === id);
       const current = options.rerankNode?.id === id && calls > 0 ? options.rerankNode : file;
-      return current ? json(current) : new Response("", { status: 404 });
+      return current ? Response.json(current) : new Response("", { status: 404 });
     }
     if (url === "/api/v1/search" && method === "POST") {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -329,7 +346,9 @@ function installHarness(options: HarnessOptions) {
           headers: { "Content-Type": "application/problem+json" },
         });
       if (options.baseSearchStatus)
-        return new Response("search failure", { status: options.baseSearchStatus });
+        return new Response("search failure", {
+          status: options.baseSearchStatus,
+        });
       if (body.rerank) {
         if (options.rerankPending && options.rerankAbortable)
           return new Promise<Response>((_, reject) =>
@@ -338,11 +357,11 @@ function installHarness(options: HarnessOptions) {
             ),
           );
         if (options.rerankPending) return rerankPending.then((response) => response.clone());
-        return json(options.rerankReport ?? options.baseReport);
+        return Response.json(options.rerankReport ?? options.baseReport);
       }
       baseCalls += 1;
       if (options.basePending && baseCalls === 1) return basePending;
-      return json(options.baseReport);
+      return Response.json(options.baseReport);
     }
     if (url.startsWith("/api/v1/search?") && method === "GET") {
       legacyCalls += 1;
@@ -352,8 +371,10 @@ function installHarness(options: HarnessOptions) {
       }
       if (options.legacyPending && legacyCalls === 1) return legacyPending;
       if (options.legacySearchStatus)
-        return new Response("legacy search failure", { status: options.legacySearchStatus });
-      return json(
+        return new Response("legacy search failure", {
+          status: options.legacySearchStatus,
+        });
+      return Response.json(
         options.tagSearch ?? {
           hits: [],
           limit: 1000,
@@ -364,21 +385,26 @@ function installHarness(options: HarnessOptions) {
     }
     if (options.localText && url === "/api/v1/processing/local/status") {
       const status = await options.localText.status();
-      return status instanceof Response ? status : json(status);
+      return status instanceof Response ? status : Response.json(status);
     }
     if (options.localText && url === "/api/v1/processing/local/plans")
-      return json(await (options.localText.plan?.() ?? localPlan));
+      return Response.json(await (options.localText.plan?.() ?? localPlan));
     if (options.localText && url === "/api/v1/processing/local/setup") {
       localSetups.push(JSON.parse(String(init?.body)));
-      return options.localText.apply?.() ?? json(localPlan);
+      return options.localText.apply?.() ?? Response.json(localPlan);
+    }
+    if (options.localText && url === "/api/v1/processing/local/enabled") {
+      localSwitches.push(JSON.parse(String(init?.body)));
+      return options.localText.enabled?.() ?? Response.json({ restart_required: true });
     }
     if (options.localText && url === "/api/v1/settings/restart") {
       restarts.push(JSON.parse(String(init?.body)));
-      return options.localText.restart?.() ?? new Response(null, { status: 202 });
+      return options.localText.restart?.() ?? Response.json({ open_window: true }, { status: 202 });
     }
-    if (url.startsWith("/api/v1/audit/status?")) return json({ enabled: false, scopes: [] });
+    if (url.startsWith("/api/v1/audit/status?"))
+      return Response.json({ enabled: false, scopes: [] });
     if (url.startsWith("/api/v1/nodes/") && url.includes("/tags?"))
-      return json({ items: [], total: 0, limit: 1000, offset: 0 });
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     throw new Error(`unexpected request: ${method} ${url}`);
   });
   return {
@@ -396,21 +422,44 @@ function installHarness(options: HarnessOptions) {
     legacyCalls: () => legacyCalls,
     localSetups,
     restarts,
+    localSwitches,
   };
 }
 
 it("switches the top bar between plain words and query syntax", async () => {
-  installHarness({ profiles: [], files: [], baseReport: report("lexical", []) });
+  installHarness({
+    profiles: [],
+    files: [],
+    baseReport: report("lexical", []),
+  });
   render(App);
-  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  const input = await screen.findByRole("searchbox", {
+    name: "Search documents",
+  });
   expect(input.getAttribute("placeholder")).toBe("Search names and text");
   await fireEvent.click(screen.getByRole("combobox", { name: "Search syntax: Plain words" }));
   await fireEvent.click(screen.getByRole("option", { name: "Query syntax" }));
   expect(input.getAttribute("placeholder")).toBe("name:invoice AND tag:urgent");
 });
 
+const searchBox = () => screen.getByRole("searchbox", { name: "Search documents" });
+
+async function draftSearch(value: string): Promise<void> {
+  await fireEvent.input(searchBox(), { target: { value } });
+}
+
+async function draftDescendingSort(field: string): Promise<void> {
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: field }));
+  await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+}
+
 async function submitSearch(value: string): Promise<void> {
-  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  const input = await screen.findByRole("searchbox", {
+    name: "Search documents",
+  });
   await fireEvent.input(input, { target: { value } });
   await fireEvent.submit(input.closest("form")!);
 }
@@ -421,15 +470,7 @@ it("opens verified text context for a selected result from a plain top-bar searc
     mime_type: "message/rfc822; charset=utf-8",
   };
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
   });
@@ -442,9 +483,7 @@ it("opens verified text context for a selected result from a plain top-bar searc
   await screen.findByRole("checkbox", { name: "Rerank results" });
   await submitSearch("needle");
   await screen.findByText("needle excerpt");
-  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-    target: { value: "draft only" },
-  });
+  await draftSearch("draft only");
   await fireEvent.click((await screen.findByText("needle excerpt")).closest("tr")!);
 
   const text = await screen.findByLabelText("Verified text of message.eml");
@@ -474,15 +513,7 @@ it.each([
 ])("%s", async (_name, next) => {
   const file = node(2, "report.txt", baseVersion);
   const options: HarnessOptions = {
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
   };
@@ -503,19 +534,13 @@ it.each([
   expect(previewSelected()).toBe("false");
 
   // A refresh of the accepted search keeps the reader's tab.
-  options.rerankReport = report("hybrid", [result(file, 1, "reranked needle excerpt")], {
-    outcome: "applied",
-    candidate_count: 1,
-  });
+  options.rerankReport = rerankedReport(file, "reranked needle excerpt");
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
   await screen.findByText("reranked needle excerpt");
   expect(previewSelected()).toBe("false");
 
   // New rows prove the search was accepted before the tab is checked.
-  options.rerankReport = report("hybrid", [result(file, 1, "resubmitted needle excerpt")], {
-    outcome: "applied",
-    candidate_count: 1,
-  });
+  options.rerankReport = rerankedReport(file, "resubmitted needle excerpt");
   await submitSearch(next);
   await screen.findByText("resubmitted needle excerpt");
   if (next === "needle") {
@@ -549,11 +574,8 @@ it.each([
     const harness = installHarness({
       profiles: [
         {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
+          ...rerankingProfile,
           embedding_bindings: embeddings ? ["embed"] : [],
-          reranking_available: true,
         },
       ],
       files: liveFiles ? [folder, file] : [folder],
@@ -561,10 +583,7 @@ it.each([
         embeddings ? "hybrid" : "lexical",
         liveFiles ? [result(file, 1, "invoice excerpt")] : [],
       ),
-      rerankReport: report("hybrid", [result(file, 1, "invoice excerpt")], {
-        outcome: "applied",
-        candidate_count: 1,
-      }),
+      rerankReport: rerankedReport(file, "invoice excerpt"),
       tagSearch: {
         hits: [
           { node: folder, path: folder.path, match: "name" },
@@ -586,7 +605,10 @@ it.each([
       expect(
         screen.getAllByRole("row").filter((row) => row.textContent?.includes("invoices.txt")),
       ).toHaveLength(1);
-      expect(harness.postBodies.at(-1)).toMatchObject({ mode: "hybrid", rerank: true });
+      expect(harness.postBodies.at(-1)).toMatchObject({
+        mode: "hybrid",
+        rerank: true,
+      });
     } else {
       expect(screen.queryByText("No documents match the current filter.")).toBeNull();
       expect(harness.postBodies).toHaveLength(embeddings ? 1 : 0);
@@ -612,7 +634,9 @@ it("keeps names and text on GET without a processing profile", async () => {
   await screen.findAllByText("existing.txt");
   await screen.findByRole("button", { name: "Move to trash" });
   await fireEvent.click(
-    await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+    await screen.findByRole("combobox", {
+      name: "Browse or filter by tag: All tags",
+    }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "reviewed (1)" }));
   await submitSearch("existing");
@@ -640,21 +664,10 @@ it("shows base rows while reranking and applies the validated order", async () =
   const baseFile = node(2, "base.txt", baseVersion);
   const rerankedFile = node(3, "reranked.txt", rerankedVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [baseFile, rerankedFile],
     baseReport: report("hybrid", [result(baseFile, 1, "base excerpt")]),
-    rerankReport: report("hybrid", [result(rerankedFile, 1, "reranked excerpt")], {
-      outcome: "applied",
-      candidate_count: 1,
-    }),
+    rerankReport: rerankedReport(rerankedFile, "reranked excerpt"),
     rerankPending: true,
   });
   render(App);
@@ -666,21 +679,12 @@ it("shows base rows while reranking and applies the validated order", async () =
   expect(await screen.findByText("Reranking results… Base results are shown.")).toBeTruthy();
   expect(screen.queryByText("reranked excerpt")).toBeNull();
   harness.resolveRerank(
-    json({
-      requested_mode: "hybrid",
-      actual_mode: "hybrid",
-      coverage: {
-        binding_required: true,
-        scoped_documents: 2,
-        complete_documents: 2,
-        state: "complete",
-      },
-      degradations: [],
-      results: [result(rerankedFile, 1, "reranked excerpt")],
-      truncated: false,
-      trace: [],
-      reranking: { outcome: "applied", candidate_count: 1 },
-    }),
+    Response.json(
+      report("hybrid", [result(rerankedFile, 1, "reranked excerpt")], {
+        outcome: "applied",
+        candidate_count: 1,
+      }),
+    ),
   );
   await screen.findByText("reranked excerpt");
   expect(screen.queryByText("base excerpt")).toBeNull();
@@ -692,26 +696,15 @@ it("shows base rows while reranking and applies the validated order", async () =
 it("returns to the results when reranking is toggled on a tool page", async () => {
   const file = node(2, "base.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "base excerpt")]),
-    rerankReport: report("hybrid", [result(file, 1, "reranked excerpt")], {
-      outcome: "applied",
-      candidate_count: 1,
-    }),
+    rerankReport: rerankedReport(file, "reranked excerpt"),
   });
   const search = harness.fetchMock.getMockImplementation()!;
   harness.fetchMock.mockImplementation(async (input, init) =>
     String(input).startsWith("/api/v1/trash?")
-      ? json({ items: [], total: 0, limit: 1000, offset: 0 })
+      ? Response.json({ items: [], total: 0, limit: 1000, offset: 0 })
       : search(input, init),
   );
   render(App);
@@ -731,22 +724,11 @@ it("refreshes live nodes before replacing rows with reranked results", async () 
   const file = node(2, "base.txt", baseVersion);
   const renamed = { ...file, name: "renamed.txt", path: "/renamed.txt" };
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     rerankNode: renamed,
     baseReport: report("hybrid", [result(file, 1, "base excerpt")]),
-    rerankReport: report("hybrid", [result(file, 1, "reranked excerpt")], {
-      outcome: "applied",
-      candidate_count: 1,
-    }),
+    rerankReport: rerankedReport(file, "reranked excerpt"),
   });
   render(App);
   await screen.findAllByText("base.txt");
@@ -761,23 +743,11 @@ it("ignores a rerank response after switching to Names and text", async () => {
   const baseFile = node(2, "base.txt", baseVersion);
   const rerankedFile = node(3, "reranked.txt", rerankedVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [baseFile, rerankedFile],
     baseReport: report("hybrid", [result(baseFile, 1, "base excerpt")]),
     rerankPending: true,
-    tagSearch: {
-      hits: [{ node: baseFile, path: baseFile.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(baseFile),
   });
   render(App);
   await screen.findAllByText("base.txt");
@@ -787,21 +757,12 @@ it("ignores a rerank response after switching to Names and text", async () => {
   await screen.findByText("Reranking results… Base results are shown.");
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
   harness.resolveRerank(
-    json({
-      requested_mode: "hybrid",
-      actual_mode: "hybrid",
-      coverage: {
-        binding_required: true,
-        scoped_documents: 2,
-        complete_documents: 2,
-        state: "complete",
-      },
-      degradations: [],
-      results: [result(rerankedFile, 1, "reranked excerpt")],
-      truncated: false,
-      trace: [],
-      reranking: { outcome: "applied", candidate_count: 1 },
-    }),
+    Response.json(
+      report("hybrid", [result(rerankedFile, 1, "reranked excerpt")], {
+        outcome: "applied",
+        candidate_count: 1,
+      }),
+    ),
   );
   await waitFor(() =>
     expect(screen.queryByText("Reranking results… Base results are shown.")).toBeNull(),
@@ -816,24 +777,12 @@ it.each([false, true])(
     const action = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
     const file = node(2, "base.txt", baseVersion);
     const harness = installHarness({
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: true,
-        },
-      ],
+      profiles: [rerankingProfile],
       files: [file],
       baseReport: report("hybrid", [result(file, 1, "base excerpt")]),
       rerankPending: true,
       rerankAbortable,
-      tagSearch: {
-        hits: [{ node: file, path: file.path, match: "name" }],
-        limit: 1000,
-        truncated: false,
-      },
+      tagSearch: nameHits(file),
     });
     render(App);
     await screen.findAllByText("base.txt");
@@ -842,14 +791,7 @@ it.each([false, true])(
     await screen.findByText("Reranking results… Base results are shown.");
     await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
     if (!rerankAbortable)
-      harness.resolveRerank(
-        json(
-          report("hybrid", [result(file, 1, "reranked excerpt")], {
-            outcome: "applied",
-            candidate_count: 1,
-          }),
-        ),
-      );
+      harness.resolveRerank(Response.json(rerankedReport(file, "reranked excerpt")));
     await waitFor(() => expect(action.mock.calls).toEqual([["short-lived", "hybrid", false]]));
   },
 );
@@ -859,15 +801,7 @@ it("reports completed searches and a failed submission once, not reruns", async 
   const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   const file = node(2, "base.txt", baseVersion);
   const options: HarnessOptions = {
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "base excerpt")]),
     rerankPending: true,
@@ -875,20 +809,15 @@ it("reports completed searches and a failed submission once, not reruns", async 
   const harness = installHarness(options);
   render(App);
   await screen.findAllByText("base.txt");
-  const toggle = await screen.findByRole("checkbox", { name: "Rerank results" });
+  const toggle = await screen.findByRole("checkbox", {
+    name: "Rerank results",
+  });
   await fireEvent.click(toggle);
   await submitSearch("annual report");
   await screen.findByText("Reranking results… Base results are shown.");
   expect(screen.getByText("base excerpt")).toBeTruthy();
   expect(searchAction.mock.calls).toEqual([]);
-  harness.resolveRerank(
-    json(
-      report("hybrid", [result(file, 1, "reranked excerpt")], {
-        outcome: "applied",
-        candidate_count: 1,
-      }),
-    ),
-  );
+  harness.resolveRerank(Response.json(rerankedReport(file, "reranked excerpt")));
   await waitFor(() =>
     expect(screen.queryByText("Reranking results… Base results are shown.")).toBeNull(),
   );
@@ -922,15 +851,7 @@ it("keeps the current selection when reranking replaces the rows", async () => {
   const baseFile = node(2, "base.txt", baseVersion);
   const rerankedFile = node(3, "reranked.txt", rerankedVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [baseFile, rerankedFile],
     baseReport: report("hybrid", [
       result(baseFile, 1, "base excerpt"),
@@ -951,26 +872,18 @@ it("keeps the current selection when reranking replaces the rows", async () => {
   await screen.findByText("second excerpt");
   await fireEvent.keyDown(window, { key: "j" });
   await fireEvent.keyDown(window, { key: "/" });
-  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search documents" }));
+  expect(document.activeElement).toBe(searchBox());
   expect(document.querySelector('tr[data-node-id="3"]')?.getAttribute("aria-selected")).toBe(
     "true",
   );
   harness.resolveRerank(
-    json({
-      requested_mode: "hybrid",
-      actual_mode: "hybrid",
-      coverage: {
-        binding_required: true,
-        scoped_documents: 2,
-        complete_documents: 2,
-        state: "complete",
-      },
-      degradations: [],
-      results: [result(rerankedFile, 1, "reranked excerpt"), result(baseFile, 2, "base excerpt")],
-      truncated: false,
-      trace: [],
-      reranking: { outcome: "applied", candidate_count: 2 },
-    }),
+    Response.json(
+      report(
+        "hybrid",
+        [result(rerankedFile, 1, "reranked excerpt"), result(baseFile, 2, "base excerpt")],
+        { outcome: "applied", candidate_count: 2 },
+      ),
+    ),
   );
   await screen.findByText("reranked excerpt");
   expect(
@@ -986,15 +899,7 @@ it("keeps the current selection when reranking replaces the rows", async () => {
 it("keeps base rows with a named degradation note", async () => {
   const file = node(2, "timeout.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "kept excerpt")]),
     rerankReport: report(
@@ -1021,27 +926,13 @@ it("reruns the accepted query when profiles arrive after legacy results", async 
     profilesPending: true,
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "natural excerpt")]),
-    tagSearch: {
-      hits: [{ node: file, path: file.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(file),
   });
   render(App);
   await submitSearch("annual report");
   await screen.findAllByText("/legacy.txt");
 
-  harness.resolveProfiles(
-    json([
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ]),
-  );
+  harness.resolveProfiles(Response.json([embeddingProfile]));
   await screen.findByText("natural excerpt");
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
   expect(harness.postBodies[0]?.mode).toBe("hybrid");
@@ -1061,7 +952,10 @@ it.each([
       localText: { status: () => localOff },
       files: [file],
       baseReport: report("lexical", []),
-      tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+      tagSearch: {
+        hits: [{ node: file, path: file.path, match: "content" }],
+        limit: 1000,
+      },
     });
     render(App);
     await submitSearch("late");
@@ -1069,10 +963,13 @@ it.each([
       await screen.findByText("/late.txt");
       expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
     }
-    harness.resolveProfiles(json([]));
+    harness.resolveProfiles(Response.json([]));
     if (legacyPending)
       harness.resolveLegacy(
-        json({ hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 }),
+        Response.json({
+          hits: [{ node: file, path: file.path, match: "content" }],
+          limit: 1000,
+        }),
       );
     const hint = await meaningHint();
     expect(screen.getByText("/late.txt")).toBeTruthy();
@@ -1083,15 +980,7 @@ it.each([
 it("restarts search settings with the accepted query instead of the draft", async () => {
   const file = node(2, "accepted.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "accepted excerpt")]),
   });
@@ -1100,9 +989,7 @@ it("restarts search settings with the accepted query instead of the draft", asyn
   await submitSearch("accepted query");
   await screen.findByText("accepted excerpt");
 
-  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-    target: { value: "draft query" },
-  });
+  await draftSearch("draft query");
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
   await waitFor(() => expect(harness.postBodies.length).toBeGreaterThanOrEqual(2));
   expect(harness.postBodies[1]?.query).toBe("accepted query");
@@ -1116,11 +1003,7 @@ it("defers the profile default until a pending legacy search is accepted", async
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "natural excerpt")]),
     legacyPending: true,
-    tagSearch: {
-      hits: [{ node: file, path: file.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(file),
   });
   render(App);
   await submitSearch("annual report");
@@ -1129,20 +1012,8 @@ it("defers the profile default until a pending legacy search is accepted", async
       harness.fetchMock.mock.calls.some(([input]) => String(input).startsWith("/api/v1/search?")),
     ).toBe(true),
   );
-  harness.resolveProfiles(
-    json([
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ]),
-  );
-  harness.resolveLegacy(
-    json({ hits: [{ node: file, path: file.path, match: "name" }], limit: 1000, truncated: false }),
-  );
+  harness.resolveProfiles(Response.json([embeddingProfile]));
+  harness.resolveLegacy(Response.json(nameHits(file)));
   await screen.findByText("natural excerpt");
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
   expect(harness.postBodies[0]?.mode).toBe("hybrid");
@@ -1157,11 +1028,7 @@ it("does not rerun the accepted query after a pending legacy search fails", asyn
     baseReport: report("hybrid", []),
     legacyFailureAfter: 1,
     legacyFailurePending: true,
-    tagSearch: {
-      hits: [{ node: file, path: file.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(file),
   });
   render(App);
   await submitSearch("first query");
@@ -1169,26 +1036,21 @@ it("does not rerun the accepted query after a pending legacy search fails", asyn
   await submitSearch("second query");
   await waitFor(() => expect(harness.legacyCalls()).toBe(2));
 
-  harness.resolveProfiles(
-    json([
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ]),
-  );
+  harness.resolveProfiles(Response.json([embeddingProfile]));
   harness.resolveLegacyFailure(new Response("legacy search failure", { status: 500 }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("HTTP 500"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
   expect(harness.legacyCalls()).toBe(2);
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
 });
 
 it("does not rerun an old query while folder navigation is pending", async () => {
-  const folder = { ...node(3, "folder", baseVersion), kind: "dir", mime_type: "", path: "/folder" };
+  const folder = {
+    ...node(3, "folder", baseVersion),
+    kind: "dir",
+    mime_type: "",
+    path: "/folder",
+  };
   const file = node(2, "old-result.txt", baseVersion);
   const harness = installHarness({
     profiles: [],
@@ -1196,11 +1058,7 @@ it("does not rerun an old query while folder navigation is pending", async () =>
     files: [folder, file],
     childrenPending: true,
     baseReport: report("hybrid", [result(file, 1, "old natural result")]),
-    tagSearch: {
-      hits: [{ node: folder, path: folder.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(folder),
   });
   render(App);
   await screen.findAllByText("folder");
@@ -1208,20 +1066,17 @@ it("does not rerun an old query while folder navigation is pending", async () =>
   await screen.findAllByText("/folder");
   await waitFor(() => expect(document.querySelector('tr[data-node-id="3"]')).not.toBeNull());
   await fireEvent.dblClick(document.querySelector('tr[data-node-id="3"]')!);
-  harness.resolveProfiles(
-    json([
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ]),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle(() => harness.resolveProfiles(Response.json([embeddingProfile])));
   expect(harness.postBodies).toHaveLength(0);
-  harness.resolveChildren(json({ directory: folder, items: [], total: 0, limit: 1000, offset: 0 }));
+  harness.resolveChildren(
+    Response.json({
+      directory: folder,
+      items: [],
+      total: 0,
+      limit: 1000,
+      offset: 0,
+    }),
+  );
   await screen.findByText("/folder");
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
 });
@@ -1245,27 +1100,24 @@ it("reports a Names and text GET failure without retrying it as a fallback", asy
 it("sends the selected tag filter in the all-live scope", async () => {
   const file = node(2, "tagged.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ],
+    profiles: [embeddingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "tagged excerpt")]),
   });
   render(App);
   await screen.findAllByText("tagged.txt");
   await fireEvent.click(
-    await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+    await screen.findByRole("combobox", {
+      name: "Browse or filter by tag: All tags",
+    }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "reviewed (1)" }));
   await submitSearch("tagged");
   await screen.findByText("tagged excerpt");
-  expect(harness.postBodies[0]?.scope).toEqual({ kind: "all_live", filters: { tag_id: tagID } });
+  expect(harness.postBodies[0]?.scope).toEqual({
+    kind: "all_live",
+    filters: { tag_id: tagID },
+  });
   expect(harness.postBodies[0]).not.toHaveProperty("fence");
 });
 
@@ -1274,17 +1126,12 @@ it("shows the empty-population note and reports a submitted search once", async 
   const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   const file = node(2, "empty.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
-    rerankReport: report("hybrid", [], { outcome: "skipped", candidate_count: 0 }),
+    rerankReport: report("hybrid", [], {
+      outcome: "skipped",
+      candidate_count: 0,
+    }),
     baseReport: {
       ...report("hybrid", []),
       coverage: {
@@ -1312,24 +1159,12 @@ it("keeps a non-401 processing failure on the legacy GET path", async () => {
   const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   const file = node(2, "fallback.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", []),
     baseSearchStatus: 500,
     legacySearchStatus: undefined,
-    tagSearch: {
-      hits: [{ node: file, path: file.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(file),
   });
   render(App);
   await screen.findAllByText("fallback.txt");
@@ -1350,15 +1185,7 @@ it("keeps a non-401 processing failure on the legacy GET path", async () => {
 it("retries a failed meaning search by meaning and reranks it again", async () => {
   const file = node(2, "report.txt", baseVersion);
   const options: HarnessOptions = {
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [],
     baseReport: report("hybrid", [result(file, 1, "tax excerpt")]),
     baseSearchStatus: 500,
@@ -1370,9 +1197,7 @@ it("retries a failed meaning search by meaning and reranks it again", async () =
   await submitSearch("tax form");
   await screen.findByText("Can't load documents");
   expect(screen.queryByRole("checkbox", { name: "Rerank results" })).toBeNull();
-  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-    target: { value: "unsent" },
-  });
+  await draftSearch("unsent");
 
   options.files = [file];
   delete options.baseSearchStatus;
@@ -1385,8 +1210,178 @@ it("retries a failed meaning search by meaning and reranks it again", async () =
     ["tax form", undefined],
     ["tax form", true],
   ]);
-  const checkbox = await screen.findByRole("checkbox", { name: "Rerank results" });
+  const checkbox = await screen.findByRole("checkbox", {
+    name: "Rerank results",
+  });
   expect((checkbox as HTMLInputElement).checked).toBe(true);
+});
+
+it("reports a failed lookup of the only hit as a failed load, not an empty search", async () => {
+  const searchAction = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
+  const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [rerankingProfile],
+    files: [],
+    baseReport: report("hybrid", [result(file, 1, "tax excerpt")]),
+    nodeFailure: { id: file.id, status: 503 },
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findByRole("checkbox", { name: "Rerank results" });
+  await submitSearch("tax form");
+
+  await screen.findByText("Can't load documents");
+  expect(screen.getByText("Error code: 503")).toBeTruthy();
+  expect(screen.queryByText("No matching documents")).toBeNull();
+  expect(failure).toHaveBeenCalledExactlyOnceWith("short-lived", "search", expect.any(Error));
+  expect(searchAction).not.toHaveBeenCalled();
+  expect(harness.misses).toEqual([]);
+
+  options.files = [file];
+  delete options.nodeFailure;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("tax excerpt");
+
+  options.nodeFailure = { id: file.id, status: 503 };
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await screen.findByRole("alert");
+  expect(screen.getByText("tax excerpt")).toBeTruthy();
+});
+
+it("removes the incomplete-results message once reranking loads every document", async () => {
+  const kept = node(2, "kept.txt", baseVersion);
+  const lost = node(3, "lost.txt", rerankedVersion);
+  const options: HarnessOptions = {
+    profiles: [rerankingProfile],
+    files: [kept, lost],
+    baseReport: report("hybrid", [
+      result(kept, 1, "kept excerpt"),
+      result(lost, 2, "lost excerpt"),
+    ]),
+    rerankReport: report("hybrid", [result(lost, 1, "reranked excerpt")], {
+      outcome: "applied",
+      candidate_count: 2,
+    }),
+    rerankPending: true,
+    nodeFailure: { id: lost.id, status: 503 },
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findAllByText("lost.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("kept excerpt");
+  expect(screen.getByRole("alert").textContent).toContain("couldn't be loaded");
+
+  delete options.nodeFailure;
+  harness.resolveRerank(Response.json(options.rerankReport));
+
+  await screen.findByText("reranked excerpt");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("reranks and keeps the message when a document missing from the base results still fails", async () => {
+  const kept = node(2, "kept.txt", baseVersion);
+  const lost = node(3, "lost.txt", rerankedVersion);
+  installHarness({
+    profiles: [rerankingProfile],
+    files: [kept, lost],
+    baseReport: report("hybrid", [
+      result(kept, 1, "kept excerpt"),
+      result(lost, 2, "lost excerpt"),
+    ]),
+    rerankReport: report(
+      "hybrid",
+      [result(lost, 1, "lost excerpt"), result(kept, 2, "reranked excerpt")],
+      { outcome: "applied", candidate_count: 2 },
+    ),
+    nodeFailure: { id: lost.id, status: 503 },
+  });
+  render(App);
+  await screen.findAllByText("lost.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+
+  await screen.findByText("reranked excerpt");
+  expect(screen.getByRole("alert").textContent).toContain("couldn't be loaded");
+});
+
+it("reranks without a message when the only failed lookup is listed by name", async () => {
+  const named = node(2, "named.txt", baseVersion);
+  const other = node(3, "other.txt", rerankedVersion);
+  installHarness({
+    profiles: [rerankingProfile],
+    files: [named, other],
+    baseReport: report("hybrid", [result(named, 1, "named"), result(other, 2, "base excerpt")]),
+    rerankReport: report(
+      "hybrid",
+      [result(other, 1, "reranked excerpt"), result(named, 2, "named")],
+      { outcome: "applied", candidate_count: 2 },
+    ),
+    tagSearch: nameHits(named),
+    nodeFailure: { id: named.id, status: 503 },
+  });
+  render(App);
+  await screen.findAllByText("named.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("named");
+
+  await screen.findByText("reranked excerpt");
+  expect(document.querySelector('tr[data-node-id="2"]')).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps the base results when a reranked document can't be looked up", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [rerankingProfile],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "base excerpt")]),
+    rerankReport: rerankedReport(file, "reranked excerpt"),
+    rerankPending: true,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findAllByText("report.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("base excerpt");
+
+  options.nodeFailure = { id: file.id, status: 503 };
+  harness.resolveRerank(Response.json(options.rerankReport));
+
+  await screen.findByText(/^Reranking failed: .*Base results remain\.$/);
+  expect(screen.getByText("base excerpt")).toBeTruthy();
+});
+
+it("keeps the base results when reranking leaves no rows after a failed lookup", async () => {
+  const gone = node(2, "gone.txt", baseVersion);
+  const lost = node(3, "lost.txt", rerankedVersion);
+  const options: HarnessOptions = {
+    profiles: [rerankingProfile],
+    files: [gone],
+    baseReport: report("hybrid", [result(gone, 1, "base excerpt")]),
+    rerankReport: report(
+      "hybrid",
+      [result(gone, 1, "base excerpt"), result(lost, 2, "lost excerpt")],
+      { outcome: "applied", candidate_count: 2 },
+    ),
+    rerankPending: true,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findAllByText("gone.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("base excerpt");
+
+  options.files = [];
+  options.nodeFailure = { id: lost.id, status: 503 };
+  harness.resolveRerank(Response.json(options.rerankReport));
+
+  await screen.findByText(/^Reranking failed: .*Base results remain\.$/);
+  expect(screen.getByText("base excerpt")).toBeTruthy();
 });
 
 function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
@@ -1395,7 +1390,10 @@ function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
     profiles: [],
     files: [file],
     baseReport: report("lexical", []),
-    tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+    tagSearch: {
+      hits: [{ node: file, path: file.path, match: "content" }],
+      limit: 1000,
+    },
     localText,
   });
 }
@@ -1435,34 +1433,300 @@ async function turnOnAndClose(): Promise<void> {
   await closeSettings();
 }
 
-it.each([false, true])(
-  "turns on search by meaning and restarts from the search hint (embedded: %s)",
-  async (embedded) => {
+it.each([
+  { embedded: false, bytes: localOff.download_bytes },
+  { embedded: true, bytes: localOff.download_bytes },
+  { embedded: false, bytes: 0 },
+])(
+  "turns on search by meaning and restarts from the search hint (embedded: $embedded, bytes: $bytes)",
+  async ({ embedded, bytes }) => {
     vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", embedded);
-    let status: unknown = localOff;
+    let status: unknown = { ...localOff, download_bytes: bytes };
     const harness = searchWithMeaningOff({
       status: () => status,
+      plan: () => ({ ...localPlan, download_bytes: bytes }),
       apply: () => {
         status = localSaved;
-        return Promise.resolve(json(localPlan));
+        const skipped = [
+          {
+            path: "/Reports/scan.pdf",
+            code: "document_chars_exceeded",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
+          { path: "/Reports/lost.pdf", code: "operator_required" },
+          { path: "/Reports/slow.pdf", code: "retry_wait" },
+        ];
+        return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
     render(App);
     await submitSearch("notes");
     const hint = await meaningHint();
-    expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+    if (bytes)
+      expect(
+        await within(hint).findByText(/Downloads 290 MB once\. Turning it on restarts Docbank/),
+      ).toBeTruthy();
 
-    await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-    await within(hint).findByText("Restart required");
+    await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+    await within(hint).findByText("Restarting");
+    expect(
+      within(hint).getByText(
+        "/Reports/scan.pdf: The text is 131,900 characters. This profile allows 100,000.",
+        { exact: false },
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
+          "To try again, select the file, then Extract text. The provider may process it twice. " +
+          "If it still isn't converted, check the daemon log and add a re-exported copy.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/slow.pdf: Docbank hasn't finished processing this file and will keep trying.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(harness.restarts).toEqual([{ open_window: !embedded, when_idle: true }]),
+    );
     expect(harness.localSetups).toHaveLength(1);
+    expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
-
-    await submitSearch("notes again");
-    const currentHint = await meaningHint();
-    await fireEvent.click(within(currentHint).getByRole("button", { name: "Restart Docbank" }));
-    await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
   },
 );
+
+const localOn = { ...localOff, active: true, provider: "local", download_bytes: 0 };
+
+it("turns off search by meaning and restarts", async () => {
+  let status: unknown = localOn;
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    enabled: () => {
+      status = { ...localOn, restart_required: true };
+      return Response.json({ restart_required: true });
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  const settings = await openSearchByMeaningSettings();
+  await fireEvent.click(await within(settings).findByRole("button", { name: "Turn off" }));
+  expect(await within(settings).findByText("Restarting")).toBeTruthy();
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true, when_idle: true }]));
+  expect(harness.localSwitches).toEqual([{ enabled: false }]);
+  expect(within(settings).queryByRole("button", { name: "Turn off" })).toBeNull();
+});
+
+it("keeps a failed Turn off's error without restarting", async () => {
+  const harness = searchWithMeaningOff({
+    status: () => localOn,
+    enabled: () => Response.json({ detail: "Couldn't save" }, { status: 500 }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const settings = await openSearchByMeaningSettings();
+  await fireEvent.click(await within(settings).findByRole("button", { name: "Turn off" }));
+  expect((await within(settings).findByRole("alert")).textContent).toBe("Couldn't save");
+  // A status read would report search still on and clear the error.
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(within(settings).getByRole("alert").textContent).toBe("Couldn't save");
+  expect(within(settings).getByRole("button", { name: "Turn off" })).toBeTruthy();
+  expect(harness.restarts).toEqual([]);
+});
+
+it("turns search by meaning back on from the search hint without setting it up again", async () => {
+  const turnedOff = {
+    ...localOff,
+    state: "off",
+    reason: "turned_off",
+    provider: "configured",
+    download_bytes: 0,
+  };
+  let status: unknown = turnedOff;
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    plan: () => {
+      throw new Error("Turn on must not plan a setup");
+    },
+    enabled: () => {
+      status = localSaved;
+      return Response.json({ restart_required: true });
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  const view = await meaningHint();
+  expect(
+    await within(view).findByText(/No\s+download\s+needed\. Turning it on restarts Docbank/),
+  ).toBeTruthy();
+  await fireEvent.click(await within(view).findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true, when_idle: true }]));
+  expect(harness.localSwitches).toEqual([{ enabled: true }]);
+  expect(harness.localSetups).toEqual([]);
+});
+
+it("offers Restart when a running import stops the automatic restart", async () => {
+  let status: unknown = localOff;
+  let restarts = 0;
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    apply: () => {
+      status = localSaved;
+      return Promise.resolve(Response.json(localPlan));
+    },
+    restart: () =>
+      ++restarts === 1
+        ? Response.json(
+            { code: "work_running", detail: "An import or export is running." },
+            { status: 409 },
+          )
+        : Response.json({ open_window: false }, { status: 202 }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText("An import or export is running.")).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Restart Docbank" }));
+  expect(
+    await within(hint).findByText("Restarting. Reload this page and sign in again."),
+  ).toBeTruthy();
+  expect(harness.restarts).toEqual([{ open_window: true, when_idle: true }, { open_window: true }]);
+});
+
+it("asks before setup can send files to a service the vault already uses", async () => {
+  const hop = (trust_boundary: string, ultimate_processor: string, endpoint: string) => ({
+    trust_boundary,
+    runtime_disclosure: { ultimate_processor, endpoint },
+  });
+  const harness = searchWithMeaningOff({
+    status: () => localOff,
+    plan: () => ({
+      ...localPlan,
+      flow: [
+        hop("hosted_provider", "Docling", "https://docling.example"),
+        hop("operator_network", "kit-embed", "managed://kit-embed/auto"),
+        hop("local_process", "docbank", "in-process"),
+      ],
+    }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  let dialog = await screen.findByRole("dialog", {
+    name: "Let Docbank use these services?",
+  });
+  expect(
+    within(dialog).getByText(
+      "This vault's setup also uses Docling (https://docling.example). " +
+        "Docbank can send your files and searches there.",
+    ),
+  ).toBeTruthy();
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  const again = await within(hint).findByRole("button", { name: "Turn on" });
+  expect(harness.localSetups).toHaveLength(0);
+
+  await fireEvent.click(again);
+  dialog = await screen.findByRole("dialog", {
+    name: "Let Docbank use these services?",
+  });
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+});
+
+it.each([false, true])("asks again when the download grew (refresh: %s)", async (refresh) => {
+  let status: unknown = { ...localOff, download_bytes: 0 };
+  let reads = 0;
+  let releasePlan: (plan: typeof localPlan) => void = () => {};
+  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
+  const harness = searchWithMeaningOff({
+    status: () => {
+      reads++;
+      return status;
+    },
+    plan: () => pendingPlan,
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
+  if (refresh) {
+    status = localOff;
+    await submitSearch("notes again");
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  }
+  releasePlan(localPlan);
+  const currentHint = await meaningHint();
+  await waitFor(() =>
+    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
+  );
+  expect(harness.localSetups).toHaveLength(0);
+  expect(
+    await within(currentHint).findByText(/Downloads 290 MB once\. Turning it on restarts Docbank/),
+  ).toBeTruthy();
+  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+});
+
+it("waits for the upload drawer to close before restarting after setup", async () => {
+  vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
+  let finishUpload!: () => void;
+  const uploadFile = vi.spyOn(VerifiedUploadChannel.prototype, "uploadFile").mockImplementation(
+    (_parent, file, hash) =>
+      new Promise((resolve) => {
+        finishUpload = () =>
+          resolve({
+            status: "added",
+            computed_hash: hash,
+            computed_size: file.size,
+            node: node(3, file.name, baseVersion) as Node,
+          });
+      }),
+  );
+  let status: unknown = localOff;
+  let finishSetup = () => {};
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    apply: () =>
+      new Promise((resolve) => {
+        finishSetup = () => {
+          status = localSaved;
+          resolve(Response.json(localPlan));
+        };
+      }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+
+  // Setup is still downloading: go back to the folder and upload into it.
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+  await fireEvent.click(await screen.findByRole("menuitem", { name: "Upload files" }));
+  const drawer = await screen.findByRole("dialog", {
+    name: "Upload documents",
+  });
+  await fireEvent.change(within(drawer).getByLabelText("Choose local files"), {
+    target: { files: [new File(["a"], "a.txt")] },
+  });
+  await fireEvent.click(within(drawer).getByRole("button", { name: "Upload 1 file" }));
+  await waitFor(() => expect(uploadFile).toHaveBeenCalled());
+  finishSetup();
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(harness.restarts).toEqual([]);
+
+  finishUpload();
+  await within(drawer).findByText("Added");
+  expect(harness.restarts).toEqual([]);
+  await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true, when_idle: true }]));
+});
 
 it("hides Turn on while a later search's read is pending", async () => {
   let release: () => void = () => {};
@@ -1506,40 +1770,6 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it.each([false, true])("asks again when setup size changes (refresh: %s)", async (refresh) => {
-  let status: unknown = { ...localOff, download_bytes: 0 };
-  let reads = 0;
-  let releasePlan: (plan: typeof localPlan) => void = () => {};
-  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
-  const harness = searchWithMeaningOff({
-    status: () => {
-      reads++;
-      return status;
-    },
-    plan: () => pendingPlan,
-  });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
-  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
-  if (refresh) {
-    status = localOff;
-    await submitSearch("notes again");
-    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
-  }
-  releasePlan(localPlan);
-  const currentHint = await meaningHint();
-  await waitFor(() =>
-    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
-  );
-  expect(harness.localSetups).toHaveLength(0);
-  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
-  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
-});
-
 it("shows the read error rather than Restart when no restart is pending and the re-read fails", async () => {
   let status: unknown = localSaved;
   searchWithMeaningOff({
@@ -1553,8 +1783,10 @@ it("shows the read error rather than Restart when no restart is pending and the 
   render(App);
   await submitSearch("notes");
   const hint = await meaningHint();
-  const restart = await within(hint).findByRole("button", { name: "Restart Docbank" });
-  status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+  const restart = await within(hint).findByRole("button", {
+    name: "Restart Docbank",
+  });
+  status = Response.json({ detail: "Daemon busy" }, { status: 503 });
   await fireEvent.click(restart);
   expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
@@ -1590,10 +1822,10 @@ it("keeps setup running across Settings visits", async () => {
   await closeSettings();
 
   status = localSaved;
-  applied(json(localPlan));
+  applied(Response.json(localPlan));
   await submitSearch("notes again");
   drawer = await openSearchByMeaningSettings();
-  expect(await within(drawer).findByText("Restart required")).toBeTruthy();
+  expect(await within(drawer).findByText("Restarting")).toBeTruthy();
   expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(1);
   await closeSettings();
@@ -1611,11 +1843,11 @@ it.each([
     apply: () => new Promise((resolve) => (applied = resolve)),
   });
   await turnOnAndClose();
-  applied(new Response(JSON.stringify({ detail: "Download failed" }), { status: 502 }));
+  applied(Response.json({ detail: "Download failed" }, { status: 502 }));
   let drawer = await openSearchByMeaning();
   expect((await within(drawer).findByRole("alert")).textContent).toBe("Download failed");
   expect(
-    await within(drawer).findByText("Downloads 290 MB once, shared by all Kenn apps"),
+    await within(drawer).findByText(/^Downloads 290 MB once, shared by all Kenn apps/),
   ).toBeTruthy();
   await closeSettings();
 
@@ -1630,10 +1862,8 @@ it("shows a failed status read in Settings after a failed setup", async () => {
   searchWithMeaningOff({
     status: () => status,
     apply: () => {
-      status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
-      return Promise.resolve(
-        new Response(JSON.stringify({ detail: "Download failed" }), { status: 502 }),
-      );
+      status = Response.json({ detail: "Daemon busy" }, { status: 503 });
+      return Promise.resolve(Response.json({ detail: "Download failed" }, { status: 502 }));
     },
   });
   render(App);
@@ -1644,26 +1874,20 @@ it("shows a failed status read in Settings after a failed setup", async () => {
   expect(await within(drawer).findByText("Download failed")).toBeTruthy();
 });
 
-it("keeps the restart step after setup when the first re-read fails", async () => {
+it("keeps the restart step after setup when the status read fails", async () => {
   let status: unknown = localOff;
-  searchWithMeaningOff({
-    status: () => status,
-    apply: () => {
-      status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
-      return Promise.resolve(json(localPlan));
-    },
-  });
+  searchWithMeaningOff({ status: () => status });
   render(App);
   await submitSearch("notes");
   let drawer = await openSearchByMeaning();
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
-  expect(await within(drawer).findByText("Restart required")).toBeTruthy();
+  expect(await within(drawer).findByText("Restarting")).toBeTruthy();
   await closeSettings();
 
-  status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+  status = Response.json({ detail: "Daemon busy" }, { status: 503 });
   drawer = await openSearchByMeaningSettings();
   expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
-  expect(within(drawer).getByText("Restart required")).toBeTruthy();
+  expect(within(drawer).getByText("Restarting")).toBeTruthy();
 });
 
 it.each(["reading status", "turning on"])(
@@ -1677,7 +1901,9 @@ it.each(["reading status", "turning on"])(
     await submitSearch("notes");
     if (step === "turning on")
       await fireEvent.click(
-        await within(await meaningHint()).findByRole("button", { name: "Turn on" }),
+        await within(await meaningHint()).findByRole("button", {
+          name: "Turn on",
+        }),
       );
     expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
@@ -1688,24 +1914,12 @@ it("reports a failed legacy GET fallback after a processing failure", async () =
   const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   const file = node(2, "fallback.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", []),
     baseSearchStatus: 500,
     legacySearchStatus: 500,
-    tagSearch: {
-      hits: [{ node: file, path: file.path, match: "name" }],
-      limit: 1000,
-      truncated: false,
-    },
+    tagSearch: nameHits(file),
   });
   render(App);
   await screen.findAllByText("fallback.txt");
@@ -1723,15 +1937,7 @@ it("reports a failed legacy GET fallback after a processing failure", async () =
 it("does not fall back to GET after a processing 401", async () => {
   const file = node(2, "unauthorized.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ],
+    profiles: [embeddingProfile],
     files: [file],
     baseReport: report("hybrid", []),
     baseSearchStatus: 401,
@@ -1749,15 +1955,7 @@ it("does not fall back to GET after a processing 401", async () => {
 it("ignores an aborted natural search completion", async () => {
   const file = node(2, "stale.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ],
+    profiles: [embeddingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "current excerpt")]),
     basePending: true,
@@ -1768,7 +1966,7 @@ it("ignores an aborted natural search completion", async () => {
   await waitFor(() => expect(harness.postBodies).toHaveLength(1));
   await submitSearch("new query");
   await screen.findByText("current excerpt");
-  harness.resolveBase(json(report("hybrid", [result(file, 1, "stale excerpt")])));
+  harness.resolveBase(Response.json(report("hybrid", [result(file, 1, "stale excerpt")])));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByText("stale excerpt")).toBeNull();
   const nameRequests = harness.fetchMock.mock.calls.filter(([input]) =>
@@ -1787,7 +1985,10 @@ it("shows why natural search controls could not load instead of the off hint", a
     profilesStatus: 503,
     files: [file],
     baseReport: report("lexical", []),
-    tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+    tagSearch: {
+      hits: [{ node: file, path: file.path, match: "content" }],
+      limit: 1000,
+    },
   };
   installHarness(options);
   render(App);
@@ -1809,15 +2010,7 @@ it.each([500, 401])(
     const good = node(2, "available.txt", baseVersion);
     const bad = node(3, "unavailable.txt", rerankedVersion);
     const harness = installHarness({
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: true,
-        },
-      ],
+      profiles: [rerankingProfile],
       files: [good, bad],
       nodeFailure: { id: bad.id, status },
       baseReport: report("hybrid", [
@@ -1833,6 +2026,9 @@ it.each([500, 401])(
     } else {
       await screen.findByText("available excerpt");
       expect(screen.queryByText("unavailable excerpt")).toBeNull();
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Some matching documents couldn't be loaded. Search again to retry.",
+      );
       expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
     }
     expect(harness.legacyCalls()).toBe(status === 401 ? 0 : 1);
@@ -1843,15 +2039,7 @@ it.each([500, 401])(
 it("reruns automatic search when reranking changes", async () => {
   const file = node(2, "report.txt", baseVersion);
   const options: HarnessOptions = {
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "auto excerpt")]),
   };
@@ -1861,11 +2049,20 @@ it("reruns automatic search when reranking changes", async () => {
   await submitSearch("annual report");
   await screen.findByText("auto excerpt");
   expect(harness.postBodies.at(-1)?.mode).toBe("hybrid");
-  options.rerankReport = report("hybrid", [result(file, 1, "reranked excerpt")], {
-    outcome: "applied",
-    candidate_count: 1,
+  options.rerankReport = rerankedReport(file, "reranked excerpt");
+
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  fetchMock.mockImplementation(async (input, init) => {
+    await held;
+    return original(input, init);
   });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
+  await waitFor(() => expect(screen.getByRole("status", { name: "Loading vault" })).toBeTruthy());
+  release();
+
   await screen.findByText("reranked excerpt");
   expect(harness.postBodies.at(-1)?.rerank).toBe(true);
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
@@ -1877,15 +2074,7 @@ it("preserves the chosen sort on a natural search refresh", async () => {
   const first = node(2, "zebra.txt", baseVersion);
   const second = node(3, "alpha.txt", rerankedVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ],
+    profiles: [embeddingProfile],
     files: [first, second],
     baseReport: report("hybrid", [
       result(first, 1, "first excerpt"),
@@ -1931,7 +2120,9 @@ it("reports explicit file opens and leaves navigation silent", async () => {
     ),
   );
   expect(action).not.toHaveBeenCalled();
-  await fireEvent.keyDown(document.querySelector('tr[data-node-id="4"]')!, { key: "Enter" });
+  await fireEvent.keyDown(document.querySelector('tr[data-node-id="4"]')!, {
+    key: "Enter",
+  });
   expect(action).toHaveBeenCalledOnce();
   expect(action).toHaveBeenCalledWith("short-lived", "document_opened");
   action.mockClear();
@@ -1950,15 +2141,7 @@ it("reports explicit file opens and leaves navigation silent", async () => {
 it("returns to automatic meaning search with the typed draft when plain words is selected", async () => {
   const file = node(2, "report.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: true,
-      },
-    ],
+    profiles: [rerankingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "report excerpt")]),
   });
@@ -1969,13 +2152,14 @@ it("returns to automatic meaning search with the typed draft when plain words is
   await fireEvent.click(screen.getByRole("combobox", { name: "Search syntax: Plain words" }));
   await fireEvent.click(screen.getByRole("option", { name: "Query syntax" }));
   await screen.findByRole("region", { name: "Frozen query results" });
-  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-    target: { value: "revised report" },
-  });
+  await draftSearch("revised report");
   await fireEvent.click(screen.getByRole("combobox", { name: "Search syntax: Query syntax" }));
   await fireEvent.click(screen.getByRole("option", { name: "Plain words" }));
   await waitFor(() =>
-    expect(harness.postBodies.at(-1)).toMatchObject({ mode: "hybrid", query: "revised report" }),
+    expect(harness.postBodies.at(-1)).toMatchObject({
+      mode: "hybrid",
+      query: "revised report",
+    }),
   );
 });
 
@@ -1985,15 +2169,7 @@ it.each(["previously displayed", "same"] as const)(
     const small = { ...node(2, "small.txt", baseVersion), size: 10 };
     const large = { ...node(3, "large.txt", rerankedVersion), size: 500 };
     const harness = installHarness({
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: false,
-        },
-      ],
+      profiles: [embeddingProfile],
       files: [small, large],
       baseReport: report("hybrid", [
         result(small, 1, "small excerpt"),
@@ -2021,20 +2197,19 @@ it.each(["previously displayed", "same"] as const)(
     await submitSearch("query B");
     await waitFor(() => expect(pendingSearch).toHaveBeenCalledOnce());
     const query = which === "previously displayed" ? "query A" : "query B";
-    await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-      target: { value: query },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-    await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
-    await fireEvent.click(screen.getByRole("option", { name: "Size" }));
-    await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
-    await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+    await draftSearch(query);
+    await draftDescendingSort("Size");
     await fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await act(async () => {
-      resolvePending(json(report("hybrid", [result(small, 1, "stale excerpt")])));
+      resolvePending(Response.json(report("hybrid", [result(small, 1, "stale excerpt")])));
       await pending;
     });
-    await waitFor(() => expect(harness.postBodies.at(-1)).toMatchObject({ mode: "hybrid", query }));
+    await waitFor(() =>
+      expect(harness.postBodies.at(-1)).toMatchObject({
+        mode: "hybrid",
+        query,
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull(),
     );
@@ -2045,9 +2220,7 @@ it.each(["previously displayed", "same"] as const)(
     await waitFor(() => {
       expect(screen.getByText("small excerpt")).toBeTruthy();
       expect(screen.queryByText("stale excerpt")).toBeNull();
-      expect(
-        (screen.getByRole("searchbox", { name: "Search documents" }) as HTMLInputElement).value,
-      ).toBe(query);
+      expect((searchBox() as HTMLInputElement).value).toBe(query);
       expect(screen.getByRole("columnheader", { name: "Size" }).getAttribute("aria-sort")).toBe(
         "descending",
       );
@@ -2062,15 +2235,7 @@ it.each(["unrun edit", "failed search"])(
   async (state) => {
     const file = node(2, "report.txt", baseVersion);
     const harness = installHarness({
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: false,
-        },
-      ],
+      profiles: [embeddingProfile],
       files: [file],
       baseReport: report("hybrid", [result(file, 1, "applied meaning result")]),
     });
@@ -2078,12 +2243,12 @@ it.each(["unrun edit", "failed search"])(
     harness.fetchMock.mockImplementation((input, init) => {
       if (String(input) === "/api/v1/workspace/queries")
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
+          Response.json(
+            {
               code: "snapshot_unavailable",
               detail: "query snapshot did not finish within its resource budget",
-            }),
-            { status: 503, headers: { "Content-Type": "application/json" } },
+            },
+            { status: 503 },
           ),
         );
       return fetch(input, init);
@@ -2095,18 +2260,14 @@ it.each(["unrun edit", "failed search"])(
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":10}' },
     });
-    await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-      target: { value: "unfinished draft" },
-    });
+    await draftSearch("unfinished draft");
     if (state === "failed search") {
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
       await screen.findAllByText("query snapshot did not finish within its resource budget");
     }
-    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await screen.findByText("applied meaning result");
-    expect(
-      (screen.getByRole("searchbox", { name: "Search documents" }) as HTMLInputElement).value,
-    ).toBe("annual report");
+    expect((searchBox() as HTMLInputElement).value).toBe("annual report");
     expect(harness.postBodies).toHaveLength(1);
     expect(location.hash).toBe("");
     await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
@@ -2120,15 +2281,7 @@ it.each(["unrun edit", "failed search"])(
 it("filtered search walkthrough reaches accepted results", async () => {
   const file = node(2, "report.txt", baseVersion);
   const harness = installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ],
+    profiles: [embeddingProfile],
     files: [file],
     snapshotRows: [
       {
@@ -2162,7 +2315,9 @@ it("filtered search walkthrough reaches accepted results", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull(),
   );
-  const results = await screen.findByRole("region", { name: "Frozen query results" });
+  const results = await screen.findByRole("region", {
+    name: "Frozen query results",
+  });
   expect(within(results).getByText("report.txt")).toBeTruthy();
   expect(await screen.findByText("Filters search names and text only.")).toBeTruthy();
   expect(
@@ -2174,7 +2329,10 @@ it("filtered search walkthrough reaches accepted results", async () => {
   });
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await waitFor(() => expect(harness.postBodies).toHaveLength(2));
-  expect(harness.postBodies[1]).toMatchObject({ mode: "hybrid", query: "annual report" });
+  expect(harness.postBodies[1]).toMatchObject({
+    mode: "hybrid",
+    query: "annual report",
+  });
   await screen.findByText("report excerpt");
   expect(screen.queryByRole("region", { name: "Frozen query results" })).toBeNull();
   expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull();
@@ -2192,15 +2350,7 @@ it.each([
     const small = { ...node(2, "small.txt", baseVersion), size: 10 };
     const large = { ...node(3, "large.txt", rerankedVersion), size: 500 };
     const harness = installHarness({
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: true,
-        },
-      ],
+      profiles: [rerankingProfile],
       files: [small, large],
       baseReport: report("hybrid", [
         result(small, 1, "small excerpt"),
@@ -2212,24 +2362,21 @@ it.each([
     await submitSearch("first search");
     await screen.findByText("small excerpt");
     await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
-    await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-      target: { value: "second search" },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-    await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
-    await fireEvent.click(screen.getByRole("option", { name: "Size" }));
-    await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
-    await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+    await draftSearch("second search");
+    await draftDescendingSort("Size");
     if (submission === "Advanced")
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
     else {
-      await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-      await fireEvent.submit(
-        screen.getByRole("searchbox", { name: "Search documents" }).closest("form")!,
-      );
+      await fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await fireEvent.submit(searchBox().closest("form")!);
     }
     await waitFor(() =>
-      expect(harness.postBodies.at(-1)).toMatchObject({ query: "second search", rerank: true }),
+      expect(harness.postBodies.at(-1)).toMatchObject({
+        query: "second search",
+        rerank: true,
+      }),
     );
     expect(screen.getByRole("columnheader", { name: "Size" }).getAttribute("aria-sort")).toBe(
       "descending",
@@ -2244,12 +2391,15 @@ it.each([
     if (superseded) {
       await submitSearch("newer search");
       await waitFor(() =>
-        expect(harness.postBodies.at(-1)).toMatchObject({ query: "newer search", rerank: true }),
+        expect(harness.postBodies.at(-1)).toMatchObject({
+          query: "newer search",
+          rerank: true,
+        }),
       );
     }
     await fireEvent.click(screen.getByRole("button", { name: "Document" }));
     harness.resolveRerank(
-      json(
+      Response.json(
         report(
           "hybrid",
           [result(small, 1, "reranked excerpt"), result(large, 2, "large excerpt")],
@@ -2269,33 +2419,19 @@ it.each(["Advanced", "top bar"])(
   async (submission) => {
     const older = node(3, "older.txt", rerankedVersion);
     const harness = installHarness({
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: false,
-        },
-      ],
+      profiles: [embeddingProfile],
       files: [older],
       baseReport: report("hybrid", [result(older, 1, "ranked excerpt")]),
     });
     render(App);
     await submitSearch("annual report");
     await screen.findByText("ranked excerpt");
-    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-    await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
-    await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
-    await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
-    await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+    await draftDescendingSort("Document date");
     if (submission === "Advanced") {
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
     } else {
       await fireEvent.keyDown(window, { key: "Escape" });
-      await fireEvent.submit(
-        screen.getByRole("searchbox", { name: "Search documents" }).closest("form")!,
-      );
+      await fireEvent.submit(searchBox().closest("form")!);
     }
     await screen.findByRole("region", { name: "Frozen query results" });
     const calls = harness.fetchMock.mock.calls.filter(
@@ -2315,15 +2451,7 @@ it.each(["top bar", "Advanced"])(
   "retains the sort draft after a failed search from %s",
   async (entry) => {
     const options = {
-      profiles: [
-        {
-          name: "private",
-          fingerprint: "a".repeat(64),
-          rendition: true,
-          embedding_bindings: ["embed"],
-          reranking_available: false,
-        },
-      ],
+      profiles: [embeddingProfile],
       files: [node(2, "report.txt", baseVersion)],
       baseReport: report("hybrid", [
         result(node(2, "report.txt", baseVersion), 1, "report excerpt"),
@@ -2337,9 +2465,7 @@ it.each(["top bar", "Advanced"])(
     await screen.findByText("report excerpt");
     options.baseSearchStatus = 500;
     options.legacySearchStatus = 500;
-    await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
-      target: { value: "annual report" },
-    });
+    await draftSearch("annual report");
     await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Sort by: Path" }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
@@ -2379,7 +2505,7 @@ it("keeps the applied query and unapplied draft when the inspector removes the a
       removed = true;
       tagSearch.hits = [];
       return Promise.resolve(
-        json({
+        Response.json({
           node: { ...file, revision: 2 },
           tag: { ...tag, revision: 2, assignment_count: 0 },
           changed: true,
@@ -2388,7 +2514,12 @@ it("keeps the applied query and unapplied draft when the inspector removes the a
     }
     if (url.startsWith("/api/v1/nodes/2/tags?"))
       return Promise.resolve(
-        json({ items: removed ? [] : [tag], total: removed ? 0 : 1, limit: 1000, offset: 0 }),
+        Response.json({
+          items: removed ? [] : [tag],
+          total: removed ? 0 : 1,
+          limit: 1000,
+          offset: 0,
+        }),
       );
     return fetch(input, init);
   });
@@ -2401,10 +2532,12 @@ it("keeps the applied query and unapplied draft when the inspector removes the a
   await submitSearch("annual report");
   await screen.findByText("Search results");
   await screen.findByRole("button", { name: "Manage" });
-  const search = screen.getByRole("searchbox", { name: "Search documents" });
+  const search = searchBox();
   await fireEvent.input(search, { target: { value: "unfinished draft" } });
   await fireEvent.click(screen.getByRole("button", { name: "Manage" }));
-  const dialog = await screen.findByRole("dialog", { name: "Manage tags for report.txt" });
+  const dialog = await screen.findByRole("dialog", {
+    name: "Manage tags for report.txt",
+  });
   await fireEvent.click(await within(dialog).findByRole("button", { name: "Remove tag reviewed" }));
   await waitFor(() => expect(harness.legacyCalls()).toBe(2));
   const requests = harness.fetchMock.mock.calls.filter(([url]) =>
@@ -2421,21 +2554,14 @@ it.each(["names", "meaning", "frozen"])(
   async (mode) => {
     const file = node(2, "report.txt", baseVersion);
     const harness = installHarness({
-      profiles:
-        mode === "meaning"
-          ? [
-              {
-                name: "private",
-                fingerprint: "a".repeat(64),
-                rendition: true,
-                embedding_bindings: ["embed"],
-                reranking_available: false,
-              },
-            ]
-          : [],
+      profiles: mode === "meaning" ? [embeddingProfile] : [],
       files: [file],
       baseReport: report("hybrid", [result(file, 1, "report excerpt")]),
-      tagSearch: { hits: [{ node: file, path: file.path }], limit: 1000, truncated: false },
+      tagSearch: {
+        hits: [{ node: file, path: file.path }],
+        limit: 1000,
+        truncated: false,
+      },
       snapshotRows: [
         {
           node_id: file.id,
@@ -2458,8 +2584,15 @@ it.each(["names", "meaning", "frozen"])(
     harness.fetchMock.mockImplementation((input, init) => {
       const url = String(input);
       if (url === "/api/v1/nodes/2/trash")
-        return Promise.resolve(json({ ...file, revision: 2, trashed_at: "2026-09-21T01:00:00Z" }));
-      if (url === "/api/v1/nodes/2/restore") return Promise.resolve(json({ ...file, revision: 3 }));
+        return Promise.resolve(
+          Response.json({
+            ...file,
+            revision: 2,
+            trashed_at: "2026-09-21T01:00:00Z",
+          }),
+        );
+      if (url === "/api/v1/nodes/2/restore")
+        return Promise.resolve(Response.json({ ...file, revision: 3 }));
       return fetch(input, init);
     });
     render(App);
@@ -2475,13 +2608,15 @@ it.each(["names", "meaning", "frozen"])(
       await screen.findByRole("region", { name: "Frozen query results" });
     }
     await screen.findByRole("button", { name: "Move to trash" });
-    const search = screen.getByRole("searchbox", { name: "Search documents" });
+    const search = searchBox();
     await fireEvent.input(search, { target: { value: "unfinished draft" } });
     await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":' },
     });
-    await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
     for (const [action, count] of [
       ["Move to trash", 2],
       ["Undo", 3],
@@ -2501,7 +2636,10 @@ it.each(["names", "meaning", "frozen"])(
       if (mode === "frozen") {
         const queries = frozenRequests().map(([, init]) => JSON.parse(String(init?.body)).query);
         expect(queries.at(-1)).toEqual(queries[0]);
-        expect(queries.at(-1)).toMatchObject({ text: "annual report", filters: { size_min: 10 } });
+        expect(queries.at(-1)).toMatchObject({
+          text: "annual report",
+          filters: { size_min: 10 },
+        });
         expect(screen.getByRole("region", { name: "Frozen query results" })).toBeTruthy();
       } else if (mode === "meaning") expect(harness.postBodies.at(-1)?.query).toBe("annual report");
       else {
@@ -2517,7 +2655,9 @@ it.each(["names", "meaning", "frozen"])(
       expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe(
         '{"size_min":',
       );
-      await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
     }
   },
 );
@@ -2539,7 +2679,13 @@ it.each([
 ])("shows the validity reason for %j", async (validity, reason, title) => {
   const file = node(2, "lease-2024.pdf", baseVersion);
   installHarness({
-    profiles: [{ name: "private", fingerprint: "a".repeat(64), embedding_bindings: ["embed"] }],
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        embedding_bindings: ["embed"],
+      },
+    ],
     files: [file],
     baseReport: report("hybrid", [{ ...result(file, 1, "renewal excerpt"), validity }]),
   });
@@ -2587,26 +2733,16 @@ it("records an empty natural search once and skips refreshes", async () => {
 it("keeps a Sort by change run as a ranked search from the search box", async () => {
   const file = node(2, "report.txt", baseVersion);
   installHarness({
-    profiles: [
-      {
-        name: "private",
-        fingerprint: "a".repeat(64),
-        rendition: true,
-        embedding_bindings: ["embed"],
-        reranking_available: false,
-      },
-    ],
+    profiles: [embeddingProfile],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "ranked excerpt")]),
   });
   render(App);
-  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  const input = await screen.findByRole("searchbox", {
+    name: "Search documents",
+  });
   await fireEvent.input(input, { target: { value: "annual report" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
-  await fireEvent.click(screen.getByRole("option", { name: "Size" }));
-  await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
-  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+  await draftDescendingSort("Size");
   await fireEvent.keyDown(window, { key: "Escape" });
   await fireEvent.submit(input.closest("form")!);
   await screen.findByText("ranked excerpt");

@@ -9,7 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // QueryPayload preserves raw JSON until the strict shared QueryV1 codec reads
@@ -72,7 +72,7 @@ type SearchHighlightPreview struct {
 
 func browserRoleSearchScope(ctx context.Context) context.Context {
 	if browserSessionRequest(ctx) {
-		return store.WithSafeRoleSearch(ctx)
+		return querystore.WithSafeRoleSearch(ctx)
 	}
 	return ctx
 }
@@ -97,12 +97,8 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 			if problem := dateQueryError(err); problem != nil {
 				return nil, problem
 			}
-			if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-				problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
-				if positioned.End > positioned.Offset {
-					problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
-				}
-				return nil, problem
+			if _, ok := errors.AsType[*query.ExpressionError](err); ok {
+				return nil, workspaceQueryError(err)
 			}
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not compile query")
 		}
@@ -138,12 +134,8 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 			if problem := dateQueryError(err); problem != nil {
 				return nil, problem
 			}
-			if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-				problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
-				if positioned.End > positioned.Offset {
-					problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
-				}
-				return nil, problem
+			if _, ok := errors.AsType[*query.ExpressionError](err); ok {
+				return nil, workspaceQueryError(err)
 			}
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not compile query highlights")
 		}
@@ -172,9 +164,9 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 	}, func(_ context.Context, in *struct {
 		Q string `query:"q" maxLength:"131072"`
 	}) (*struct{ Body SearchHighlightPreview }, error) {
-		terms := store.SearchRequiredTerms(in.Q)
+		terms := querystore.SearchRequiredTerms(in.Q)
 		for i, term := range terms {
-			terms[i] = strings.Trim(term, `"“”„`)
+			terms[i] = strings.Trim(term, `"“”„«»`)
 		}
 		return &struct{ Body SearchHighlightPreview }{
 			Body: SearchHighlightPreview{Terms: query.BoundedHighlightTerms(terms)},

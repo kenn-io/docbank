@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -16,7 +16,8 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const (
@@ -60,6 +61,8 @@ type documentSearchCLIOptions struct {
 	Agent             bool
 }
 
+var searchVault vaultFlags
+
 var searchCmd = &cobra.Command{
 	Example: `  docbank search invoice 2026 --agent
   docbank search merger plan --under /cases/acme --json
@@ -70,11 +73,22 @@ var searchCmd = &cobra.Command{
 	Use:     "search [<query>...]",
 	Short:   "Find files and folders by name, text, tag, type, folder, or date",
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		if cmd.Flags().Changed("under") && searchUnder == "" {
-			return usageError(errors.New("--under must not be empty"))
+		if err := rejectBlankFilters(cmd, "tag", "mime-type", "under", "modified-since",
+			"modified-before", "as-of", "pdf-filter", "version"); err != nil {
+			return err
 		}
 		if searchAgent && searchJSON {
 			return usageError(errors.New("--agent and --json are mutually exclusive"))
+		}
+		if err := searchVault.validate(); err != nil {
+			return err
+		}
+		if searchVault.provider != "" {
+			for _, flag := range hostedSearchFlags {
+				if cmd.Flags().Changed(flag) {
+					return usageError(fmt.Errorf("--%s searches only the vault on this computer; remove it or --provider", flag))
+				}
+			}
 		}
 		if searchAsOf != "" {
 			if err := document.ValidateDate(searchAsOf); err != nil {
@@ -116,7 +130,7 @@ var searchCmd = &cobra.Command{
 			if searchVersion != "" && !daemonconn.IsCanonicalUUIDv4(searchVersion) {
 				return usageError(errors.New("--version must be a canonical UUIDv4"))
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
+			c, err := ensureReadyVault(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -144,7 +158,7 @@ var searchCmd = &cobra.Command{
 			if err := validateDocumentSearchOptions(strings.Join(args, " "), options); err != nil {
 				return err
 			}
-			c, err := daemonconn.Ensure(cmd.Context())
+			c, err := ensureReadyVault(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
@@ -153,20 +167,20 @@ var searchCmd = &cobra.Command{
 		if searchLimit < 1 || searchLimit > maxSearchLimit {
 			return usageError(fmt.Errorf("--limit must be between 1 and %d", maxSearchLimit))
 		}
-		mimeType, err := store.NormalizeSearchMIMEType(searchMIME)
+		mimeType, err := querystore.NormalizeSearchMIMEType(searchMIME)
 		if err != nil {
 			return usageError(err)
 		}
-		modifiedSince, modifiedBefore, err := store.NormalizeSearchTimeBounds(
+		modifiedSince, modifiedBefore, err := querystore.NormalizeSearchTimeBounds(
 			searchSince, searchBefore,
 		)
 		if err != nil {
 			return usageError(err)
 		}
-		if searchTag == "" && store.SearchNeedsQuery(strings.Join(args, " "), store.SearchOptions{
+		if searchTag == "" && querystore.SearchNeedsQuery(strings.Join(args, " "), querystore.SearchOptions{
 			PDFFilter: searchPDFFilter, MIMEType: mimeType, ModifiedSince: modifiedSince, ModifiedBefore: modifiedBefore,
 		}) {
-			return withHint(usageError(store.ErrSearchQueryRequired), searchQueryHint)
+			return withHint(usageError(querystore.ErrSearchQueryRequired), searchQueryHint)
 		}
 		var underSelector nodeSelector
 		if searchUnder != "" {
@@ -175,7 +189,14 @@ var searchCmd = &cobra.Command{
 				return err
 			}
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		if searchVault.provider != "" {
+			return runHostedSearch(cmd, strings.Join(args, " "), daemonconn.SearchOptions{
+				PDFFilter: searchPDFFilter, SourcePresent: searchSourcePresent, Fuzzy: searchFuzzy,
+				MIMEType: mimeType, ModifiedSince: modifiedSince, ModifiedBefore: modifiedBefore,
+				UnderNodeID: underSelector.id, UnderPath: underSelector.path,
+			})
+		}
+		c, err := ensureReadyVault(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
@@ -258,7 +279,7 @@ var searchCmd = &cobra.Command{
 					}
 					if rep.Fuzzy != nil {
 						receipt.RequestedMode = "fuzzy"
-						if rep.Fuzzy.Status != store.FuzzyStatusNotRun {
+						if rep.Fuzzy.Status != querystore.FuzzyStatusNotRun {
 							receipt.ActualMode = "fuzzy"
 						}
 					}
@@ -288,7 +309,7 @@ var searchCmd = &cobra.Command{
 			}
 			scoped := opts.SourcePresent || opts.PDFFilter != "" || opts.TagID != "" ||
 				opts.MIMEType != "" || opts.UnderNodeID != 0 || opts.UnderPath != "" || opts.ModifiedSince != "" || opts.ModifiedBefore != ""
-			fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != store.FuzzyStatusNotRun)
+			fuzzyRan := opts.Fuzzy && (rep.Fuzzy == nil || rep.Fuzzy.Status != querystore.FuzzyStatusNotRun)
 			hints = emptySearchHints(query, coverage, automatic.report == nil, scoped, fuzzyRan)
 		}
 		defer func() {
@@ -312,12 +333,38 @@ var searchCmd = &cobra.Command{
 	},
 }
 
+func runHostedSearch(cmd *cobra.Command, query string, opts daemonconn.SearchOptions) error {
+	c, err := searchVault.connect(cmd.Context())
+	if err != nil {
+		return err
+	}
+	return searchHostedVault(cmd, c, query, searchLimit, opts)
+}
+
+// searchHostedVault searches a hosted vault's names and text. The query stays out
+// of this computer's record of searches that found nothing.
+func searchHostedVault(cmd *cobra.Command, c *daemonconn.Connection, query string, limit int, opts daemonconn.SearchOptions) error {
+	rep, err := c.SearchWithOptions(cmd.Context(), query, limit, opts)
+	if err != nil {
+		return err
+	}
+	if searchJSON {
+		return writeCLIJSON(cmd.OutOrStdout(), lexicalSearchJSON{SearchReport: rep})
+	}
+	if searchAgent {
+		return writeLexicalSearchAgent(cmd, query, rep, automaticSearchOutcome{})
+	}
+	return writeSearchReport(cmd, rep, "", opts.UnderPath)
+}
+
 func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underPath string) error {
-	if rep.Fuzzy != nil && rep.Fuzzy.Status != store.FuzzyStatusComplete {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); "+
-			"use a more specific ASCII query or --under; "+
-			"increase --limit if ordinary hits filled the page\n",
-			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "))
+	if rep.Fuzzy != nil && rep.Fuzzy.Status != querystore.FuzzyStatusComplete {
+		advice := "use a more specific ASCII query or --under"
+		if rep.Limit < maxSearchLimit {
+			advice += "; increase --limit if ordinary hits filled the page"
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); %s\n",
+			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "), advice)
 		if err != nil {
 			return fmt.Errorf("writing fuzzy coverage: %w", err)
 		}
@@ -349,13 +396,7 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		}
 		return nil
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "SELECTOR\tMATCH\tPATH")
-	for _, h := range rep.Hits {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-			formatNodeSelector(h.Node.ID), h.Match, h.Path)
-	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), searchHitRows(rep.Hits)); err != nil {
 		return fmt.Errorf("writing search results: %w", err)
 	}
 	if rep.Truncated {
@@ -363,11 +404,23 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		if rep.Limit == 1 {
 			noun = "result"
 		}
+		advice := "increase --limit to see more"
+		if rep.Limit >= maxSearchLimit {
+			advice = "narrow the query to see the rest"
+		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"more than %d %s; showing the first %d (increase --limit to see more)\n",
-			rep.Limit, noun, rep.Limit)
+			"more than %d %s; showing the first %d (%s)\n",
+			rep.Limit, noun, rep.Limit, advice)
 	}
 	return nil
+}
+
+func searchHitRows(hits []api.SearchHit) [][]string {
+	rows := [][]string{{"SELECTOR", "MATCH", "PATH"}}
+	for _, hit := range hits {
+		rows = append(rows, []string{formatNodeSelector(hit.Node.ID), hit.Match, displayName(hit.Path)})
+	}
+	return rows
 }
 
 func documentSearchFlagsChanged(cmd *cobra.Command) bool {
@@ -449,12 +502,11 @@ func writeSimilarSearchReport(cmd *cobra.Command, report api.DocumentSimilarRepo
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no similar documents among the selected document versions")
 		return nil
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tDUPLICATES\tPATH")
+	rows := [][]string{{"RANK", "SCORE", "SELECTOR", "VERSION", "DUPLICATES", "PATH"}}
 	for _, result := range report.Results {
-		_, _ = fmt.Fprintf(w, "%d\t%.6g\tid:%d\t%s\t%d\t%s\n", result.Rank, result.Score, result.NodeID, result.ContentVersionID, result.DuplicateCount, result.Path)
+		rows = append(rows, []string{strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID), result.ContentVersionID, strconv.Itoa(result.DuplicateCount), displayName(result.Path)})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 		return fmt.Errorf("writing similar results: %w", err)
 	}
 	if report.Truncated {
@@ -611,7 +663,7 @@ func selectDocumentSearchBinding(mode, requested string, bindings []string) (str
 		return "", errors.New("--binding is required because this profile has multiple embedding bindings")
 	}
 	if mode == "semantic" || mode == "hybrid" {
-		return "", errors.New("selected profile has no embedding binding for semantic search")
+		return "", errors.New("search by meaning is off or not set up for this profile")
 	}
 	return "", nil
 }
@@ -633,13 +685,19 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		}
 	}
 	if len(report.Results) > 0 {
-		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
+		rows := [][]string{{"RANK", "SCORE", "SELECTOR", "VERSION", "PATH", "EXCERPT"}}
 		for _, result := range report.Results {
-			_, _ = fmt.Fprintf(w, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
-				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path+documentValidityReason(result), result.Excerpt)
+			// An excerpt keeps its own tabs and lines; no other value may add a column.
+			excerpt := strings.Split(strings.ReplaceAll(result.Excerpt, "\f", "\n"), "\n")
+			rows = append(rows, append([]string{
+				strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID),
+				result.ContentVersionID, displayName(result.Path) + documentValidityReason(result),
+			}, strings.Split(excerpt[0], "\t")...))
+			for _, line := range excerpt[1:] {
+				rows = append(rows, strings.Split(line, "\t"))
+			}
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(out, rows); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
 		}
 	}
@@ -691,23 +749,19 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 	if separate {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 	}
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "SELECTOR\tMATCH\tPATH")
-	for _, hit := range folders {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", formatNodeSelector(hit.Node.ID), hit.Match, hit.Path)
-	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(cmd.OutOrStdout(), searchHitRows(folders)); err != nil {
 		return fmt.Errorf("writing folder search results: %w", err)
 	}
 	return nil
 }
 
 func init() {
+	searchVault.register(searchCmd)
 	searchCmd.Flags().StringVar(&searchPDFFilter, "pdf-filter", "", "e.g. pdf_has_javascript:true")
 	searchCmd.Flags().BoolVar(&searchSourcePresent, "source-present", false, "exclude files whose watched source is missing")
 	searchCmd.Flags().StringVar(&searchAsOf, "as-of", "", "evaluate validity on YYYY-MM-DD")
-	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find files similar to stored embedding of id:N or /path")
-	searchCmd.Flags().StringVar(&searchVersion, "version", "", "exact current source version for --similar-to")
+	searchCmd.Flags().StringVar(&searchSimilarTo, "similar-to", "", "find files similar to id:N or /path")
+	searchCmd.Flags().StringVar(&searchVersion, "version", "", "source version for --similar-to")
 	searchCmd.Flags().IntVar(&searchLimit, "limit", defaultSearchLimit,
 		"maximum results (1-1000)")
 	searchCmd.Flags().StringVar(&searchTag, "tag", "",
@@ -723,17 +777,17 @@ func init() {
 	searchCmd.Flags().StringVar(&searchMode, "mode", "",
 		"lexical, semantic, hybrid, or auto")
 	searchCmd.Flags().StringVar(&searchProfile, "profile", "",
-		"executable processing profile for --mode search")
+		"processing profile for --mode search")
 	searchCmd.Flags().StringVar(&searchBinding, "binding", "",
 		"embedding binding for semantic or hybrid search")
 	searchCmd.Flags().StringSliceVar(&searchSourceVersions, "source-version", nil,
-		"search only these document version UUIDs (repeatable)")
+		"search only these version UUIDs (repeatable)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false,
-		"show bounded retrieval stages (no raw vectors)")
+		"show bounded retrieval stages")
 	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,
-		"rerank source-fenced processing search results")
-	searchCmd.Flags().BoolVar(&searchAgent, "agent", false, "print concise agent-readable text")
-	searchCmd.Flags().BoolVar(&searchFuzzy, "fuzzy", false, "append bounded ASCII name/path typo matches (max 1 typo)")
+		"rerank processing search results")
+	searchCmd.Flags().BoolVar(&searchAgent, "agent", false, "print agent-readable text")
+	searchCmd.Flags().BoolVar(&searchFuzzy, "fuzzy", false, "append ASCII name/path typo matches (max 1 typo)")
 	searchCmd.Flags().BoolVar(&searchJSON, "json", false, "print JSON to stdout")
 	rootCmd.AddCommand(searchCmd)
 }

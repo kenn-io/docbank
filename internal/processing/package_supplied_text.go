@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,19 +20,29 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
 
+// Media types the format catalog omits still name these families.
+var topLevelEvidenceFamilies = map[string]string{"audio": "audio", "image": "image", "video": "video"}
+
+// errSuppliedTextUnindexed marks a sender text file that cannot be indexed.
+// The import keeps the file and lists it as a gap.
+var errSuppliedTextUnindexed = errors.New("text not indexed")
+
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
 // as both source and text; a native and its supplied text retain separate
 // immutable versions. Publication decodes the text without extracting the source.
 func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
-	packageID, occurrenceID string, sourceVersion, textVersion store.ContentVersion, encoding string,
+	packageID, occurrenceID string, sourceVersion, textVersion corestore.ContentVersion, encoding string,
 ) (string, error) {
 	if catalog == nil || blobs == nil {
 		return "", errors.New("supplied-text publication requires catalog and blob stores")
@@ -56,25 +67,9 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", fmt.Errorf("invalid native media type: %w", err)
 	}
-	var family, filename string
-	switch mediaType {
-	case "application/pdf":
-		family, filename = "pdf", "source.pdf"
-	case "image/tiff":
-		family, filename = "image", "source.tiff"
-	case "text/plain":
-		family, filename = "text", "source.txt"
-	case "application/json":
-		family, filename = "structured", "source.json"
-	default:
-		return "", fmt.Errorf("unsupported native media type %q for supplied text", mediaType)
-	}
-	decode, err := loadfile.Decoder(encoding)
-	if err != nil {
-		return "", err
-	}
+	family := suppliedTextNativeFormat(mediaType)
 	if sealedText.Size > packageSuppliedTextMaxBytes {
-		return "", errors.New("supplied text exceeds publication limit")
+		return "", fmt.Errorf("%w: file is larger than 4 MiB", errSuppliedTextUnindexed)
 	}
 	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
 	if err != nil {
@@ -83,12 +78,35 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if size != sealedText.Size {
 		return "", errors.Join(errors.New("supplied-text bytes differ from sealed version"), stream.Close())
 	}
-	decoded, readErr := io.ReadAll(io.LimitReader(decode(stream), packageSuppliedTextMaxBytes+1))
+	raw, readErr := io.ReadAll(io.LimitReader(stream, packageSuppliedTextMaxBytes+1))
 	if err := errors.Join(readErr, stream.Close()); err != nil {
 		return "", err
 	}
-	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
-		return "", errors.New("supplied text is empty or exceeds publication limit")
+	file := io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
+	encoding, err = loadfile.FileEncoding(encoding, file)
+	if errors.Is(err, loadfile.ErrMalformedInput) {
+		return "", fmt.Errorf("%w: its encoding could not be read", errSuppliedTextUnindexed)
+	}
+	if err != nil {
+		return "", err
+	}
+	decode, err := loadfile.Decoder(encoding)
+	if err != nil {
+		return "", err
+	}
+	decoded, err := io.ReadAll(io.LimitReader(decode(file), packageSuppliedTextMaxBytes+1))
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case strings.TrimSpace(string(decoded)) == "":
+		return "", fmt.Errorf("%w: file is empty", errSuppliedTextUnindexed)
+	case len(decoded) > packageSuppliedTextMaxBytes:
+		return "", fmt.Errorf("%w: text is larger than 4 MiB", errSuppliedTextUnindexed)
+	case bytes.IndexByte(decoded, 0) >= 0:
+		return "", fmt.Errorf("%w: file holds NUL bytes, so it is not plain text", errSuppliedTextUnindexed)
+	case sealedSource.Size == 0:
+		return "", fmt.Errorf("%w: the original file is empty", errSuppliedTextUnindexed)
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {
@@ -103,9 +121,11 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", err
 	}
-	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{Source: packageSuppliedSource{
-		digest: sealedSource.BlobHash, text: string(decoded),
-	}, SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes})
+	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{
+		NativeFormat:  document.RenditionFormatCapability{MediaFamily: family, MediaType: mediaType, InputKind: document.RenditionInputOriginalFile},
+		Source:        packageSuppliedSource{provider: "package", digest: sealedSource.BlobHash, text: string(decoded)},
+		SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -120,26 +140,26 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 			return "", generationErr
 		}
 		return generation.ID, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if !errors.Is(err, corestore.ErrNotFound) {
 		return "", err
 	}
 	for range 3 {
-		generation, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
-			sealedSource, family, mediaType, filename, binding)
-		if !errors.Is(publishErr, store.ErrLexicalGenerationStale) {
-			return generation, publishErr
+		published, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
+			sealedSource, family, mediaType, binding, false)
+		if !errors.Is(publishErr, photostore.ErrLexicalGenerationStale) {
+			return published.LexicalGeneration.ID, publishErr
 		}
 	}
-	return "", store.ErrLexicalGenerationStale
+	return "", photostore.ErrLexicalGenerationStale
 }
 
-type packageSuppliedSource struct{ digest, text string }
+type packageSuppliedSource struct{ provider, digest, text string }
 
 func (s packageSuppliedSource) SuppliedText(_ context.Context, digest string) (document.SuppliedText, error) {
 	if digest != s.digest {
 		return document.SuppliedText{}, errors.New("supplied-text source digest differs from sealed native")
 	}
-	return document.SuppliedText{Provider: "package", Text: s.text}, nil
+	return document.SuppliedText{Provider: s.provider, Text: s.text}, nil
 }
 
 type packageSuppliedUpload struct {
@@ -152,24 +172,24 @@ func (u *packageSuppliedUpload) Metadata() document.AuthorizedUploadMetadata { r
 
 func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	provider *plaintext.SuppliedTextProvider, profileValue document.ProcessingProfileV1,
-	profile store.ProcessingProfileRecord, source store.ContentVersion,
-	family, mediaType, filename, binding string,
-) (string, error) {
+	profile processingstore.ProcessingProfileRecord, source corestore.ContentVersion,
+	family, mediaType, binding string, enveloped bool,
+) (PublishedRendition, error) {
 	stream, size, err := blobs.OpenStreamContext(ctx, source.BlobHash)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
 	if size != source.Size {
-		return "", errors.Join(errors.New("native bytes differ from sealed version"), stream.Close())
+		return PublishedRendition{}, errors.Join(errors.New("native bytes differ from sealed version"), stream.Close())
 	}
 	metadata := document.AuthorizedUploadMetadata{
-		Filename: filename, MediaFamily: family, MediaType: mediaType,
+		Filename: "source", MediaFamily: family, MediaType: mediaType,
 		ByteLength: source.Size, SHA256: source.BlobHash,
 		CapabilityRecordChecksum: renditionBytesSHA256([]byte("package-supplied-text-capability/v1\x00" + binding)),
 		ProviderMetadataChecksum: renditionBytesSHA256([]byte("package-supplied-text-metadata/v1\x00" + binding)),
 		InputKind:                document.RenditionInputOriginalFile, InputBinding: binding,
 	}
-	at := store.Now().UTC()
+	at := corestore.Now().UTC()
 	descriptor := provider.Descriptor()
 	authorization := document.RenditionAuthorization{
 		ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint,
@@ -188,33 +208,32 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	result, err := document.RenderRendition(ctx, provider,
 		&packageSuppliedUpload{ReadCloser: stream, metadata: metadata}, authorization)
 	if err != nil {
-		return "", err
+		if enveloped && ctx.Err() == nil {
+			return PublishedRendition{}, fmt.Errorf("%w: stored text and evidence exceed the %d-byte limit after encoding", ErrInvalidSuppliedText, authorization.MaxTotalResultBytes)
+		}
+		return PublishedRendition{}, err
 	}
 	evidencePolicy, renditionPolicy, err := document.RenditionExecutionPoliciesForProfileV1(profileValue)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":1,"role":"structured_evidence"}],"version":1}`)
 	staged, err := stagePackageSuppliedText(catalog, profile, source, result,
-		authorization, evidencePolicy, renditionPolicy, policy, at)
+		authorization, evidencePolicy, renditionPolicy, policy, at, enveloped)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
 	publisher, err := NewArtifactPublisher(catalog, blobs)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
-	published, err := publisher.PublishRendition(ctx, staged)
-	if err != nil {
-		return "", err
-	}
-	return published.LexicalGeneration.ID, nil
+	return publisher.PublishRendition(ctx, staged)
 }
 
-func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProfileRecord,
-	source store.ContentVersion, result document.RenditionResult,
+func stagePackageSuppliedText(catalog *store.Store, profile processingstore.ProcessingProfileRecord,
+	source corestore.ContentVersion, result document.RenditionResult,
 	authorization document.RenditionAuthorization, evidencePolicy document.EvidencePolicy,
-	renditionPolicy document.RenditionPolicy, policy jsontext.Value, at time.Time,
+	renditionPolicy document.RenditionPolicy, policy jsontext.Value, at time.Time, enveloped bool,
 ) (StagedRendition, error) {
 	normalized, err := document.NormalizeEvidenceV1(result.Evidence, evidencePolicy)
 	if err != nil {
@@ -237,7 +256,7 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 		return StagedRendition{}, err
 	}
 	buildID := renditionBytesSHA256([]byte(uuid.NewString()))
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: buildID, VaultID: catalog.VaultID(), SourceSHA256: source.BlobHash,
 		RenditionRequestFingerprint:       profile.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:        profile.EvidenceLexicalFingerprint,
@@ -249,6 +268,18 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 		EvidenceChecksum:                  evidenceHash, RenditionChecksum: rendition.Checksum,
 		MarkdownChecksum: rendition.MarkdownChecksum, Completeness: rendition.Completeness,
 		CompletedAt: result.Receipt.CompletedAt,
+	}
+	var envelope *document.RenditionEnvelopeV1
+	if enveloped {
+		envelope = &document.RenditionEnvelopeV1{
+			SourceFormat:    sourceFormat("", authorization.MediaFamily, authorization.MediaType),
+			SourceMediaType: authorization.MediaType, NormalizedEvidenceContract: document.NormalizedEvidenceContractV1, UnitKind: result.Evidence.UnitKind,
+		}
+		rendition, err = envelopeForBuild(rendition, *envelope, build)
+		if err != nil {
+			return StagedRendition{}, err
+		}
+		build.RenditionChecksum, build.MarkdownChecksum = rendition.Checksum, rendition.MarkdownChecksum
 	}
 	artifacts := []struct {
 		role string
@@ -262,21 +293,21 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 	for _, artifact := range artifacts {
 		hash := renditionBytesSHA256(artifact.data)
 		id := renditionArtifactID(buildID, artifact.role, 0, hash)
-		build.Artifacts = append(build.Artifacts, store.RenditionArtifactRecord{
+		build.Artifacts = append(build.Artifacts, processingstore.RenditionArtifactRecord{
 			ID: id, Role: artifact.role, BlobHash: hash, Checksum: hash,
-			Size: int64(len(artifact.data)), State: store.RenditionArtifactVerified,
+			Size: int64(len(artifact.data)), State: processingstore.RenditionArtifactVerified,
 		})
 		payloads = append(payloads, StagedArtifact{ID: id, Payload: bytes.NewReader(artifact.data)})
 	}
 	build.DeclaredArtifactCount = len(build.Artifacts)
 	for _, unit := range rendition.Units {
-		build.Units = append(build.Units, store.RenditionUnitRecord{
+		build.Units = append(build.Units, processingstore.RenditionUnitRecord{
 			ID: unit.ID, EvidenceUnitID: unit.EvidenceUnitID, Order: unit.Order,
 			Checksum: unit.Checksum, HeadingPath: unit.HeadingPath, Locator: unit.Locator,
 		})
 	}
 	for _, segment := range rendition.LexicalSegments {
-		build.LexicalSegments = append(build.LexicalSegments, store.RenditionLexicalSegmentRecord{
+		build.LexicalSegments = append(build.LexicalSegments, processingstore.RenditionLexicalSegmentRecord{
 			ID: segment.ID, UnitID: segment.UnitID, Order: segment.Order,
 			CharStart: segment.CharStart, CharEnd: segment.CharEnd,
 			Checksum: segment.Checksum, Text: segment.Text,
@@ -285,16 +316,16 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 	for _, warning := range rendition.Warnings {
 		build.Warnings = append(build.Warnings, warning.Code)
 	}
-	attachmentID := store.RenditionAttachmentID(buildID, source.ID, profile.Fingerprint)
+	attachmentID := processingstore.RenditionAttachmentID(buildID, source.ID, profile.Fingerprint)
 	attachedAt := at.Format(emailObservationTimeLayout)
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: attachmentID, VaultID: catalog.VaultID(), ContentVersionID: source.ID,
 		BuildID: buildID, Profile: profile, AttachedAt: attachedAt,
 	}
 	return StagedRendition{
-		Rendition: rendition, RenditionPolicy: renditionPolicy, Build: build,
+		Envelope: envelope, Rendition: rendition, RenditionPolicy: renditionPolicy, Build: build,
 		Attachment: attachment,
-		Head: store.RenditionHeadRecord{
+		Head: corestore.RenditionHeadRecord{
 			ContentVersionID: source.ID, ProcessingProfileFingerprint: profile.Fingerprint,
 			AttachmentID: attachmentID, PublishedAt: attachedAt,
 		}, Artifacts: payloads,
@@ -335,4 +366,13 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 			TrustBoundary: string(document.RenditionTrustLocalProcess),
 		},
 	}
+}
+
+func suppliedTextNativeFormat(mediaType string) string {
+	for _, format := range document.FormatMetadataCatalog() {
+		if format.MediaType == mediaType && document.ValidEvidenceFamily(format.Family) {
+			return format.Family
+		}
+	}
+	return cmp.Or(topLevelEvidenceFamilies[strings.Split(mediaType, "/")[0]], "text")
 }

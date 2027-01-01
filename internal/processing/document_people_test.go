@@ -10,7 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestDocumentPeopleResolution(t *testing.T) {
@@ -18,13 +19,13 @@ func TestDocumentPeopleResolution(t *testing.T) {
 	const version = "00000000-0000-4000-8000-000000000001"
 	const ada = "00000000-0000-4000-8000-000000000002"
 	const grace = "00000000-0000-4000-8000-000000000003"
-	input := store.DocumentPeopleInputs{
+	input := peoplestore.DocumentPeopleInputs{
 		ContentVersionID: version,
-		Actors: []store.DocumentPeopleActor{{
+		Actors: []peoplestore.DocumentPeopleActor{{
 			Role: "sender", ActorKey: "email:ada@example.test",
 			EvidenceKind: "email_generation", EvidenceID: "claim\x00\\evidence",
 		}},
-		Bindings: map[string][]store.Person{
+		Bindings: map[string][]photostore.Person{
 			"email:ada@example.test": {{PersonID: ada, State: "curated"}},
 		},
 	}
@@ -35,11 +36,11 @@ func TestDocumentPeopleResolution(t *testing.T) {
 	require.Zero(t, report.UnresolvedActors)
 
 	input.Bindings["email:ada@example.test"] = append(
-		input.Bindings["email:ada@example.test"], store.Person{PersonID: grace, State: "curated"})
+		input.Bindings["email:ada@example.test"], photostore.Person{PersonID: grace, State: "curated"})
 	output, report = ResolveDocumentPeople(input)
 	require.Empty(t, output.Edges)
 	require.Equal(t, int64(1), report.UnresolvedActors)
-	input.Actors = append(input.Actors, store.DocumentPeopleActor{Role: "author", DisplayName: "Display only"})
+	input.Actors = append(input.Actors, peoplestore.DocumentPeopleActor{Role: "author", DisplayName: "Display only"})
 	output, report = ResolveDocumentPeople(input)
 	require.Empty(t, output.Edges)
 	require.Equal(t, int64(2), report.UnresolvedActors)
@@ -48,13 +49,13 @@ func TestDocumentPeopleResolution(t *testing.T) {
 func TestDocumentPeopleResolutionBoundsKnownActorLabel(t *testing.T) {
 	t.Parallel()
 	name := strings.Repeat("界", 67)
-	input := store.DocumentPeopleInputs{
+	input := peoplestore.DocumentPeopleInputs{
 		ContentVersionID: "00000000-0000-4000-8000-000000000001", EventGenerationID: strings.Repeat("a", 64),
-		Actors: []store.DocumentPeopleActor{{
+		Actors: []peoplestore.DocumentPeopleActor{{
 			Role: "sender", ActorKey: "email:ada@example.test", DisplayName: name,
 			EvidenceKind: "email_generation", EvidenceID: "claim-a",
 		}},
-		Bindings: map[string][]store.Person{
+		Bindings: map[string][]photostore.Person{
 			"email:ada@example.test": {{PersonID: "00000000-0000-4000-8000-000000000002", State: "curated"}},
 		},
 	}
@@ -79,8 +80,12 @@ func TestRebuildDocumentPeopleDrainsMultipleBatches(t *testing.T) {
 			require.NoError(t, err)
 			versions = append(versions, file.CurrentVersionID)
 		}
+		before := catalog.WriteRevision()
 		require.NoError(t, RebuildDocumentEvents(t.Context(), catalog))
+		afterEvents := catalog.WriteRevision()
+		require.Less(t, afterEvents-before, uint64(len(versions)), "timeline restore must group writes by page")
 		require.NoError(t, RebuildDocumentPeople(t.Context(), catalog))
+		require.Less(t, catalog.WriteRevision()-afterEvents, uint64(len(versions)), "people restore must group writes by page")
 		for _, version := range versions {
 			_, head, err := catalog.DocumentPeopleForVersion(t.Context(), version)
 			require.NoError(t, err)
@@ -98,8 +103,8 @@ func TestRebuildDocumentPeopleAcceptsUnavailableInputs(t *testing.T) {
 		file, err := catalog.CreateFile(t.Context(), catalog.RootID(), "bounded.txt", testDigest("bounded"), 8, "text/plain")
 		require.NoError(t, err)
 		for i := range maxRows + 1 {
-			_, err := catalog.SetCustodian(t.Context(), store.CustodianRequest{
-				Scope:    store.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
+			_, err := catalog.SetCustodian(t.Context(), peoplestore.CustodianRequest{
+				Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
 				RawLabel: fmt.Sprintf("Synthetic custodian %d", i), Rank: "additional", Basis: "operator_assigned", IfMatchRevision: 1,
 			})
 			require.NoError(t, err)
@@ -108,7 +113,7 @@ func TestRebuildDocumentPeopleAcceptsUnavailableInputs(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, RebuildDocumentEvents(t.Context(), catalog))
 		_, err = catalog.PrepareDocumentPeopleInputs(t.Context(), file.CurrentVersionID)
-		require.ErrorIs(t, err, store.ErrPeopleInputsTooLarge)
+		require.ErrorIs(t, err, peoplestore.ErrPeopleInputsTooLarge)
 		require.NoError(t, RebuildDocumentPeople(t.Context(), catalog))
 		_, head, err := catalog.DocumentPeopleForVersion(t.Context(), file.CurrentVersionID)
 		require.NoError(t, err)
@@ -121,24 +126,24 @@ func TestRebuildDocumentPeopleAcceptsUnavailableInputs(t *testing.T) {
 }
 
 type documentPeopleCatalogStub struct {
-	inputs      map[string]store.DocumentPeopleInputs
+	inputs      map[string]peoplestore.DocumentPeopleInputs
 	loadErrs    map[string]error
 	publishErrs map[string]error
 	published   []string
 	marked      []string
 }
 
-func (stub *documentPeopleCatalogStub) PrepareDocumentPeopleInputs(_ context.Context, version string) (store.DocumentPeopleInputs, error) {
+func (stub *documentPeopleCatalogStub) PrepareDocumentPeopleInputs(_ context.Context, version string) (peoplestore.DocumentPeopleInputs, error) {
 	return stub.inputs[version], stub.loadErrs[version]
 }
 
-func (stub *documentPeopleCatalogStub) PublishDocumentPeople(_ context.Context, publication store.DocumentPeoplePublication) (store.DocumentPeopleHead, error) {
+func (stub *documentPeopleCatalogStub) PublishDocumentPeople(_ context.Context, publication peoplestore.DocumentPeoplePublication) (peoplestore.DocumentPeopleHead, error) {
 	version := publication.People.ContentVersionID
 	stub.published = append(stub.published, version)
-	return store.DocumentPeopleHead{}, stub.publishErrs[version]
+	return peoplestore.DocumentPeopleHead{}, stub.publishErrs[version]
 }
 
-func (stub *documentPeopleCatalogStub) MarkDocumentPeopleFailed(_ context.Context, input store.DocumentPeopleInputs, reason string) error {
+func (stub *documentPeopleCatalogStub) MarkDocumentPeopleFailed(_ context.Context, input peoplestore.DocumentPeopleInputs, reason string) error {
 	stub.marked = append(stub.marked, input.ContentVersionID+":"+reason)
 	return nil
 }
@@ -149,14 +154,14 @@ func TestBackfillDocumentPeopleTargetsContinuesAndPreservesStaleRetry(t *testing
 	const stale = "00000000-0000-4000-8000-000000000032"
 	const success = "00000000-0000-4000-8000-000000000033"
 	stub := &documentPeopleCatalogStub{
-		inputs: map[string]store.DocumentPeopleInputs{
+		inputs: map[string]peoplestore.DocumentPeopleInputs{
 			stale:   {ContentVersionID: stale},
 			success: {ContentVersionID: success},
 		},
 		loadErrs:    map[string]error{loadFailure: errors.New("synthetic load failure")},
-		publishErrs: map[string]error{stale: store.ErrPeopleInputsChanged},
+		publishErrs: map[string]error{stale: peoplestore.ErrPeopleInputsChanged},
 	}
-	targets := []store.DocumentPeopleTarget{{ContentVersionID: loadFailure}, {ContentVersionID: stale}, {ContentVersionID: success}}
+	targets := []peoplestore.DocumentPeopleTarget{{ContentVersionID: loadFailure}, {ContentVersionID: stale}, {ContentVersionID: success}}
 	result, err := BackfillDocumentPeopleTargets(t.Context(), stub, targets)
 	require.Error(t, err)
 	require.Equal(t, DocumentPeopleBackfillResult{Published: 1, Failed: 2}, result)
@@ -169,21 +174,21 @@ func TestDocumentPeopleResolutionAppliesEvidencePrivacyAndAssertions(t *testing.
 	const version = "00000000-0000-4000-8000-000000000011"
 	const ada = "00000000-0000-4000-8000-000000000012"
 	const grace = "00000000-0000-4000-8000-000000000013"
-	input := store.DocumentPeopleInputs{
+	input := peoplestore.DocumentPeopleInputs{
 		ContentVersionID: version, EventGenerationID: "events",
-		Actors: []store.DocumentPeopleActor{
+		Actors: []peoplestore.DocumentPeopleActor{
 			{Role: "blind_copy", ActorKey: "email:ada@example.test", DisplayName: "Ada", EvidenceKind: "email_generation", EvidenceID: "a", AxisKey: "2024-01-03T00:00:00.000000000"},
 			{Role: "blind_copy", ActorKey: "email:ada@example.test", DisplayName: "Ada", EvidenceKind: "email_generation", EvidenceID: "a", AxisKey: "2024-01-01T00:00:00.000000000"},
 			{Role: "sender", ActorKey: "external_uid:key", EvidenceKind: "transfer_record", EvidenceID: "b"},
 		},
-		Bindings: map[string][]store.Person{
+		Bindings: map[string][]photostore.Person{
 			"email:ada@example.test": {{PersonID: ada, State: "curated"}},
 			"external_uid:key":       {{PersonID: grace, State: "curated"}},
 		},
-		Persons: map[string]store.Person{
+		Persons: map[string]photostore.Person{
 			ada: {PersonID: ada, State: "curated"},
 		},
-		Assertions: []store.PersonDocumentAssertion{
+		Assertions: []photostore.PersonDocumentAssertion{
 			{AssertionID: "assert-a", PersonID: ada, Role: "blind_copy", Action: "suppress"},
 			{AssertionID: "assert-b", PersonID: ada, Role: "author", Action: "assert"},
 		},
@@ -206,14 +211,14 @@ func TestDocumentPeopleResolutionAppliesEvidencePrivacyAndAssertions(t *testing.
 func TestDocumentPeopleResolutionBoundsCombinedEdges(t *testing.T) {
 	t.Parallel()
 	const maxEdges = 16
-	input := store.DocumentPeopleInputs{
+	input := peoplestore.DocumentPeopleInputs{
 		ContentVersionID: "00000000-0000-4000-8000-000000000021",
-		Persons:          map[string]store.Person{},
+		Persons:          map[string]photostore.Person{},
 	}
 	for index := range maxEdges {
 		personID := fmt.Sprintf("00000000-0000-4000-8000-%012x", index+1)
-		input.Persons[personID] = store.Person{PersonID: personID, State: "curated"}
-		input.Custodians = append(input.Custodians, store.CustodianAssignment{
+		input.Persons[personID] = photostore.Person{PersonID: personID, State: "curated"}
+		input.Custodians = append(input.Custodians, peoplestore.CustodianAssignment{
 			AssignmentID: fmt.Sprintf("assignment-%04d", index), PersonID: &personID,
 			RawLabel: "Synthetic custodian", Basis: "operator_assigned",
 		})
@@ -223,8 +228,8 @@ func TestDocumentPeopleResolutionBoundsCombinedEdges(t *testing.T) {
 	require.False(t, report.OverLimit)
 
 	extraID := fmt.Sprintf("00000000-0000-4000-8000-%012x", maxEdges+1)
-	input.Persons[extraID] = store.Person{PersonID: extraID, State: "curated"}
-	input.Custodians = append(input.Custodians, store.CustodianAssignment{
+	input.Persons[extraID] = photostore.Person{PersonID: extraID, State: "curated"}
+	input.Custodians = append(input.Custodians, peoplestore.CustodianAssignment{
 		AssignmentID: fmt.Sprintf("assignment-%04d", maxEdges), PersonID: &extraID,
 		RawLabel: "Synthetic custodian", Basis: "operator_assigned",
 	})
@@ -237,15 +242,23 @@ func TestDocumentPeopleResolutionDoesNotAssertRetiredPerson(t *testing.T) {
 	t.Parallel()
 	const version = "00000000-0000-4000-8000-000000000041"
 	const retired = "00000000-0000-4000-8000-000000000042"
-	input := store.DocumentPeopleInputs{
+	input := peoplestore.DocumentPeopleInputs{
 		ContentVersionID: version,
-		Persons: map[string]store.Person{
+		Persons: map[string]photostore.Person{
 			retired: {PersonID: retired, State: "retired"},
 		},
-		Assertions: []store.PersonDocumentAssertion{{
+		Assertions: []photostore.PersonDocumentAssertion{{
 			AssertionID: "retired-assertion", PersonID: retired, Role: "author", Action: "assert",
 		}},
 	}
 	output, _ := ResolveDocumentPeople(input)
 	require.Empty(t, output.Edges)
+}
+
+func TestResolveDocumentPeoplePublicationRejectsOversizedInputs(t *testing.T) {
+	t.Parallel()
+	_, err := resolveDocumentPeoplePublication(peoplestore.DocumentPeopleInputs{
+		Actors: []peoplestore.DocumentPeopleActor{{EvidenceID: strings.Repeat("x", 8<<20)}},
+	})
+	require.ErrorIs(t, err, peoplestore.ErrPeopleInputsTooLarge)
 }

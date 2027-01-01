@@ -21,6 +21,7 @@ import * as upload from "./upload.js";
 import { DaemonSocket } from "./upload-test-fixtures.js";
 import { selectedSourceFromNode } from "./selectedSource.js";
 import type { Node } from "./generated/docbank.js";
+import { settle } from "./test-settle.js";
 
 const vaultUUID = "22222222-2222-4222-8222-abcdef012345";
 const versionUUID = "33333333-3333-4333-8333-333333333333";
@@ -44,6 +45,7 @@ const hostedTarget: HostedVaultTarget = {
   vaultID: vaultUUID,
   configRevision: configRev,
   name: "Team Vault",
+  service: "work",
   origin: "https://vaults.example.org",
   browserOrigin: "https://app.example.org",
 };
@@ -138,6 +140,42 @@ describe("hostedVault helpers", () => {
 });
 
 describe("VaultSwitcher", () => {
+  it("names a service on this computer instead of showing its local address", async () => {
+    render(VaultSwitcher, {
+      providers: [
+        workProvider,
+        { ...workProvider, name: "studio-2", label: "Studio", origin: "https://127.0.0.1:8443" },
+      ],
+      discoveries: {
+        "studio-2": {
+          loading: false,
+          error: "",
+          code: "",
+          result: {
+            provider: "studio-2",
+            config_revision: configRev,
+            enabled: true,
+            can_create: false,
+            vaults: [{ id: vaultUUID, name: "Archive" }],
+          },
+        },
+      },
+      activeHosted: { provider: "studio-2", vaultID: vaultUUID },
+      activeVaultName: "Archive",
+      open: true,
+      onselectlocal: vi.fn(),
+      onselecthosted: vi.fn(),
+      ondiscover: vi.fn(),
+    });
+    expect(screen.getByRole("button", { name: /Switch vault/ }).textContent).toMatch(
+      /Archive\s*Studio/,
+    );
+    const menu = screen.getByRole("region", { name: "Available vaults" });
+    expect(within(menu).getAllByText("Studio")).toHaveLength(1);
+    expect(within(menu).getByText("vaults.example.org")).toBeTruthy();
+    expect(menu.textContent).not.toMatch(/127\.0\.0\.1|studio-2/);
+  });
+
   it("stays hidden when no providers exist and discovers lazily on open", async () => {
     const discover = vi.fn();
     const { rerender } = render(VaultSwitcher, {
@@ -1026,7 +1064,7 @@ describe("App hosted route restoration and cross-vault isolation", () => {
     );
 
     // Flush microtasks and confirm local data never appears in the hosted workspace.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(screen.queryByText("local-secret.pdf")).toBeNull();
     expect(within(table).getByText("hosted-public.txt")).toBeTruthy();
 
@@ -1516,7 +1554,7 @@ describe("HostedVaultWorkspace regressions", () => {
       if (url.endsWith("/api/v1/nodes/3")) return Response.json(leafFile);
       if (url.endsWith("/api/v1/nodes/4")) return Response.json(rootFile);
       if (url.endsWith("/api/v1/nodes/3/verify")) {
-        return Response.json({ verified: true, blob_hash: leafFile.blob_hash, size: 10 });
+        return Response.json({ verified: true, version_id: versionUUID });
       }
       if (url.includes("/versions")) {
         return Response.json({ items: [], total: 0, limit: 5, offset: 0 });
@@ -1533,7 +1571,12 @@ describe("HostedVaultWorkspace regressions", () => {
   }
 
   it("keeps open subfolder and verify badge on re-discovery prop updates and hides Back after breadcrumb to root", async () => {
-    const calls = mockWorkspaceFetch();
+    let loadDetails!: (response: Response) => void;
+    const calls = mockWorkspaceFetch((url) =>
+      url.endsWith("/api/v1/nodes/3")
+        ? new Promise<Response>((resolve) => (loadDetails = resolve))
+        : null,
+    );
     const { rerender } = render(HostedVaultWorkspace, {
       session: "sess",
       vault: hostedTarget,
@@ -1567,10 +1610,20 @@ describe("HostedVaultWorkspace regressions", () => {
       onbacktolocal: vi.fn(),
       onrefreshvaults: vi.fn(),
     });
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(within(table).getByText("q4.txt")).toBeTruthy();
     expect(screen.getByText("Integrity verified")).toBeTruthy();
     expect(calls.filter((u) => u.endsWith("/api/v1/path?path=%2F"))).toHaveLength(1);
+
+    // Details arriving late show a replaced file, which nobody has verified.
+    loadDetails(
+      Response.json({
+        ...leafFile,
+        current_version_id: "22222222-2222-4222-8222-222222222222",
+        revision: 3,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("Integrity verified")).toBeNull());
 
     // Jump back to root via breadcrumb: Back button disappears cleanly (no stale stack).
     await fireEvent.click(screen.getByRole("button", { name: "Team Vault" }));
@@ -1638,7 +1691,7 @@ describe("HostedVaultWorkspace regressions", () => {
         hits: [{ node: { ...rootFile, id: 99, name: "stale-hit.txt" }, path: "/stale-hit.txt" }],
       }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(screen.queryByText("stale-hit.txt")).toBeNull();
     expect(within(table).getByText("readme.txt")).toBeTruthy();
 
@@ -2108,7 +2161,7 @@ describe("VerifiedUploadChannel hosted progress and flow control", () => {
 
     // Wait for the initial 2-chunk window (512 KiB) and verify chunk 3 is withheld.
     await waitForBinaryCount(2);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(binaryCount).toBe(2);
 
     // Acknowledging 256 KiB opens credit for exactly one more 256 KiB chunk.
@@ -2119,7 +2172,7 @@ describe("VerifiedUploadChannel hosted progress and flow control", () => {
       verified_size: 256 * 1024,
     });
     await thirdSent;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(binaryCount).toBe(3);
 
     // Aborting while paused on flow-control credit sends cancel and keeps the socket open.

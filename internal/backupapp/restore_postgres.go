@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/store/pgschema"
@@ -179,7 +180,7 @@ func validatePostgresRestoreConnections(ctx context.Context, destination Postgre
 		return errors.New("PostgreSQL restore owner and runtime connections must name the same vault catalog")
 	}
 	if metadata.PostgresPrimaryBound() {
-		return store.ErrPostgresPrimaryBound
+		return corestore.ErrPostgresPrimaryBound
 	}
 	return nil
 }

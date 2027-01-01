@@ -18,8 +18,10 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestWorkspaceQueryRoutesCreateAndPageFrozenResults(t *testing.T) {
@@ -137,17 +139,17 @@ func TestWorkspaceQueryRoutesStrictBodiesAndStableErrors(t *testing.T) {
 func TestWorkspaceQueryErrorsOnlyPositionExpressionOperands(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	for _, payload := range []string{
-		`{"text":"alpha","filters":{"paths":["relative"]}}`,
-		`{"filters":{"size_min":2,"size_max":1}}`,
-		`{"filters":{"tag_ids":["11111111-1111-4111-8111-111111111111"]}}`,
+	for _, tc := range []struct{ payload, code string }{
+		{`{"text":"alpha","filters":{"paths":["relative"]}}`, "invalid_query"},
+		{`{"filters":{"size_min":2,"size_max":1}}`, "invalid_query"},
+		{`{"filters":{"tag_ids":["11111111-1111-4111-8111-111111111111"]}}`, "unknown_query_reference"},
 	} {
-		t.Run(payload, func(t *testing.T) {
+		t.Run(tc.payload, func(t *testing.T) {
 			resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries",
-				map[string]string{"X-Api-Key": testAPIKey}, `{"query":`+payload+`}`)
+				map[string]string{"X-Api-Key": testAPIKey}, `{"query":`+tc.payload+`}`)
 			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 			problem := decodeProblem(t, body)
-			assert.Equal(t, "invalid_query", problem.Code)
+			assert.Equal(t, tc.code, problem.Code)
 			assert.Nil(t, problem.Position, body)
 		})
 	}
@@ -308,7 +310,7 @@ func TestSavedPhotoRunRouteOptions(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, renditionTextConfig)
 	ctx := t.Context()
-	var picked store.Node
+	var picked corestore.Node
 	for _, name := range []string{"a.jpg", "b.jpg", "c.jpg"} {
 		node, err := s.CreateFile(ctx, s.RootID(), name, testHash(name), 10, "image/jpeg")
 		require.NoError(t, err)
@@ -320,9 +322,9 @@ func TestSavedPhotoRunRouteOptions(t *testing.T) {
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, picked.ID)
 	require.NoError(t, err)
-	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	prepared, err := s.PreparePhotoAuthored(ctx, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Flag: new("pick")}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, photostore.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}})
 	require.NoError(t, err)
 
 	saved, _ := createSavedQuery(t, ts.URL, "Photo run profile", `{"filters":{"kinds":["photo"]}}`)

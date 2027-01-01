@@ -49,10 +49,7 @@ func TestMCPReportRelease(t *testing.T) {
 
 func TestMCPReportReleaseInput(t *testing.T) {
 	var calls atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		calls.Add(1)
-		return nil, errDaemonUnavailable
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&calls)
 	server := newServerWithOptionsAndDaemon(testImplementation(),
 		ServerOptions{AllowReportWrites: true}, lease)
 	for _, args := range []any{nil, map[string]any{}, map[string]any{"report_id": nil},

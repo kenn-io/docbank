@@ -18,26 +18,10 @@ const targets = [
   { node_id: 9, revision: 4, name: "File 9" },
 ];
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
-
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 function props(overrides: Record<string, unknown> = {}) {

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMCPFindDocumentsByHashMediaTypes(t *testing.T) {
@@ -40,9 +40,7 @@ func TestMCPFindDocumentsByHashMediaTypes(t *testing.T) {
 				otherID = f.addFile(t, "other.txt", content).NodeID
 			}
 			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, f.lease)
-			result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-				"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": hash},
-			})))
+			result := callToolResult(t, server, "find_documents_by_hash", map[string]any{"sha256": hash})
 			encoded, err := json.Marshal(result)
 			require.NoError(t, err)
 			require.LessOrEqual(t, len(encoded), maxToolResponseBytes)
@@ -86,7 +84,7 @@ func TestMCPFindDocumentsByHashMediaTypes(t *testing.T) {
 func TestMCPFindDocumentsByHashLargeContinuation(t *testing.T) {
 	f := newNativeExportFixture(t)
 	file := f.addFile(t, "one.txt", "synthetic continuation")
-	page, err := f.connection.ContentReferences(t.Context(), file.SHA256, 1, 0, store.ContentReferenceOptions{LiveCurrent: true})
+	page, err := f.connection.ContentReferences(t.Context(), file.SHA256, 1, 0, processingstore.ContentReferenceOptions{LiveCurrent: true})
 	require.NoError(t, err)
 	var offsets []int
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,9 +142,7 @@ func TestMCPFindDocumentsByHash(t *testing.T) {
 	require.Equal(t, selected.SHA256, item["blob_hash"])
 
 	// A size mismatch is an empty page, not a tool error.
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": selected.SHA256, "size": 0},
-	})))
+	result := callToolResult(t, server, "find_documents_by_hash", map[string]any{"sha256": selected.SHA256, "size": 0})
 	require.NotEqual(t, true, result["isError"], "a size mismatch must not be a tool error")
 	out = objectField(t, result, "structuredContent")
 	items, ok = out["items"].([]any)
@@ -176,9 +172,7 @@ func TestMCPFindDocumentsByHashPagesLongPaths(t *testing.T) {
 	seen := make(map[int64]bool)
 	offset := 0
 	for {
-		result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-			"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": hash, "offset": offset},
-		})))
+		result := callToolResult(t, server, "find_documents_by_hash", map[string]any{"sha256": hash, "offset": offset})
 		encoded, err := json.Marshal(result)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(encoded), maxToolResponseBytes)

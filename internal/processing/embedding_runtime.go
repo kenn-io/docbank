@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -111,19 +113,12 @@ func (runtime *ProviderEmbeddingRuntime) Prepare(ctx context.Context, work Embed
 		if err != nil {
 			return EmbeddingExecution{}, err
 		}
-		data := hydrated.GenerationJSON
-		generation, err := document.DecodeEmbeddingInputGeneration(data, document.EmbeddingInputGenerationDecodeBounds{
-			MaxEncodedBytes: hydrated.GenerationEncodedSize, MaxInputs: len(hydrated.Inputs),
-		})
+		inputs, err := embeddingGenerationInputs(hydrated, work.Descriptor.ModelInput)
 		if err != nil {
-			return EmbeddingExecution{}, errors.Join(ErrEmbeddingInputRejected, err)
-		}
-		inputs, err := generation.ToEmbeddingInputs(work.Descriptor.ModelInput)
-		if err != nil {
-			return EmbeddingExecution{}, errors.Join(ErrEmbeddingInputRejected, err)
+			return EmbeddingExecution{}, err
 		}
 		return EmbeddingExecution{Provider: runtime.provider, Inputs: inputs,
-			InputGenerationJSON: data, EvidenceJSON: hydrated.EvidenceJSON, Classify: runtime.classify}, nil
+			InputGenerationJSON: hydrated.GenerationJSON, EvidenceJSON: hydrated.EvidenceJSON, Classify: runtime.classify}, nil
 	case document.EmbeddingInputOriginalFile:
 		if mediaType, _, err := mime.ParseMediaType(work.SourceMediaType); err != nil || mediaType == "" {
 			return EmbeddingExecution{}, fmt.Errorf("embedding original-file media type is invalid: %w", ErrEmbeddingInputRejected)
@@ -165,28 +160,42 @@ func (runtime *ProviderEmbeddingRuntime) Prepare(ctx context.Context, work Embed
 	}
 }
 
+func embeddingGenerationInputs(hydrated processingstore.EmbeddingInputGenerationRecord, modelInput document.ModelInputContract) ([]document.EmbeddingInput, error) {
+	generation, err := document.DecodeEmbeddingInputGeneration(hydrated.GenerationJSON, document.EmbeddingInputGenerationDecodeBounds{
+		MaxEncodedBytes: hydrated.GenerationEncodedSize, MaxInputs: len(hydrated.Inputs),
+	})
+	if err != nil {
+		return nil, errors.Join(ErrEmbeddingInputRejected, err)
+	}
+	inputs, err := generation.ToEmbeddingInputs(modelInput)
+	if err != nil {
+		return nil, errors.Join(ErrEmbeddingInputRejected, err)
+	}
+	return inputs, nil
+}
+
 func hydrateEmbeddingGeneration(ctx context.Context, blobs embeddingRuntimeBlobs,
-	record store.EmbeddingInputGenerationRecord,
-) (store.EmbeddingInputGenerationRecord, error) {
+	record processingstore.EmbeddingInputGenerationRecord,
+) (processingstore.EmbeddingInputGenerationRecord, error) {
 	data, err := readExactEmbeddingBlob(ctx, blobs, record.GenerationBlobHash, record.GenerationEncodedSize)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	reader, err := blobs.OpenContext(ctx, record.EvidenceFingerprint)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	defer func() { _ = reader.Close() }()
 	evidence, err := io.ReadAll(io.LimitReader(reader, (64<<20)+1))
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	if len(evidence) > 64<<20 {
-		return store.EmbeddingInputGenerationRecord{}, fmt.Errorf("embedding evidence exceeds byte limit: %w", ErrEmbeddingInputRejected)
+		return processingstore.EmbeddingInputGenerationRecord{}, fmt.Errorf("embedding evidence exceeds byte limit: %w", ErrEmbeddingInputRejected)
 	}
-	hydrated, err := store.HydrateEmbeddingInputGeneration(record, data, evidence)
+	hydrated, err := processingstore.HydrateEmbeddingInputGeneration(record, data, evidence)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, errors.Join(ErrEmbeddingInputRejected, err)
+		return processingstore.EmbeddingInputGenerationRecord{}, errors.Join(ErrEmbeddingInputRejected, err)
 	}
 	return hydrated, nil
 }
@@ -259,35 +268,35 @@ func directEmbeddingInspectionPolicy(work EmbeddingWork) media.InspectionPolicy 
 	return policy
 }
 
-func (runtime *ProviderEmbeddingRuntime) ImageGeneration(ctx context.Context, profile store.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
+func (runtime *ProviderEmbeddingRuntime) ImageGeneration(ctx context.Context, profile processingstore.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
 	blobs, ok := runtime.blobs.(*blob.Store)
 	if binding.InputKind == document.EmbeddingInputFace {
 		return runtime.faceGeneration(ctx, profile, binding, versionID)
 	}
 	if !ok || runtime.catalog == nil || !runtime.provider.Descriptor().SupportsTextQuery {
-		return store.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, &store.ImagePreparationError{Err: ErrEmbeddingRuntimeUnavailable}
+		return processingstore.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, &processingstore.ImagePreparationError{Err: ErrEmbeddingRuntimeUnavailable}
 	}
 	data, preview, _, err := strippedPhotoPreview(ctx, runtime.catalog, blobs, versionID)
 	if err != nil {
-		if errors.Is(err, errPhotoPreviewRejected) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, errPhotoDescriptionInput) || errors.Is(err, store.ErrPackageConflict) {
-			err = &store.ImagePreparationError{EvidenceFingerprint: preview, Rejected: errors.Is(err, errPhotoPreviewRejected), Err: err}
+		if errors.Is(err, errPhotoPreviewRejected) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, errPhotoDescriptionInput) || errors.Is(err, querystore.ErrPackageConflict) {
+			err = &processingstore.ImagePreparationError{EvidenceFingerprint: preview, Rejected: errors.Is(err, errPhotoPreviewRejected), Err: err}
 		}
-		return store.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, err
 	}
 	version, err := runtime.catalog.ContentVersionByID(ctx, versionID)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, err
 	}
-	generation := store.EmbeddingInputGenerationRecord{ID: store.ImageEmbeddingGenerationID(versionID, profile.Fingerprint, binding.Name, preview), SourceVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint, EvidenceFingerprint: preview, TokenizerFingerprint: store.LengthPrefixedSHA256("image/no-tokenizer"), ChunkPolicyFingerprint: store.ImageEmbeddingPolicyFingerprint(), FormatterFingerprint: store.LengthPrefixedSHA256(binding.DocumentFormatter, binding.ModelInput.Fingerprint), GenerationChecksum: workerHashBytes(data), Inputs: []store.EmbeddingInputReference{{ID: versionID, RenderedChecksum: workerHashBytes(data)}}, CreatedAt: version.RecordedAt}
+	generation := processingstore.EmbeddingInputGenerationRecord{ID: processingstore.ImageEmbeddingGenerationID(versionID, profile.Fingerprint, binding.Name, preview), SourceVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint, EvidenceFingerprint: preview, TokenizerFingerprint: processingstore.LengthPrefixedSHA256("image/no-tokenizer"), ChunkPolicyFingerprint: processingstore.ImageEmbeddingPolicyFingerprint(), FormatterFingerprint: processingstore.LengthPrefixedSHA256(binding.DocumentFormatter, binding.ModelInput.Fingerprint), GenerationChecksum: workerHashBytes(data), Inputs: []processingstore.EmbeddingInputReference{{ID: versionID, RenderedChecksum: workerHashBytes(data)}}, CreatedAt: version.RecordedAt}
 	return generation, runtime.provider.Descriptor(), nil
 }
 
-func (registry *EmbeddingRuntimeRegistry) ImageGeneration(ctx context.Context, profile store.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
+func (registry *EmbeddingRuntimeRegistry) ImageGeneration(ctx context.Context, profile processingstore.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
 	registry.mu.RLock()
 	runtime := registry.bindings[embeddingRuntimeBinding{profile.Fingerprint, binding.Name, binding.Descriptor.Fingerprint}]
 	registry.mu.RUnlock()
 	if runtime, ok := runtime.(*ProviderEmbeddingRuntime); ok {
 		return runtime.ImageGeneration(ctx, profile, binding, versionID)
 	}
-	return store.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, &store.ImagePreparationError{Err: ErrEmbeddingRuntimeUnavailable}
+	return processingstore.EmbeddingInputGenerationRecord{}, document.EmbeddingDescriptor{}, &processingstore.ImagePreparationError{Err: ErrEmbeddingRuntimeUnavailable}
 }

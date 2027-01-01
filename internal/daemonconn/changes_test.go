@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestWatchChanges(t *testing.T) {
@@ -24,12 +24,12 @@ func TestWatchChanges(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.Mkdir(ctx, s.RootID(), "second")
 	require.NoError(t, err)
-	var events []store.VaultChange
-	_, err = c.WatchChanges(ctx, baseline, false, nil, func(event store.VaultChange) error { events = append(events, event); return nil })
+	var events []corestore.VaultChange
+	_, err = c.WatchChanges(ctx, baseline, false, nil, func(event corestore.VaultChange) error { events = append(events, event); return nil })
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 	aborted := errors.New("stop reading")
-	_, err = c.WatchChanges(ctx, "", true, nil, func(store.VaultChange) error { return aborted })
+	_, err = c.WatchChanges(ctx, "", true, nil, func(corestore.VaultChange) error { return aborted })
 	require.ErrorIs(t, err, aborted)
 	foreign := base64.RawURLEncoding.EncodeToString([]byte("11111111-1111-4111-8111-111111111111:0"))
 	_, err = c.WatchChanges(ctx, foreign, false, nil, nil)
@@ -48,7 +48,7 @@ func TestWatchChangesTerminalRecords(t *testing.T) {
 		contentLength string
 	}{
 		{"unexpected EOF", "", io.ErrUnexpectedEOF, "unexpected EOF", ""},
-		{"expired cursor", `{"type":"error","error":{"code":"changes_cursor_expired","status":410,"cursor":"` + cursor + `"}}`, store.ErrChangeCursorExpired, "rescan, then resume with --after " + cursor, ""},
+		{"expired cursor", `{"type":"error","error":{"code":"changes_cursor_expired","status":410,"cursor":"` + cursor + `"}}`, corestore.ErrChangeCursorExpired, "rescan, then resume with --after " + cursor, ""},
 		{"truncated terminal", `{"type":"result","cursor":"` + cursor + `"}` + "\n", io.ErrUnexpectedEOF, "unexpected EOF", "1000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,7 +63,7 @@ func TestWatchChangesTerminalRecords(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, tc.body)
 			}))
-			_, err := daemonconn.New(server.URL, "key").WatchChanges(t.Context(), "", false, nil, func(store.VaultChange) error { t.Fatal("control record delivered as change"); return nil })
+			_, err := daemonconn.New(server.URL, "key").WatchChanges(t.Context(), "", false, nil, func(corestore.VaultChange) error { t.Fatal("control record delivered as change"); return nil })
 			server.Close()
 			require.ErrorContains(t, err, tc.detail)
 			require.ErrorIs(t, err, tc.want)

@@ -19,8 +19,9 @@ import type {
   PDFRedactionSpan,
 } from "./generated/docbank.js";
 import { bindReaderPages, readerBox, overlayBox } from "./pdfReviewGeometry.js";
+import { lettersLineUp } from "./pdfLetterPositions.js";
 import { matchTextSelection } from "./pdfTextSelection.js";
-import { readTextSelection } from "./pdfTextSelectionReader.js";
+import { readPageLetters, readTextSelection } from "./pdfTextSelectionReader.js";
 
 export interface TextSelectionStatus {
   candidate?: { page: number; spans: PDFRedactionSpan[] };
@@ -44,8 +45,10 @@ export interface ReaderReview {
 export interface ReaderReviewStatus {
   page: number;
   ready: boolean;
+  letters: LetterCheck;
   error: string;
 }
+export type LetterCheck = "checking" | "aligned" | "shifted";
 interface ImageEvent {
   documentId: string;
   pageIndex: number;
@@ -68,6 +71,18 @@ interface Layer {
   start?: { x: number; y: number };
   remove: () => void;
 }
+interface ReadingPosition {
+  zoom: ZoomLevel;
+  rotation: number;
+  x: number;
+  y: number;
+  page?: number;
+}
+export interface ReviewPosition {
+  saved?: ReadingPosition;
+  page: number;
+  rotation: number;
+}
 const svgNS = "http://www.w3.org/2000/svg";
 export class PDFReviewBridge {
   private registry?: PluginRegistry;
@@ -77,14 +92,10 @@ export class PDFReviewBridge {
   private review?: ReaderReview;
   private bound?: RedactionPreparation;
   private geometryError = "";
+  // Whether each page's letters are where the server places them, once checked.
+  private aligned?: boolean[];
   private disposed = false;
-  private saved?: {
-    zoom: ZoomLevel;
-    rotation: number;
-    x: number;
-    y: number;
-    page?: number;
-  };
+  private saved?: ReadingPosition;
   private updating = false;
   private settingMode = false;
   private pointer?: PageIdentity & { pointerId: number };
@@ -102,7 +113,11 @@ export class PDFReviewBridge {
     private host: HTMLElement,
     private changed: (status: ReaderReviewStatus) => void,
     private announce: (position: string) => void,
+    // Reopens the PDF with the server's fonts. Absent once that has happened.
+    private useServerFonts?: () => void,
+    private resume?: ReviewPosition,
   ) {
+    this.saved = resume?.saved;
     host.addEventListener("embedpdf:page-render", this.renderEvent);
     host.addEventListener("embedpdf:page-layer", this.layerEvent);
     host.addEventListener("keydown", this.key, true);
@@ -285,7 +300,7 @@ export class PDFReviewBridge {
               !d ||
               !prep ||
               item.kind !== "area" ||
-              !this.isReady(item.page) ||
+              !this.canDraw(item.page) ||
               !this.review.drawing ||
               !this.review.visible
             )
@@ -357,6 +372,28 @@ export class PDFReviewBridge {
           this.cancelDraft();
         }),
     );
+    this.subscriptions.push(
+      registry
+        .getPlugin<ScrollPlugin>("scroll")!
+        .provides()
+        .onLayoutReady(({ documentId }) => {
+          // A reopened PDF can't show another page before its first layout.
+          if (!this.resume || documentId !== this.document()?.id) return;
+          const { page, rotation } = this.resume;
+          this.resume = undefined;
+          if (!this.review) {
+            this.restoreReading();
+            return;
+          }
+          registry
+            .getPlugin<RotatePlugin>("rotate")!
+            .provides()
+            .forDocument(documentId)
+            .setRotation(rotation);
+          this.zoom()!.requestZoom(ZoomMode.FitPage);
+          this.goToPage(page);
+        }),
+    );
     const viewport = registry.getPlugin<ViewportPlugin>("viewport")!.provides();
     // General viewport events also announce idle scrolling without any movement.
     this.subscriptions.push(
@@ -388,28 +425,42 @@ export class PDFReviewBridge {
       this.bound = undefined;
       this.geometryError = "";
       this.redaction()?.clearPending();
-      if (this.saved && this.document()) {
-        const id = this.document()!.id,
-          saved = this.saved;
-        this.registry!.getPlugin<RotatePlugin>("rotate")!
-          .provides()
-          .forDocument(id)
-          .setRotation(saved.rotation);
-        this.zoom()!.requestZoom(saved.zoom);
-        requestAnimationFrame(() => {
-          if (!this.disposed && !this.review) {
-            if (saved.page) this.goToPage(saved.page);
-            else
-              this.registry!.getPlugin<ViewportPlugin>("viewport")!
-                .provides()
-                .forDocument(id)
-                .scrollTo({ x: saved.x, y: saved.y, behavior: "instant" });
-          }
-        });
-      }
-      this.saved = undefined;
+      // A PDF that is still reopening restores the position after its layout.
+      if (!this.resume) this.restoreReading();
     }
     this.update();
+  }
+  private restoreReading() {
+    const saved = this.saved,
+      id = this.document()?.id;
+    this.saved = undefined;
+    if (!saved || !id) return;
+    this.registry!.getPlugin<RotatePlugin>("rotate")!
+      .provides()
+      .forDocument(id)
+      .setRotation(saved.rotation);
+    this.zoom()!.requestZoom(saved.zoom);
+    requestAnimationFrame(() => {
+      if (!this.disposed && !this.review) {
+        if (saved.page) this.goToPage(saved.page);
+        else
+          this.registry!.getPlugin<ViewportPlugin>("viewport")!
+            .provides()
+            .forDocument(id)
+            .scrollTo({ x: saved.x, y: saved.y, behavior: "instant" });
+      }
+    });
+  }
+  position(): ReviewPosition {
+    const id = this.document()?.id,
+      navigation = this.scroll()?.getPageChangeState();
+    return {
+      saved: this.saved,
+      page: (navigation?.isChanging ? navigation.targetPage : this.scroll()?.getCurrentPage()) ?? 1,
+      rotation: id
+        ? this.registry!.getPlugin<RotatePlugin>("rotate")!.provides().forDocument(id).getRotation()
+        : 0,
+    };
   }
   private enterReview() {
     if (this.review && !this.saved && this.document()) {
@@ -467,6 +518,29 @@ export class PDFReviewBridge {
       entries.every((e) => e.status === "ready")
     );
   }
+  private canDraw(index: number) {
+    return this.isReady(index) && !!this.aligned?.[index];
+  }
+  // Checks every page before any drawing starts, because one page can make the
+  // whole PDF reopen.
+  private async checkLetters(prep: RedactionPreparation) {
+    const registry = this.registry!,
+      pages = this.document()!.pages;
+    const aligned = await Promise.all(
+      prep.frames.map((_, index) =>
+        readPageLetters(registry, index)
+          .then((shown) => lettersLineUp(prep, index, pages[index]!, shown))
+          .catch(() => false),
+      ),
+    );
+    if (this.disposed || this.bound !== prep) return;
+    if (this.useServerFonts && aligned.includes(false)) {
+      this.useServerFonts();
+      return;
+    }
+    this.aligned = aligned;
+    this.update();
+  }
   private cancelDraft(page?: PageIdentity) {
     const matches = (other: PageIdentity) =>
       !page || (other.documentId === page.documentId && other.pageIndex === page.pageIndex);
@@ -522,7 +596,7 @@ export class PDFReviewBridge {
             this.textPointer = { ...event, pointerId: e.pointerId };
           return;
         }
-        if (!this.review.visible || !this.isReady(event.pageIndex)) {
+        if (!this.review.visible || !this.canDraw(event.pageIndex)) {
           e.preventDefault();
           e.stopImmediatePropagation();
           return;
@@ -566,7 +640,9 @@ export class PDFReviewBridge {
       try {
         bindReaderPages(doc, prep.frames);
         this.bound = prep;
+        this.aligned = undefined;
         this.geometryError = "";
+        void this.checkLetters(prep);
       } catch (e) {
         this.geometryError = (e as Error).message;
         this.bound = undefined;
@@ -577,9 +653,10 @@ export class PDFReviewBridge {
     const failed = [...this.images.values()].some(
       (e) => e.pageIndex === page - 1 && e.status === "error",
     );
-    const status = {
+    const status: ReaderReviewStatus = {
       page,
       ready,
+      letters: !this.aligned ? "checking" : this.aligned[page - 1] ? "aligned" : "shifted",
       error:
         this.geometryError ||
         (failed ? `Page ${page} could not render. Retry the page before marking.` : ""),
@@ -589,7 +666,7 @@ export class PDFReviewBridge {
       this.lastStatus = key;
       this.changed(status);
     }
-    const draw = !!this.review?.drawing && !!this.review.visible && ready;
+    const draw = !!this.review?.drawing && !!this.review.visible && this.canDraw(page - 1);
     const redaction = this.redaction();
     if (draw && !redaction?.isMarqueeRedactActive()) this.setDrawingMode(true);
     if (!draw && redaction?.isMarqueeRedactActive()) this.setDrawingMode(false);
@@ -630,7 +707,7 @@ export class PDFReviewBridge {
         if (b.page === index + 1) rect(b, b.outline === false ? "none" : "#111", "#00000040");
       for (const b of this.review.proposed)
         if (b.page === index + 1) rect(b, "#0076d6", "#0076d626");
-      if (this.review.drawing && this.isReady(index)) {
+      if (this.review.drawing && this.canDraw(index)) {
         const { cursor, start } = layer;
         if (start)
           rect(
@@ -686,7 +763,7 @@ export class PDFReviewBridge {
       return;
     const index = (this.scroll()?.getCurrentPage() ?? 1) - 1;
     const layer = [...this.layers.values()].find((l) => l.event.pageIndex === index);
-    if (!layer || !this.isReady(index)) return;
+    if (!layer || !this.canDraw(index)) return;
     const frame = prep.frames[index]!,
       step = event.shiftKey ? 1000 : 100;
     if (event.key.startsWith("Arrow")) {

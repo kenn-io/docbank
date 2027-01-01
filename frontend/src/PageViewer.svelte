@@ -76,9 +76,9 @@
 {:else}
   <section class="page-viewer" aria-label={`Pages of ${source.name}`}>
     <div class="heading">
-      <strong>Verified page</strong>{#if shown.url}<Chip size="xs" tone="success" dot
-          >SHA-256 verified</Chip
-        >{/if}
+      <strong>Verified page</strong>{#if shown.url}
+        <Chip size="xs" tone="success" dot>SHA-256 verified</Chip>
+      {/if}
     </div>
     {#if count > 0}
       <nav class="page-controls" aria-label="Page navigation">
@@ -86,8 +86,10 @@
           size="sm"
           surface="soft"
           disabled={shown.page <= 1}
-          onclick={() => void viewer?.load(shown.page - 1)}>Previous page</Button
+          onclick={() => void viewer?.load(shown.page - 1)}
         >
+          Previous page
+        </Button>
         <SelectDropdown
           title="Page"
           value={String(shown.page)}
@@ -101,8 +103,10 @@
           size="sm"
           surface="soft"
           disabled={shown.page >= count}
-          onclick={() => void viewer?.load(shown.page + 1)}>Next page</Button
+          onclick={() => void viewer?.load(shown.page + 1)}
         >
+          Next page
+        </Button>
       </nav>
       <div class="page-summary">
         <span aria-live="polite">Page {shown.page} of {count}</span>
@@ -118,15 +122,19 @@
           }}
         />
       </div>
-      {#if available < count}<p class="notice">
-          Partial image inventory · {available} of {count} pages rendered
-        </p>{/if}
+      {#if available < count}
+        <p class="notice">Partial image inventory · {available} of {count} pages rendered</p>
+      {/if}
     {/if}
     {#if shown.url && shown.frame}
-      {#if source.mimeType === "application/pdf" && shown.dpi !== pdfPageDPI && shown.inventory?.runtime_available}
-        <Button size="sm" tone="info" onclick={() => void viewer?.render()}
-          >Render page {shown.page} at {pdfPageDPI} DPI</Button
-        >
+      {#if
+        source.mimeType === "application/pdf" &&
+        shown.dpi !== pdfPageDPI &&
+        shown.inventory?.runtime_available
+      }
+        <Button size="sm" tone="info" onclick={() => void viewer?.render()}>
+          Render page {shown.page} at {pdfPageDPI} DPI
+        </Button>
       {/if}
       <PageCanvas
         url={shown.url}
@@ -154,9 +162,9 @@
       <Button size="sm" onclick={() => void viewer?.load()}>Refresh pages</Button>
     {:else if shown.status === "error"}
       <p class="notice" role="alert">{shown.message}</p>
-      <Button size="sm" onclick={() => (shown.retry ? void viewer?.render() : void viewer?.load())}
-        >{shown.retry ? "Retry request" : "Refresh pages"}</Button
-      >
+      <Button size="sm" onclick={() => (shown.retry ? void viewer?.render() : void viewer?.load())}>
+        {shown.retry ? "Retry request" : "Refresh pages"}
+      </Button>
     {:else}
       <p class="notice" role="status">
         {count === 0
@@ -164,12 +172,18 @@
           : "This page has not been rendered."}
       </p>
       {#if shown.inventory?.runtime_available}
-        <Button size="sm" tone="info" onclick={() => void viewer?.render()}
-          >Render page {shown.page}</Button
-        >
-      {:else}<p class="notice" role="status">{pageFailureMessages.unavailable}</p>{/if}
+        <Button size="sm" tone="info" onclick={() => void viewer?.render()}>
+          Render page {shown.page}
+        </Button>
+      {:else}
+        <p class="notice" role="status">{pageFailureMessages.unavailable}</p>
+      {/if}
     {/if}
-    {#if (shown.status === "rendering" || shown.status === "error") && shown.job && (shown.job.state === "queued" || shown.job.state === "running")}
+    {#if
+      (shown.status === "rendering" || shown.status === "error") &&
+      shown.job &&
+      (shown.job.state === "queued" || shown.job.state === "running")
+    }
       <Button size="sm" onclick={() => void viewer?.cancel()}>Cancel render</Button>
     {/if}
   </section>

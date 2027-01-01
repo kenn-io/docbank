@@ -14,7 +14,6 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 const targets = [
@@ -39,24 +38,13 @@ const asset = {
     { id: "jpeg", role: "image" },
   ],
 } as PhotoAsset;
-const response = (body: unknown, status = 200) => Response.json(body, { status });
 function editorWithTargets() {
   const editor = new PhotoAuthoredEditor("session", vi.fn());
   editor.targets = structuredClone(targets);
   editor.asset = structuredClone(asset);
   return editor;
 }
-function setupPhotoUI() {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Element.prototype.scrollIntoView = vi.fn();
-}
+function setupPhotoUI() {}
 function ui(editor: PhotoAuthoredEditor, onedit = vi.fn(), onresponse = vi.fn()) {
   setupPhotoUI();
   return render(PhotoInspector, { editor, onedit, onresponse });
@@ -207,7 +195,7 @@ it("merges a shortcut into the staged draft", async () => {
   editor.fileID = "jpeg";
   editor.stage({ caption: "River" }, [{ tag_id: "tag", assign: true }]);
   const fetcher = vi.fn().mockResolvedValue(
-    response({
+    Response.json({
       receipt_id: "receipt",
       after: [
         {
@@ -237,7 +225,7 @@ it("sends keyboard rotation as one atomic relative edit for each member", async 
   editor.targets[0]!.values.rotation = 90;
   editor.targets[1]!.values.rotation = 180;
   const fetcher = vi.fn().mockResolvedValue(
-    response({
+    Response.json({
       receipt_id: "rotated",
       after: editor.targets.map((target) => ({
         file_id: target.file_id,
@@ -261,10 +249,10 @@ it("holds a file prepared by both the edit selection and the stack once", async 
   const fetcher = vi
     .fn()
     .mockResolvedValueOnce(
-      response({ assets: [], targets: [...structuredClone(targets), sibling] }),
+      Response.json({ assets: [], targets: [...structuredClone(targets), sibling] }),
     )
     .mockResolvedValueOnce(
-      response({
+      Response.json({
         receipt_id: "rated",
         after: [{ file_id: "raw", revision: 9, values: { ...targets[0]!.values, rating: 5 } }],
       }),
@@ -290,7 +278,7 @@ it("leaves shortcut navigation usable when preparing its targets fails", async (
   const editor = new PhotoAuthoredEditor("session", vi.fn());
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValue(response({ detail: "Refresh your selection" }, 412)),
+    vi.fn().mockResolvedValue(Response.json({ detail: "Refresh your selection" }, { status: 412 })),
   );
   await editor.edit({ asset_ids: ["asset"] }, { rating: 5 }, false, vi.fn());
   expect(editor.error).toBe("Refresh your selection");
@@ -303,9 +291,9 @@ it("reuses prepared search targets with their latest revisions", async () => {
   editor.tags = [{ id: "tag", name: "Portfolio" }] as Tag[];
   const fetcher = vi
     .fn()
-    .mockResolvedValueOnce(response({ assets: [asset], targets }))
+    .mockResolvedValueOnce(Response.json({ assets: [asset], targets }))
     .mockResolvedValueOnce(
-      response({
+      Response.json({
         receipt_id: "first",
         after: targets.map((t) => ({
           file_id: t.file_id,
@@ -315,7 +303,7 @@ it("reuses prepared search targets with their latest revisions", async () => {
       }),
     )
     .mockResolvedValueOnce(
-      response({
+      Response.json({
         receipt_id: "second",
         after: targets.map((t) => ({
           file_id: t.file_id,
@@ -348,7 +336,7 @@ it("aborts pending preparation when visibility must be revalidated", async () =>
   const pending = editor.prepare({ asset_ids: ["asset"] });
   editor.conceal();
   expect(fetcher.mock.calls[0]![1].signal!.aborted).toBe(true);
-  finish(response({ assets: [asset], targets }));
+  finish(Response.json({ assets: [asset], targets }));
   await pending;
   expect(editor.targets).toHaveLength(0);
   expect(editor.asset).toBeUndefined();
@@ -374,14 +362,14 @@ async function reloadPreparedMembers(
   const fetcher = vi.fn();
   if (writes)
     fetcher.mockResolvedValueOnce(
-      response(
+      Response.json(
         { detail: "Photo changed" },
-        selected === "unchanged" ? 412 : selected === "display trashed" ? 409 : 404,
+        { status: selected === "unchanged" ? 412 : selected === "display trashed" ? 409 : 404 },
       ),
     );
   fetcher
     .mockResolvedValueOnce(
-      response({
+      Response.json({
         assets: [
           {
             ...asset,
@@ -398,7 +386,7 @@ async function reloadPreparedMembers(
             : [remaining, added],
       }),
     )
-    .mockResolvedValueOnce(response({ receipt_id: "retry", after: [] }));
+    .mockResolvedValueOnce(Response.json({ receipt_id: "retry", after: [] }));
   vi.stubGlobal("fetch", fetcher);
   if (selected === "revalidated") {
     editor.targets = [...editor.targets, preparedPhoto(3)];
@@ -554,7 +542,10 @@ it.each(["pending", "failed"])(
             };
           }),
       );
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ assets: [asset], targets })));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(Response.json({ assets: [asset], targets })),
+      );
       await editor.prepare({ asset_ids: ["asset"] });
       expect(editor.loadTags).toHaveBeenCalledOnce();
       expect(editor.tagsLoading).toBe(true);
@@ -610,15 +601,15 @@ it.each(["shared receipt", "no-op edit", "empty Undo"])(
     }));
     const fetcher = vi
       .fn()
-      .mockResolvedValueOnce(response({ receipt_id: "first", before, after: rated }))
-      .mockResolvedValueOnce(response({ receipt_id: "latest", before: rated, after: picked }));
+      .mockResolvedValueOnce(Response.json({ receipt_id: "first", before, after: rated }))
+      .mockResolvedValueOnce(Response.json({ receipt_id: "latest", before: rated, after: picked }));
     vi.stubGlobal("fetch", fetcher);
     const refresh = vi.fn();
     await first.edit({}, { rating: 5 }, false, refresh);
     await first.edit({}, { flag: "pick" }, false, refresh);
     refresh.mockClear();
     if (behavior === "no-op edit") {
-      fetcher.mockResolvedValueOnce(response({ receipt_id: "", before: [], after: [] }));
+      fetcher.mockResolvedValueOnce(Response.json({ receipt_id: "", before: [], after: [] }));
       await first.edit({}, { flag: "pick" }, false, refresh);
       expect(first.dirty).toBe(false);
       expect(first.receiptID).toBe("latest");
@@ -631,8 +622,8 @@ it.each(["shared receipt", "no-op edit", "empty Undo"])(
       current[0].values.rating = 2;
       fetcher.mockImplementation(async (url: string) =>
         url.endsWith("/prepare")
-          ? response(photoPreparation(current))
-          : response({ detail: "Changed elsewhere", code: "stale_revision" }, 412),
+          ? Response.json(photoPreparation(current))
+          : Response.json({ detail: "Changed elsewhere", code: "stale_revision" }, { status: 412 }),
       );
       first.dispose();
       const next = new PhotoAuthoredEditor("session", vi.fn(), state);
@@ -647,7 +638,7 @@ it.each(["shared receipt", "no-op edit", "empty Undo"])(
       expect(refresh).not.toHaveBeenCalled();
       next.dispose();
     } else {
-      fetcher.mockResolvedValueOnce(response({ receipt_id: "", before: [], after: [] }));
+      fetcher.mockResolvedValueOnce(Response.json({ receipt_id: "", before: [], after: [] }));
       first.receiptID = "empty";
       first.undoState.summary = "1 file updated: rating";
       await first.undo(refresh);
@@ -714,13 +705,13 @@ it("keeps newer assigned tag reads over an older answer", async () => {
   let older!: () => void;
   const fetcher = vi.fn(async (url: string) =>
     url.endsWith("/tags/renamed")
-      ? response(tag("renamed", "New name", 2))
-      : response({ detail: "Missing" }, 404),
+      ? Response.json(tag("renamed", "New name", 2))
+      : Response.json({ detail: "Missing" }, { status: 404 }),
   );
   fetcher.mockImplementationOnce(
     () =>
       new Promise<Response>(
-        (resolve) => (older = () => resolve(response(tag("renamed", "Old name")))),
+        (resolve) => (older = () => resolve(Response.json(tag("renamed", "Old name")))),
       ),
   );
   vi.stubGlobal("fetch", fetcher);
@@ -746,7 +737,7 @@ it("rereads a staged keyword renamed off the catalog page", async () => {
   expect(editor.tags.map((value) => value.name)).toEqual(["Other", "Travel"]);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => response(tag("Voyages"))),
+    vi.fn(async () => Response.json(tag("Voyages"))),
   );
   await editor.refreshAssignedTags();
   expect(editor.tags.map((value) => value.name)).toEqual(["Other", "Voyages"]);
@@ -760,11 +751,13 @@ it("waits for every keyword read before a refresh pass fails", async () => {
   let finish!: () => void;
   const fetcher = vi.fn((url: string) =>
     url.endsWith("/tags/down")
-      ? Promise.resolve(response({ detail: "Down" }, 503))
+      ? Promise.resolve(Response.json({ detail: "Down" }, { status: 503 }))
       : new Promise<Response>(
           (resolve) =>
             (finish = () =>
-              resolve(response({ id: "slow", name: "Slow", revision: 1, assignment_count: 1 }))),
+              resolve(
+                Response.json({ id: "slow", name: "Slow", revision: 1, assignment_count: 1 }),
+              )),
         ),
   );
   vi.stubGlobal("fetch", fetcher);
@@ -793,9 +786,11 @@ it("retries a live keyword read outside the catalog before consuming the queued 
     vi.fn(async (url: string) => {
       if (url.endsWith("/prepare")) {
         prepares++;
-        return response({ assets: [asset], targets: latest });
+        return Response.json({ assets: [asset], targets: latest });
       }
-      return ++reads === 1 ? response({ detail: "Keywords unavailable" }, 503) : response(keyword);
+      return ++reads === 1
+        ? Response.json({ detail: "Keywords unavailable" }, { status: 503 })
+        : Response.json(keyword);
     }),
   );
   try {
@@ -824,12 +819,12 @@ it.each([false, true])(
     const fetcher = vi
       .fn()
       .mockImplementationOnce(() => new Promise<Response>((resolve) => (finish = resolve)))
-      .mockImplementation(async () => response({ assets: [asset], targets: latest }));
+      .mockImplementation(async () => Response.json({ assets: [asset], targets: latest }));
     vi.stubGlobal("fetch", fetcher);
     const refreshing = editor.invalidate();
     await vi.waitFor(() => expect(finish).toBeDefined());
     editor.stage({ caption: "Draft" });
-    finish(response({ assets: [asset], targets: latest }));
+    finish(Response.json({ assets: [asset], targets: latest }));
     await refreshing;
     expect(editor.value("caption")).toBe("Draft");
     expect(editor.targets.map((target) => target.revision)).toEqual([1, 1]);
@@ -858,12 +853,12 @@ it("rereads a stack still preparing when a live change arrives", async () => {
   const fetcher = vi
     .fn()
     .mockImplementationOnce(() => new Promise<Response>((resolve) => (finish = resolve)))
-    .mockResolvedValue(response({ assets: [asset], targets: stack(2) }));
+    .mockResolvedValue(Response.json({ assets: [asset], targets: stack(2) }));
   vi.stubGlobal("fetch", fetcher);
   const preparing = editor.prepareStack(["asset"], false);
   await vi.waitFor(() => expect(finish).toBeDefined());
   const refreshing = editor.invalidate();
-  finish(response({ assets: [asset], targets: stack(1) }));
+  finish(Response.json({ assets: [asset], targets: stack(1) }));
   await preparing;
   await refreshing;
   expect(editor.stackTargets.map((target) => target.revision)).toEqual([2, 2]);
@@ -881,10 +876,10 @@ it("keeps a draft's original revisions when a stack read lands after the draft s
     vi.fn((url: string, init: RequestInit) => {
       if (url.endsWith("/prepare"))
         return new Promise<Response>((resolve) => {
-          finish = () => resolve(response({ assets: [asset], targets: stack(2) }));
+          finish = () => resolve(Response.json({ assets: [asset], targets: stack(2) }));
         });
       edits.push(JSON.parse(String(init.body)));
-      return Promise.resolve(response({ detail: "Photo metadata changed." }, 409));
+      return Promise.resolve(Response.json({ detail: "Photo metadata changed." }, { status: 409 }));
     }),
   );
   const preparing = editor.prepareStack(["asset"], false);
@@ -920,9 +915,9 @@ it("keeps an edit counted as a write while its keyword lookup and refresh run", 
       url.endsWith("/tags/kw")
         ? new Promise<Response>((resolve) => {
             answerTag = () =>
-              resolve(response({ id: "kw", name: "Kw", revision: 1, assignment_count: 1 }));
+              resolve(Response.json({ id: "kw", name: "Kw", revision: 1, assignment_count: 1 }));
           })
-        : Promise.resolve(response(receipt)),
+        : Promise.resolve(Response.json(receipt)),
     ),
   );
   const refresh = vi.fn(async () => {
@@ -945,11 +940,11 @@ it.each([412, 404])(
     const editor = new PhotoAuthoredEditor("session", vi.fn());
     let removed = false;
     const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
-      if (!removed) return response({ assets: [asset], targets: structuredClone(targets) });
+      if (!removed) return Response.json({ assets: [asset], targets: structuredClone(targets) });
       // Only a read that skips unavailable photos survives the removal.
       return JSON.parse(String(init.body)).skip_unavailable
-        ? response({ assets: [], targets: [] })
-        : response({ detail: "The photo is gone" }, status);
+        ? Response.json({ assets: [], targets: [] })
+        : Response.json({ detail: "The photo is gone" }, { status: status });
     });
     vi.stubGlobal("fetch", fetcher);
     await editor.prepare({ asset_ids: ["asset"] });
@@ -983,7 +978,7 @@ it("keeps the prepared stack usable while a live update refreshes it", async () 
   const sibling = preparedPhoto(3, { asset_id: "other", file_id: "other-file" });
   const stack = () => [...structuredClone(targets), sibling];
   const revisions = () => editor.stackTargets.map((target) => target.revision);
-  const fetcher = vi.fn().mockResolvedValue(response({ assets: [asset], targets: stack() }));
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ assets: [asset], targets: stack() }));
   vi.stubGlobal("fetch", fetcher);
   await editor.prepareStack(["asset", "other"], false);
   expect(revisions()).toEqual([1, 1, 1]);
@@ -995,13 +990,13 @@ it("keeps the prepared stack usable while a live update refreshes it", async () 
   expect(editor.needsStack(["asset", "other"], false)).toBe(false);
   expect(revisions()).toEqual([1, 1, 1]);
   const latest = stack().map((target) => ({ ...target, revision: 7 }));
-  fetcher.mockResolvedValue(response({ assets: [asset], targets: latest }));
-  finish(response({ assets: [asset], targets: latest.slice(0, 2) }));
+  fetcher.mockResolvedValue(Response.json({ assets: [asset], targets: latest }));
+  finish(Response.json({ assets: [asset], targets: latest.slice(0, 2) }));
   await refreshing;
   expect(editor.stackLoading).toBe(false);
   expect(revisions()).toEqual([7, 7, 7]);
-  fetcher.mockResolvedValueOnce(response({ assets: [asset], targets: latest.slice(0, 2) }));
-  fetcher.mockResolvedValueOnce(response({ detail: "Metadata unavailable" }, 503));
+  fetcher.mockResolvedValueOnce(Response.json({ assets: [asset], targets: latest.slice(0, 2) }));
+  fetcher.mockResolvedValueOnce(Response.json({ detail: "Metadata unavailable" }, { status: 503 }));
   await expect(editor.invalidate()).rejects.toThrow("Metadata unavailable");
   expect(editor.stackLoading).toBe(false);
   expect(revisions()).toEqual([7, 7, 7]);
@@ -1023,12 +1018,13 @@ function editAfterQuietRead(editor: PhotoAuthoredEditor, stack = false) {
   const fetcher = vi.fn((url: string, init: RequestInit) =>
     url.endsWith("/prepare")
       ? new Promise<Response>((resolve, reject) => {
-          answer = () => resolve(response({ assets: [asset], targets: structuredClone(targets) }));
+          answer = () =>
+            resolve(Response.json({ assets: [asset], targets: structuredClone(targets) }));
           const abort = () => reject(new DOMException("", "AbortError"));
           if (init.signal!.aborted) abort();
           else init.signal!.addEventListener("abort", abort);
         })
-      : Promise.resolve(response(receipt)),
+      : Promise.resolve(Response.json(receipt)),
   );
   vi.stubGlobal("fetch", fetcher);
   if (stack) void editor.prepareStack(["asset"], false, false, true);
@@ -1066,12 +1062,12 @@ async function expectEditIgnoresStalledKeywordLookup(
   const tagged = structuredClone(targets).map((target) => ({ ...target, tags: ["unlisted"] }));
   const fetcher = vi.fn((url: string, init: RequestInit) => {
     if (url.endsWith("/prepare"))
-      return Promise.resolve(response({ assets: [asset], targets: tagged }));
+      return Promise.resolve(Response.json({ assets: [asset], targets: tagged }));
     if (url.endsWith("/tags/unlisted"))
       return new Promise<Response>((_, reject) =>
         init.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }),
       );
-    return Promise.resolve(response({ receipt_id: "receipt", before: [], after: [] }));
+    return Promise.resolve(Response.json({ receipt_id: "receipt", before: [], after: [] }));
   });
   vi.stubGlobal("fetch", fetcher);
   let reading: Promise<unknown>;
@@ -1140,7 +1136,7 @@ it.each(["assigned tags", "edit counts", "Undo counts"])(
     const editor = new PhotoAuthoredEditor("session", vi.fn()),
       assigned = "40000000-0000-4000-8000-000000000001",
       catalogID = "tag-0";
-    const catalog = Array.from({ length: 1001 }, (_, index) => ({
+    const catalog = Array.from({ length: 3 }, (_, index) => ({
       id: `tag-${index}`,
       name: index ? `Keyword ${index}` : "Portfolio",
       revision: 1,
@@ -1149,7 +1145,7 @@ it.each(["assigned tags", "edit counts", "Undo counts"])(
     let assignedCount = 1;
     const fetcher = vi.fn(async (url: string) => {
       if (url.endsWith("/photos/authored/prepare"))
-        return response({
+        return Response.json({
           assets: [asset],
           targets: targets.map((target, index) => ({
             ...target,
@@ -1157,14 +1153,14 @@ it.each(["assigned tags", "edit counts", "Undo counts"])(
           })),
         });
       if (url.endsWith(`/tags/${assigned}`))
-        return response({
+        return Response.json({
           id: assigned,
           name: "Beyond the catalog",
           revision: assignedCount,
           assignment_count: assignedCount,
         });
       if (url.endsWith(`/tags/${catalogID}`))
-        return response({
+        return Response.json({
           id: catalogID,
           name: "Portfolio",
           revision: assignedCount === 2 ? 2 : 3,
@@ -1172,7 +1168,7 @@ it.each(["assigned tags", "edit counts", "Undo counts"])(
         });
       const undo = url.endsWith("/undo");
       assignedCount = undo ? 1 : 2;
-      return response({
+      return Response.json({
         receipt_id: undo ? "inverse" : "edit",
         before: targets,
         after: targets,
@@ -1199,8 +1195,8 @@ it.each(["assigned tags", "edit counts", "Undo counts"])(
         "/api/v1/photos/authored/prepare",
         `/api/v1/tags/${assigned}`,
       ]);
-      expect(editor.tags).toHaveLength(1002);
-      expect(catalog).toHaveLength(1001);
+      expect(editor.tags).toHaveLength(4);
+      expect(catalog).toHaveLength(3);
       await assertCount(/Beyond the catalog/, 1);
     } else {
       const notify = vi.fn();
@@ -1235,7 +1231,7 @@ it.each(["assigned tags", "edit counts", "Undo counts"])(
           assignment_count: 0,
           revision: 3,
         });
-        expect(editor.tags.find((tag) => tag.id === "tag-1000")).toEqual(catalog[1000]);
+        expect(editor.tags.find((tag) => tag.id === "tag-2")).toEqual(catalog[2]);
       }
     }
     editor.dispose();
@@ -1247,7 +1243,7 @@ it.each(["edit", "Undo"])(
   async (action) => {
     const editor = editorWithTargets(),
       fetcher = vi.fn(async () =>
-        response({ receipt_id: "receipt", before: targets, after: targets }),
+        Response.json({ receipt_id: "receipt", before: targets, after: targets }),
       );
     vi.stubGlobal("fetch", fetcher);
     let settle!: () => void;
@@ -1280,7 +1276,7 @@ it("keeps a later edit busy when an earlier refresh finishes during its write", 
   let finishWrite!: (value: Response) => void;
   const fetcher = vi
     .fn()
-    .mockResolvedValueOnce(response({ receipt_id: "first", before: targets, after: targets }))
+    .mockResolvedValueOnce(Response.json({ receipt_id: "first", before: targets, after: targets }))
     .mockImplementationOnce(
       () =>
         new Promise<Response>((resolve) => {
@@ -1310,7 +1306,7 @@ it("keeps a later edit busy when an earlier refresh finishes during its write", 
   await first;
   expect(editor.busy).toBe(true);
   expect(editor.canChangeTarget()).toBe(false);
-  finishWrite(response({ receipt_id: "second", before: targets, after: targets }));
+  finishWrite(Response.json({ receipt_id: "second", before: targets, after: targets }));
   await second;
   expect(editor.busy).toBe(false);
   editor.dispose();
@@ -1327,14 +1323,14 @@ it("reads external metadata retained while an edit response is pending", async (
   const fetcher = vi.fn((url: string) =>
     url.endsWith("/edit")
       ? new Promise<Response>((resolve) => (finish = resolve))
-      : Promise.resolve(response({ assets: [asset], targets: latest })),
+      : Promise.resolve(Response.json({ assets: [asset], targets: latest })),
   );
   vi.stubGlobal("fetch", fetcher);
   const editing = editor.edit({ asset_ids: ["asset"] }, { caption: "My edit" }, false, vi.fn());
   await vi.waitFor(() => expect(finish).toBeDefined());
   await editor.invalidate();
   finish(
-    response({
+    Response.json({
       receipt_id: "edited",
       before: targets,
       after: targets.map((target) => ({
@@ -1366,13 +1362,13 @@ it.each(["resolution", "background"])(
     const before = { ...targets[0]!, revision: 2, node_revision: 2 };
     const editor = withXMP(editorWithTargets(), structuredClone(conflict));
     editor.targets[0] = { ...before, xmp: structuredClone(conflict) };
-    const catalog = Array.from({ length: 1001 }, (_, i) => ({
+    const catalog = Array.from({ length: 3 }, (_, i) => ({
       id: `tag-${i}`,
       name: `Keyword ${i}`,
       revision: 1,
       assignment_count: 0,
     })) as Tag[];
-    const fresh = { ...catalog[1000]!, revision: 2, assignment_count: 1 };
+    const fresh = { ...catalog[2]!, revision: 2, assignment_count: 1 };
     const imported = {
       ...before,
       revision: 3,
@@ -1394,12 +1390,12 @@ it.each(["resolution", "background"])(
       keyword_nodes: [{ node_id: 1, after_revision: 4 }],
     };
     editor.catalog(catalog);
-    editor.loadTags = async () => editor.catalog(catalog.slice(0, 1000));
+    editor.loadTags = async () => editor.catalog(catalog.slice(0, 2));
     const fetcher = vi.fn(async (url: string) => {
-      if (url.endsWith("/xmp")) return response(receipt);
-      if (url.endsWith(`/tags/${fresh.id}`)) return response(fresh);
+      if (url.endsWith("/xmp")) return Response.json(receipt);
+      if (url.endsWith(`/tags/${fresh.id}`)) return Response.json(fresh);
       if (url.endsWith("/photos/authored/prepare"))
-        return response(
+        return Response.json(
           photoPreparation([imported, { ...targets[1]!, revision: 2, node_revision: 2 }]),
         );
       throw new Error(`Unexpected request: ${url}`);
@@ -1420,7 +1416,7 @@ it.each(["resolution", "background"])(
     expect(editor.tags.find((tag) => tag.id === fresh.id)).toEqual(fresh);
     await fireEvent.click(screen.getByRole("combobox", { name: /Keyword:/ }));
     expect(
-      within(screen.getByRole("option", { name: /Keyword 1000/ })).getByText("1", { exact: true }),
+      within(screen.getByRole("option", { name: /Keyword 2/ })).getByText("1", { exact: true }),
     ).toBeTruthy();
     editor.dispose();
   },
@@ -1431,9 +1427,9 @@ it("keeps the inspected conflict and polling when preparing its stack", async ()
   const editor = new PhotoAuthoredEditor("session", vi.fn());
   const target = { ...structuredClone(targets[0]!), xmp: structuredClone(conflict) };
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
-    if (url.endsWith("/xmp")) return response({});
+    if (url.endsWith("/xmp")) return Response.json({});
     const request = JSON.parse(options!.body as string);
-    return response(
+    return Response.json(
       request.stack
         ? photoPreparation([...structuredClone(targets), preparedPhoto(3, { asset_id: "other" })])
         : photoPreparation([target]),
@@ -1472,8 +1468,10 @@ it("shows conflicting properties and resolves the recorded conflict", async () =
   };
   const fetcher = vi.fn<typeof fetch>(async (url) =>
     String(url).endsWith("/xmp")
-      ? response(receipt)
-      : response(photoPreparation([imported, { ...targets[1]!, revision: 2, node_revision: 2 }])),
+      ? Response.json(receipt)
+      : Response.json(
+          photoPreparation([imported, { ...targets[1]!, revision: 2, node_revision: 2 }]),
+        ),
   );
   vi.stubGlobal("fetch", fetcher);
   ui(editor);
@@ -1522,7 +1520,10 @@ it("asks for a refresh when the conflict changed before the choice", async () =>
   const editor = withXMP(editorWithTargets(), structuredClone(conflict));
   editor.targets[0]!.revision = 2;
   editor.targets[0]!.node_revision = 2;
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ detail: "stale" }, 412)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(Response.json({ detail: "stale" }, { status: 412 })),
+  );
   await editor.resolveXMP("raw", "catalog");
   expect(editor.error).toBe("The photo or sidecar changed. Reopen the photo and choose again.");
   editor.dispose();
@@ -2017,7 +2018,7 @@ it.each(["rating", "rating and keywords"])(
     let accepted = false;
     const fetcher = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/photos/authored/edit"))
-        return response({
+        return Response.json({
           receipt_id: "metadata-receipt",
           before: [],
           after: [{ file_id: "jpeg", revision: 2, values: { ...targets[1]!.values, rating: 5 } }],
@@ -2025,13 +2026,13 @@ it.each(["rating", "rating and keywords"])(
             field === "rating and keywords" ? [{ node_id: 2, tag_id: "coast", after: true }] : [],
           keyword_nodes: field === "rating and keywords" ? [{ node_id: 2, after_revision: 3 }] : [],
         });
-      if (url.endsWith("/tags/coast")) return response({ id: "coast", name: "Coast" });
+      if (url.endsWith("/tags/coast")) return Response.json({ id: "coast", name: "Coast" });
       if (url.endsWith("/photos/suggestions/suggestion/response")) {
         const request = JSON.parse(String(init?.body));
         if (request.source_revision !== 2 || request.node_revision !== nodeRevision)
-          return response({ detail: "Photo changed" }, 409);
+          return Response.json({ detail: "Photo changed" }, { status: 409 });
         accepted = true;
-        return response({
+        return Response.json({
           ...editor.suggestions[0],
           value: { caption: "", tags: [], visible_text: "" },
           authored_receipt: { receipt_id: "caption-receipt", before: [], after: [], keywords: [] },
@@ -2062,7 +2063,7 @@ it.each(["rating", "rating and keywords"])(
     expect(editor.undoState.summary).toBe("Accepted caption");
     fetcher.mockImplementationOnce(async (url: string) => {
       expect(url).toContain("/caption-receipt/undo");
-      return response({
+      return Response.json({
         receipt_id: "inverse",
         after: [{ file_id: "jpeg", revision: 4, values: { ...targets[1]!.values, rating: 5 } }],
       });
@@ -2093,7 +2094,7 @@ it("keeps the latest authored Undo when dismissing a partly accepted suggestion"
     "fetch",
     vi
       .fn()
-      .mockResolvedValueOnce(response(accepted))
+      .mockResolvedValueOnce(Response.json(accepted))
       .mockResolvedValueOnce(preparedSuggestions([accepted])),
   );
   await editor.respondSuggestion(suggestion, true, ["coast"]);
@@ -2102,7 +2103,7 @@ it("keeps the latest authored Undo when dismissing a partly accepted suggestion"
     vi
       .fn()
       .mockResolvedValueOnce(
-        response({
+        Response.json({
           receipt_id: "latest-rating-receipt",
           before: [],
           after: [{ file_id: "jpeg", revision: 2, values: { ...targets[1]!.values, rating: 5 } }],
@@ -2116,7 +2117,7 @@ it("keeps the latest authored Undo when dismissing a partly accepted suggestion"
     vi
       .fn()
       .mockResolvedValueOnce(
-        response({ ...suggestion, value: { caption: "", tags: [], visible_text: "" } }),
+        Response.json({ ...suggestion, value: { caption: "", tags: [], visible_text: "" } }),
       )
       .mockResolvedValueOnce(preparedSuggestions([])),
   );
@@ -2162,12 +2163,12 @@ it("reloads reviewed photo revisions after a stale suggestion response", async (
   const refreshed = targets.map((target) => ({ ...target, revision: 9, node_revision: 10 }));
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(response({ detail: "photo revision changed" }, 409))
+    .mockResolvedValueOnce(Response.json({ detail: "photo revision changed" }, { status: 409 }))
     .mockResolvedValueOnce(
       preparedSuggestions([{ ...suggestion, source_revision: 9, node_revision: 10 }], refreshed),
     )
     .mockResolvedValueOnce(
-      response({
+      Response.json({
         ...suggestion,
         value: { caption: "", tags: [], visible_text: "" },
       }),
@@ -2228,7 +2229,7 @@ function photoSuggestion(overrides: Partial<api.PhotoSuggestion>): api.PhotoSugg
 }
 
 function preparedSuggestions(suggestions: api.PhotoSuggestion[], prepared = targets) {
-  return response({ assets: [asset], targets: prepared, suggestions });
+  return Response.json({ assets: [asset], targets: prepared, suggestions });
 }
 
 it("reads assigned tags with a fresh signal after a failed edit keeps its draft", async () => {
@@ -2239,8 +2240,8 @@ it("reads assigned tags with a fresh signal after a failed edit keeps its draft"
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
     init.signal?.throwIfAborted();
     return url.endsWith("/tags/assigned")
-      ? response({ id: "assigned", name: "Assigned", revision: 1, assignment_count: 1 })
-      : response({ detail: "Edit unavailable" }, 503);
+      ? Response.json({ id: "assigned", name: "Assigned", revision: 1, assignment_count: 1 })
+      : Response.json({ detail: "Edit unavailable" }, { status: 503 });
   });
   vi.stubGlobal("fetch", fetcher);
   await editor.edit({ asset_ids: ["asset"] }, { rating: 5 }, false, vi.fn());

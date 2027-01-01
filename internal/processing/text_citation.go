@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
@@ -26,14 +29,36 @@ func (service *Service) ResolveTextCitation(
 	}
 	var result document.ResolvedTextCitation
 	err := service.gate.CaptureContext(ctx, func() error {
-		artifact, err := service.catalog.RetainedTextCitation(ctx, citation)
+		artifact, err := service.visibleTextCitation(ctx, citation)
 		if err != nil {
 			return err
+		}
+		if artifact.Inline != nil {
+			text, err := readCitationRange(ctx, bytes.NewReader(artifact.Inline), citation, artifact.Size)
+			if err != nil {
+				return err
+			}
+			result = resolvedTextCitation(citation, text)
+			return nil
 		}
 		result, err = readTextCitation(ctx, service.blobs, citation, artifact.Size)
 		return err
 	})
 	return result, err
+}
+
+func (service *Service) visibleTextCitation(ctx context.Context, citation document.TextCitation) (processingstore.RetainedText, error) {
+	artifact, err := service.catalog.RetainedTextCitation(ctx, citation)
+	if err != nil {
+		return processingstore.RetainedText{}, err
+	}
+	if err := service.checkRenditionInput(ctx, citation.ContentVersionID.String(), citation.BuildID); err != nil {
+		if errors.Is(err, corestore.ErrNotFound) {
+			return processingstore.RetainedText{}, document.ErrCitationUnavailable
+		}
+		return processingstore.RetainedText{}, err
+	}
+	return artifact, nil
 }
 
 func readTextCitation(
@@ -50,9 +75,13 @@ func readTextCitation(
 	if err := finishCitationStream(ctx, stream, readErr); err != nil {
 		return document.ResolvedTextCitation{}, err
 	}
+	return resolvedTextCitation(citation, text), nil
+}
+
+func resolvedTextCitation(citation document.TextCitation, text string) document.ResolvedTextCitation {
 	digest := sha256.Sum256([]byte(text))
 	return document.ResolvedTextCitation{Citation: citation, Text: text,
-		TextSHA256: hex.EncodeToString(digest[:]), TextBytes: len(text)}, nil
+		TextSHA256: hex.EncodeToString(digest[:]), TextBytes: len(text)}
 }
 
 func openCitationStream(

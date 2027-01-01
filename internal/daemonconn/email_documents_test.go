@@ -7,7 +7,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,9 +22,9 @@ func TestClientEmailDocumentProcessingConsentErrors(t *testing.T) {
 		cause  error
 		status int
 	}{
-		{"processing_consent_required", store.ErrProcessingConsentRequired, http.StatusPreconditionRequired},
-		{"processing_consent_expired", store.ErrProcessingConsentExpired, http.StatusPreconditionFailed},
-		{"processing_consent_revoked", store.ErrProcessingConsentRevoked, http.StatusPreconditionFailed},
+		{"processing_consent_required", processingstore.ErrProcessingConsentRequired, http.StatusPreconditionRequired},
+		{"processing_consent_expired", processingstore.ErrProcessingConsentExpired, http.StatusPreconditionFailed},
+		{"processing_consent_revoked", processingstore.ErrProcessingConsentRevoked, http.StatusPreconditionFailed},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -42,9 +42,9 @@ func TestClientEmailDocumentProcessingConsentErrors(t *testing.T) {
 func TestClientEmailDocumentsExplicitConsent(t *testing.T) {
 	c, s := newClient(t, serverKey)
 	r := document.ProcessingConsentRequest{Principal: "operator:synthetic", Scope: "attachment:synthetic", ProfileFingerprint: fmtHash(sha256.Sum256([]byte("profile"))), DisclosureFingerprint: fmtHash(sha256.Sum256([]byte("disclosure"))), InputClasses: []string{"original_source"}}
-	a := store.ProviderOperationAuthorizationRequest{Principal: r.Principal, Scope: r.Scope, ProfileFingerprint: r.ProfileFingerprint, DisclosureFingerprint: r.DisclosureFingerprint, InputClasses: r.InputClasses}
+	a := processingstore.ProviderOperationAuthorizationRequest{Principal: r.Principal, Scope: r.Scope, ProfileFingerprint: r.ProfileFingerprint, DisclosureFingerprint: r.DisclosureFingerprint, InputClasses: r.InputClasses}
 	_, err := s.AuthorizeProviderOperation(t.Context(), a)
-	require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired)
 	grant, err := c.GrantScopedProcessingConsent(t.Context(), r)
 	require.NoError(t, err)
 	authorized, err := s.AuthorizeProviderOperation(t.Context(), a)
@@ -54,7 +54,7 @@ func TestClientEmailDocumentsExplicitConsent(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, revoked.Fence, grant.RevocationFence)
 	_, err = s.AuthorizeProviderOperation(t.Context(), a)
-	require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 }
 
 func TestClientEmailDocumentsRoundTrip(t *testing.T) {

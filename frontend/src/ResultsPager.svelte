@@ -26,15 +26,20 @@
       <Button
         size="sm"
         disabled={status !== "ready" || !page.previous_cursor}
-        onclick={() => onpage("previous")}>Previous page</Button
+        onclick={() => onpage("previous")}
       >
+        Previous page
+      </Button>
       <Button
         size="sm"
         disabled={status !== "ready" || !page.next_cursor}
-        onclick={() => onpage("next")}>Next page</Button
+        onclick={() => onpage("next")}
       >
-      {#if status === "expired"}<Button size="sm" tone="info" onclick={onrunagain}>Run again</Button
-        >{/if}
+        Next page
+      </Button>
+      {#if status === "expired"}
+        <Button size="sm" tone="info" onclick={onrunagain}>Run again</Button>
+      {/if}
     </div>
   </nav>
 {/if}

@@ -95,7 +95,7 @@ export function photoAlbum(overrides: Partial<PhotoAlbumSummary> = {}): PhotoAlb
 export function albumResponse(body: unknown, status = 200): Response {
   const revision =
     body && typeof body === "object" && "revision" in body ? body.revision : undefined;
-  return new Response(JSON.stringify(body), {
+  return Response.json(body, {
     status,
     headers: revision === undefined ? {} : { ETag: `"${revision}"` },
   });

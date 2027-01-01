@@ -27,6 +27,7 @@ test("downloads recipient ZIPs for completed reviews and imports their numbers",
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   const run = async (...args: string[]) =>
     (

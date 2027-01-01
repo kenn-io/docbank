@@ -4,15 +4,18 @@
     $props();
 </script>
 
-{#if proposal}<span
+{#if proposal}
+  <span
     class="proposal"
     class:compact
     class:keep={proposal.flag === "pick"}
     data-kit-tone={proposal.flag === "pick" ? "success" : undefined}
     title={`${proposal.rationale} · ${Math.round(proposal.confidence * 100)}% confidence`}
     aria-label={proposal.flag === "pick" ? "Suggested keep" : "Suggested cut"}
-    >{proposal.flag === "pick" ? "KEEP" : "CUT"}</span
-  >{/if}
+  >
+    {proposal.flag === "pick" ? "KEEP" : "CUT"}
+  </span>
+{/if}
 
 <style>
   .proposal {

@@ -21,7 +21,6 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   history.replaceState(null, "", "/");
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -54,18 +53,6 @@ function start(
     "",
     `${path}#web_session=synthetic&web_upload_secret=proof${fragment}`,
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const response = respond?.(new URL(url, location.origin), init);
@@ -403,7 +390,7 @@ it("offers tags from every page and new tags when adding a watched folder", asyn
   await search("Projects");
   await fireEvent.click(await screen.findByRole("option", { name: "Create “Projects”" }));
   expect(await screen.findByRole("button", { name: "Remove Projects" })).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
   await search("Projects");
   expect(await screen.findByRole("option", { name: "Projects (0)" })).toBeTruthy();

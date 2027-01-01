@@ -50,7 +50,9 @@ func (v *Vault) StartProcessing(ctx context.Context, request StartProcessingRequ
 	defer v.lifecycle.RUnlock()
 	job, err := v.processing.Start(ctx, internalprocessing.StartRequest{
 		Selector:        toProcessingSelector(request.PlanRequest.Selector),
-		PlanFingerprint: request.PlanFingerprint, Consent: request.Consent})
+		PlanFingerprint: request.PlanFingerprint, Consent: request.Consent,
+		RetryUnknownOutcome: request.RetryUnknownOutcome,
+	})
 	if err != nil {
 		return ProcessingJob{}, err
 	}
@@ -96,8 +98,9 @@ func (v *Vault) ProcessingStatus(ctx context.Context, request ProcessingStatusRe
 		return ProcessingStatus{}, err
 	}
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
+		FailureCharacters: status.FailureCharacters, FailureCharacterLimit: status.FailureCharacterLimit,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
-		CompletedBindings: status.CompletedBindings}, nil
+		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}, nil
 }
 
 func (v *Vault) Rendition(ctx context.Context, request RenditionRequest) (*RenditionContent, error) {
@@ -226,7 +229,8 @@ func fromProcessingPlan(plan internalprocessing.Plan) ProcessingPlan {
 		RetainedClasses: plan.RetainedClasses, ConsentRequired: plan.ConsentRequired,
 		BackupConsequence:         plan.BackupConsequence,
 		RenditionIneligibleReason: plan.RenditionIneligibleReason,
-		Estimate: ProcessingEstimate{SourceBytes: plan.Estimate.SourceBytes,
+		FailureCharacters:         plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit,
+		Estimate: ProcessingEstimate{Scope: plan.Estimate.Scope, SourceBytes: plan.Estimate.SourceBytes,
 			ProviderCalls: plan.Estimate.ProviderCalls, VectorSpaces: plan.Estimate.VectorSpaces},
 		Flow: make([]ProcessingFlowHop, len(plan.Flow))}
 	for index, hop := range plan.Flow {
@@ -323,4 +327,13 @@ func fromSearchReport(report internalprocessing.SearchReport, explain bool) Docu
 		}
 	}
 	return result
+}
+
+// ResolveRenditions finds existing Markdown without starting processing.
+func (v *Vault) ResolveRenditions(ctx context.Context, request ResolveRenditionsRequest) (RenditionResolutionPage, error) {
+	if err := v.begin(ctx); err != nil {
+		return RenditionResolutionPage{}, err
+	}
+	defer v.lifecycle.RUnlock()
+	return v.processing.ResolveRenditions(ctx, request)
 }

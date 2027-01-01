@@ -22,11 +22,17 @@ lists the checks contributors must preserve.
 
 The root also holds project entry points, legal notices, module metadata, and
 configuration discovered there by development tools. Go code lives in
-packages under directories, never at the root. Keep the Go package tree flat:
-add new code to an existing owning package by default (packages with many files
-are normal and preferred), and create a new package only when an import cycle,
-binary/visibility boundary, heavy dependency boundary, or explicit public API
-requires one. Keep tests beside the package they exercise.
+packages under directories, never at the root. Put new code in the package that
+owns its area. Give an area its own package when it can be built and tested
+without the rest of the package it is in: Go compiles, tests, and lints a
+package as a whole, so an edit then repeats that work only for its own area.
+Keep the tree flat, with packages directly under `internal/`. Keep tests beside
+the package they exercise, and shared fixtures in a `<package>test` package.
+
+Lint reports a package with more than 100,000 lines of Go, tests included.
+Packages that were larger when the check arrived have a ceiling in
+`.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
+100,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -104,9 +110,29 @@ Debuggers need a source mapping for trimmed binaries:
 
 ## Package ownership
 
+The store packages are layers. `store.Store` embeds one type from each area, so
+callers use one value, and an area embeds only the areas below it: core, audit,
+processing, photos, query, people, productions, then `internal/store`. The areas
+share one `corestore.Core`, so a transaction that one starts covers them all.
+Code that an area needs from a higher one moves down, or the caller moves up.
+
+Tests of an area live beside it in its external test package, such as
+`photostore_test`, because only that package may open a whole `store.Store`.
+Fixtures that several areas use are in `internal/storetest`. Put a fixture there
+only when a second area needs it.
+
 | Area | Owns | Must not own |
 |------|------|--------------|
-| `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/store` | the composed vault store: schema, opening, metadata export and import, garbage collection, trash, physical storage, and upgrades | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/corestore` | database handles, transactions, the document tree, versions, tags, and provenance | catalog areas above it |
+| `internal/auditstore` | writing permanent audit history as the catalog changes | replay, which `internal/audithistory` owns |
+| `internal/processingstore` | processing profiles, consent, renditions, embeddings, vectors, and media | provider calls |
+| `internal/photostore` | photo assets, edits, stacks, faces, checkouts, and file ingest | image decoding |
+| `internal/querystore` | search, saved queries, collections, and query snapshots | query syntax, which `internal/query` owns |
+| `internal/peoplestore` | people, document participants, events, and email metadata | mail parsing |
+| `internal/productionstore` | exports, load file packages, Bates numbering, and mailbox jobs | archive and PDF writing |
+| `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
+| `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |
 | `internal/backupapp` | frozen logical enumeration, fidelity stats, restore paths, mixed backup reads, packed restore policy | repository orchestration or CLI policy |
 | `internal/ingest` | source traversal and bytes-before-reference pipeline | daemon discovery or UI behavior |
@@ -115,6 +141,9 @@ Debuggers need a source mapping for trimmed binaries:
 | `internal/home` | vault layout, privacy, and portable vault/tree locking | data operations |
 | `internal/config` | strict config parsing and security validation | runtime discovery |
 | `document/mistral` | Mistral OCR, capability evidence, unit limits, and the optional office render-to-PDF route | generic format detection, office conversion, or storage authority |
+| `internal/modelruntime` | rendition, embedding, and reranking providers built from the vault configuration, with their credentials and egress rules | CLI output, consent, or publication state |
+| `internal/localmodels` | setup of the text, photo, and face models on this machine, and the saved text model choice | provider construction |
+| `internal/daemonserver` | the running daemon: vault startup, background jobs, HTTP and MCP listeners, idle shutdown | Cobra commands, wire contract |
 | `cmd/docbank` | Cobra ergonomics and human output | store business logic |
 | `docbank` | lifecycle and bounded public operations for one exclusively owned embedded vault | standalone CLI paths or a second storage implementation |
 
@@ -142,7 +171,7 @@ and virtual usage. It consumes the shared utility and the bounded
 Markdown writer with explicit XML token handling. Existing Markdown input
 keeps its own token semantics. Provider libraries own no vault, consent, or
 publication state. See [local EPUB extraction][epub-local] for limits and the
-embedded and daemon routes. `cmd/docbank/rendition_runtime.go` selects the EPUB
+embedded and daemon routes. `internal/modelruntime/rendition.go` selects the EPUB
 provider using the existing generic profile limits and descriptor guard.
 Keep virtual-unit counting in `document/epub`. Daemon coverage uses the public
 planning, consent, retained-read, and lexical-search path with exact source
@@ -240,13 +269,31 @@ actually removed; packed logical death is pending repack.
 
 ### Change schema
 
-Layouts that never shipped are disposable. v0.9.0 is the first released
-compatibility boundary: incompatible SQLite changes use a tested deterministic
-JSONL cutover from an exact released-schema fixture, not an in-place migration
+Layouts that never reached a release or nightly build are disposable. v0.9.0 is the first released
+compatibility boundary. Nightly schemas recorded on main from version 51 onward
+also require upgrades. Incompatible SQLite changes use a tested deterministic
+JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
-An unreleased `currentStorageSchemaVersion` needs a record. Its layout hash
+For an additive SQLite version bump, set `inPlace` on the previous entry in
+`releasedStorageSchemas`. Use an empty slice if `schema.sql` suffices. Otherwise,
+list `ADD COLUMN` statements and drop changed triggers or indexes with
+`IF EXISTS` so the schema can recreate them. Append embedding columns last:
+the layout check compares their order.
+A step may also rebuild a search index from text already in the database.
+Create and fill the new table in the step itself so later changes to
+`schema.sql` cannot change the layout the step writes to.
+
+Keep entries in ascending version order. Docbank runs all applicable statements
+on a copy before applying `schema.sql` once. Each statement must work on every
+older layout taking that path. If a statement needs a table that an earlier
+step only adds through `schema.sql`, reset that earlier entry to `nil`.
+Leave `inPlace` nil for changes that convert or
+remove source data. A nil entry forces a JSONL rebuild from that version and all
+earlier versions.
+
+Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token
 spellings. Run `go test -tags fts5 ./internal/store -run
@@ -259,32 +306,49 @@ or digits, with words separated by single hyphens. The test also prints sorted
 need another record with their lines. If you change or remove an index in your
 own unmerged record, remove the record, rerun the test, and add its replacement.
 If `main` already records the index, preserve its record and bump
-`currentStorageSchemaVersion`.
+`vaultrecord.CurrentStorageSchemaVersion`.
 If you change your own unmerged layout, replace its record with the newly named
 file. If `main` already records that version, preserve its record, remove your
-old record, bump `currentStorageSchemaVersion`, rerun the test against the
-combined layout, and add the new record.
+old record, bump `vaultrecord.CurrentStorageSchemaVersion`, rerun the test
+against the combined layout, and add the new record.
 
-Keep the record after release; the unreleased-version test then skips it.
+Keep the record after release. Registering a version does not lift its freeze.
+Before bumping past a version recorded on main from 51 onward, register it and
+add its exact fixture and cutover adapter, as described below. Releases and
+nightly builds follow the same rule.
 
-Every release's storage schema version belongs in
-`releasedStorageSchemaVersions` in `internal/store/upgrade.go`. The first
-release to ship a version saves its exact `schema.sql` as
-`internal/store/testdata/schema-<tag>.sql` and registers it in
-`releasedSchemaFixtures` for versions 28 and up. Versions 1 to 3 are registered
-in `released_tags_test.go`; their upgrade tests use dedicated fixtures. A later
-release at the same version may only add non-unique indexes and needs no new
-fixture. Three checks enforce this:
+A release needs no schema work, before or after its tag. The release tool tags
+only a `main` commit whose merge queue checks passed, and those checks already
+prove that its schema is safe to ship: the layout matches a record that later
+changes cannot edit, and the next bump fails without a matching fixture and a
+cutover adapter. Never make a check that runs on unrelated changes depend on
+which releases exist. A new release would then fail pull requests that did not
+cause the problem.
 
-- Run `bash scripts/check-released-schemas.sh` to check every release tag, as CI
-  does. It runs `TestReleaseTagSchemas` on each tag from v0.9.0, the first
-  supported release. It uses the catalog comparison shared with
-  `TestReleasedSchemaFixturesMatchVersions`. The first tag at each version
-  must match its fixture byte for byte. Later tags may only add non-unique
-  indexes. The script requires Go and full tag history. To run the same check
-  directly, use `DOCBANK_RELEASE_SCHEMAS=1 go test -tags fts5 ./internal/store -run '^TestReleaseTagSchemas$' -count=1`.
-- `TestReleasedSchemaFixturesMatchVersions` requires a bump when a released table,
-  trigger, view, or index changes, or when a unique index is added.
+The change that bumps past a version saves its exact `schema.sql` from `main`
+before the bump. If a release shipped the version, copy the file from the first
+such tag to `internal/store/testdata/schema-<tag>.sql`. Otherwise name the copy
+`schema-nightly-v<version>.sql`; do not name a tag that does not exist yet.
+Register the version in `releasedStorageSchemaVersions` in
+`internal/store/upgrade.go` and its fixture in `releasedSchemaFixtures`.
+Versions 1 to 3 have dedicated fixtures and upgrade tests instead. These checks
+enforce the rules:
+
+- `TestStorageSchemaVersionContract` requires the current layout to match its
+  record and requires every recorded version from 51 onward to be registered
+  before a bump.
+- `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
+  match every record for its version, so a second record cannot approve a
+  changed layout. After the bump, a `schema-nightly-v<version>.sql` file must
+  also have exactly the non-unique indexes recorded for its version, so it
+  cannot be a copy from before `main` added one. A file named for a release is
+  exempt, because its tag can predate an index recorded later for that version.
+- `bash scripts/check-released-schemas.sh` requires each fixture named for a
+  release to match that tag's `schema.sql` byte for byte. It reads only the tags
+  that fixtures name and needs them in the local clone.
+- `TestReleasedSchemaFixturesMatchVersions` applies when the current version is
+  registered early. It requires a bump when a table, trigger, view, or index in
+  the fixture changes, or when a unique index is added.
   New non-unique indexes need no bump because startup creates them in place.
 - `TestEveryReleasedSchemaFixtureUpgrades` opens each fixture with the current
   binary, so bumping the schema fails until the released version has a cutover
@@ -313,7 +377,7 @@ still opens SQLite.
 
 These test files own the inventory:
 
-- `internal/store/backend_contract_test.go` registers the executable scenarios
+- `backend_contract_test.go` in `internal/store` and in each area registers the executable scenarios
   and their scope. Existing cases run once per backend. Shared cases use the same
   assertions with each backend's fixture; PostgreSQL-specific cases cover its
   snapshots, locks and native mutations. SQLite also keeps its full existing suite.
@@ -341,8 +405,8 @@ operations already use.
 Run the shared SQLite contracts in both supported builds:
 
 ```sh
-go test -race -tags fts5 ./internal/store -run '^TestBackendContractsSQLite$'
-CGO_ENABLED=0 go test -tags fts5 ./internal/store -run '^TestBackendContractsSQLite$'
+go test -race -tags fts5 ./internal/... -run '^TestBackendContractsSQLite$'
+CGO_ENABLED=0 go test -tags fts5 ./internal/... -run '^TestBackendContractsSQLite$'
 ```
 
 With `DOCBANK_TEST_POSTGRES_DSN` set to a disposable PostgreSQL server, run
@@ -670,9 +734,11 @@ SQLite retains its released receipt trigger.
 
 The received-package worker also runs against both backends. The worker reads
 verified local files, resumes after a committed record or an interrupted staging
-write, and records missing files when the import accepts gaps. Cancellation
-removes unreceipted documents and supplied text while preserving committed
-representations and bytes shared with other documents.
+write, and records missing files when the import accepts gaps. Supplied text it
+cannot index is kept and recorded as a gap even in a strict import, which still
+refuses a missing file or a rejected record. Cancellation removes unreceipted
+documents and supplied text while preserving committed representations and bytes
+shared with other documents.
 
 The load-file round trip exports a sealed selection, uploads its ZIP and
 imports it into a separate vault. It verifies native bytes, family links,
@@ -990,8 +1056,9 @@ and visibility. Deletion captures the affected spaces before removing their
 last heads. Failed writes roll back the membership revisions too. Identical
 publication, an unchanged photo display, and writes to another vector space
 reuse the warm cache. A reader holding an older snapshot cannot replace a newer
-cached checksum. These revisions are local derived state, outside portable
-metadata; a fresh Store starts with an empty cache.
+cached checksum. Indexes that hold faces skip the cache, because a face edit
+can change membership without advancing the revision. These revisions are local
+derived state, outside portable metadata; a fresh Store starts with an empty cache.
 
 SQLite keeps its released membership triggers and receives no additional
 maintenance queries. The shared reader scenarios cover native original/chunk
@@ -1072,11 +1139,13 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function decomposes accents, removes combining diacritics and splits punctuation
-before indexing and query construction. Filenames such as `invoice.pdf` remain
-searchable by `invoice`. Native tokenization and relevance scores differ from
-SQLite FTS5; ranks are not portable between engines. Equal native scores use
-byte-ordered names and node IDs.
+function prepares both indexed text and queries. It calls `match_text`, which
+holds Kit's pasted `search/postgres.FoldBody` output, to remove case and accent
+differences, then replaces punctuation with spaces.
+Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
+tokenization and relevance scores differ from SQLite FTS5; ranks are not
+portable between engines. Equal native scores use byte-ordered names and node
+IDs.
 
 GIN indexes cover names, extracted text and immutable rendition
 segments. Generated `search_vector` columns cache the parsed tokens so reads
@@ -1084,8 +1153,19 @@ rank stored vectors rather than rebuilding them. Byte-stored text keeps every
 original byte, including NUL. Native
 writes and metadata imports also fill a derived `search_text` column, replacing
 NUL with a space only there. They add no database round trip. Fixture copying
-rebuilds that same projection; exports keep their existing bytes. SQLite keeps
-its released FTS5 tables, triggers and SQL.
+rebuilds that same projection; exports keep their existing bytes.
+
+On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
+before indexing it. The query builders fold search terms the same way. Excerpts
+come from the original text, so they keep its case and accents. PostgreSQL keeps
+a preview that already marks a word as typed or folded, so a multi-word or phrase
+query may preview a passage without the words that differ by accents.
+
+Both databases store folded text in their indexes. If a dependency update
+changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`
+fails. Add a schema version for SQLite and a PostgreSQL migration that pastes
+the new `FoldBody` output and rebuilds the indexes, then record the new hash in
+the test.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,
@@ -1271,9 +1351,16 @@ values inside tuple comparisons.
 Source classification inspects the nine-byte `embedded:` prefix
 case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
-PostgreSQL Unicode word-prefix regexp. NUL-bearing names or prefixes use exact
+PostgreSQL Unicode word-prefix regexp, with `match_text` applied to the name and
+the prefix. A prefix that starts with a Chinese, Japanese, or Korean letter
+matches anywhere in the name. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. SQLite also matches names holding NUL by their exact
+letters. Recent-name exclusions use a native `bytea[]` parameter.
+
+A `person:` filter looks for the exact case-folded name first. If nobody has it,
+the filter compares whole names after `match_text` on PostgreSQL or
+`docbank_match_text_v1` on SQLite. A name containing NUL matches only exactly.
 
 #### Querying opaque JSON
 
@@ -1606,8 +1693,11 @@ appending their build to the current head's stream inside the publication
 transaction. A complete generation on a new stream is staged only when no head
 exists or another generation already extends the head's stream. When the new
 generation extends the head, publication validates only the builds after the
-head's cutoff and checks current rendition heads by membership. Any other
-generation is validated in full, which reads every segment it serves.
+head's cutoff and rejects any current rendition head sitting past the new
+cutoff on that stream; existing heads are already covered because every
+publication, restore, and purge leaves each current head inside the active
+generation. Any other generation is validated in full, which reads every
+segment it serves.
 
 Build reads, active rendition views and exact text resolution use repeatable-read
 snapshots. A purge committed during a read affects the next request. PostgreSQL
@@ -1626,7 +1716,8 @@ The email and page suites below qualify their own native producers.
 The shared Store discovers selected text versions, deduplicates queued blobs,
 returns bounded ready batches, and defers retryable work behind ready items.
 Terminal failures retire their queue entry. Startup seeding queues missing or
-older results without reviving completed failures or purge-suppressed versions.
+older results and retries failures from the old UTF-8-only check. It skips
+other terminal failures and purge-suppressed versions.
 
 `RecordExtraction` keeps the extractor version, exact UTF-8 text, attempt count
 and outcome together. It rejects version downgrades and same-version failures
@@ -2020,7 +2111,9 @@ suppression rules. Inputs include current custodians and operator assertions.
 Preparing inputs in an audited vault does not create unaudited person authority.
 
 Preparation and publication use writer admission. Publication checks the person
-binding epoch, event generation and node revision before writing. Retained
+binding epoch, event generation, node revision and the version's assertion
+revisions before writing. A result that found the review queue full is read again
+once the queue has room. Retained
 generations are insert-only; edges, the current head, publication epoch and change
 events commit together. An identical replay keeps the existing publication, and
 input-only changes do not emit a processed event when the result is unchanged.
@@ -2540,7 +2633,7 @@ uses the internal import/export entry points described above.
 For PostgreSQL tests, start a disposable server, never an operator database:
 
 ```sh
-docker run --detach --rm --name docbank-pg-test \
+docker run --detach --rm --user postgres --name docbank-pg-test \
   --publish 127.0.0.1:15432:5432 \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \
@@ -2595,7 +2688,7 @@ a separate three-minute limit.
 Without that variable, ordinary `make test` skips PostgreSQL tests.
 A supplied but invalid connection fails rather than skipping.
 
-Name PostgreSQL tests in `internal/store`, `internal/ingest`,
+Name PostgreSQL tests in `internal/store` and its areas, `internal/ingest`,
 `internal/exporter` and `internal/mailbox` with the `Postgres` suffix.
 The target selects them with `-run 'Postgres$'`, so adding a test to
 these packages needs no Makefile edit. It runs the entire
@@ -2668,6 +2761,10 @@ each on a native Linux runner. The pipeline sets `VERSION`, `OCI_VERSION`,
 file names stable, and keep the binary's version string the same as in the
 native archives.
 
+The final stage is distroless: it has no shell, so create files and directories
+in the build stage and copy them in. The default target is the stock image. The
+`compose` target adds the first `config.toml` for `deploy/compose`.
+
 To export both archives locally, use a builder that can write OCI archives for
 both architectures, such as a `docker-container` builder:
 
@@ -2718,10 +2815,18 @@ files and a disk makes each sync wait. The tests still make every sync. The
 directory stays the same between runs, so `go test` can reuse cached results.
 The wrapper also names a new directory in `DOCBANK_TEST_WASM_CACHE_DIR`. The
 `TestMain` of each package whose tests render PDFs calls
-`pdfiumtest.ShareCompiledCode`: the first test process compiles PDFium there
+`pdfproduction.ShareCompiledCodeFromEnv`: the first test process compiles PDFium there
 under a file lock, and the other processes load the compiled code. Add the
 call to a package whose tests start rendering PDFs. The CLI tests share one built
 `docbank` binary the same way.
+
+On macOS, that call also makes the test process run PDFium with wazero's
+compiler, even when no directory is named. macOS releases use wazero's slower
+interpreter, because the hardened runtime blocks compiled code. In
+`internal/pdfproduction`, `TestPDFiumInterpreterModeRenderTextAndVerify` renders,
+reads text and verifies a PDF with the interpreter on every platform, and
+`TestWazeroRuntimeConfigForOS` checks that macOS selects it. CLI tests that run
+the built `docbank` binary also use the interpreter on macOS.
 
 To run selected tests, pass packages and a Go test name pattern, for example:
 `make test TEST_PACKAGES=./internal/store TEST_RUN='^TestImportMetadata'`.
@@ -2756,8 +2861,16 @@ the context instead of letting a deadline expire. Make a fake block until the
 test releases it. To show that something does not happen, check the condition
 that prevents it, or advance fake time past the deadline inside a bubble.
 
+The analyzers see only Go calls. `scripts/check-real-sleeps.sh`, which `make lint`
+also runs, rejects `pg_sleep` and shell `sleep` in Go tests and in test scripts.
+In `frontend/`, the `docbank/no-real-waits` lint rule rejects `setTimeout` with a
+delay, Playwright's `waitForTimeout`, and `networkidle`. Before checking that
+something did not happen, call `settle` from `frontend/src/test-settle.ts`. Use
+`fakeDelay` from the same file for a delay on a fake clock. In screenshot
+scripts, wait for the state with `expect` or `expect.poll`.
+
 The analyzers cannot read durations in configuration text, such as an
-`idle_timeout` written to `config.toml`. The same rule applies to them. A
+`idle_timeout` written to `config.toml` or PostgreSQL's `lock_timeout`. The same rule applies to them. A
 budget of one second or more may bound a hung test, but the test must never
 wait for it to expire.
 
@@ -2775,14 +2888,17 @@ Build large inputs with `slices.Repeat`, `bytes.Repeat`, `strings.Repeat`, or
 
 ## Verification contract
 
-Repository workflows use GitHub-hosted runners. The main CI workflow uses
-Ubuntu 26.04 for Linux jobs and Windows Server 2025 for Windows amd64. Windows
-arm64 uses `windows-11-vs2026-arm`. Each Windows architecture runs four package
-shards. Pull requests and merge groups call `ci.yml` from `main`, so changes to
+Outside the merge queue, repository workflows use GitHub-hosted runners. The
+main CI workflow uses Ubuntu 26.04 for Linux jobs and Windows Server 2025 for
+Windows amd64. Windows arm64 uses `windows-11-vs2026-arm`. Each Windows architecture runs four package
+shards. Linux, pure-Go and macOS tests run in three shards each:
+`scripts/test-go-ci.sh` lists the slowest packages of each shard and deals out
+the rest. Shard 1 also runs the one-off checks, the S3 test service, and the
+daily cache save. Pull requests and merge groups call `ci.yml` from `main`, so changes to
 that workflow take effect for pull requests and merge groups after merge.
 Workflow validation runs against the proposed workflow changes.
 
-The exception is the `CI gate` job in `ci-pr.yml`, which checks the CI
+`CI gate` in `ci-pr.yml` uses Namespace for every event. It checks the CI
 run's result and preserves schema records from the pull request or merge-group
 base. It runs on the Namespace profile `namespace-profile-linux-1cpu` so
 it does not wait in the GitHub-hosted queue after CI finishes. That profile
@@ -2793,28 +2909,55 @@ approvals, token permissions, and secrets remain separate controls.
 
 ### Merge queue checks
 
+Merge queue jobs run on Namespace, because one job that waits for a hosted
+runner can hold the queue past its 60-minute limit. Give every job that runs on
+`merge_group` the same `runs-on` expression as `docs` in `ci.yml`. Other events
+stay on hosted runners to limit cost. Both Linux profiles are Ubuntu 24.04, not
+26.04. Pull request checks do not exercise this path; test a change to it on a
+temporary branch that replaces the event checks with constants, then start
+`ci.yml` manually.
+
+`test` and `lint` use `linux-8cpu`, which has 16 GB of memory like a hosted
+runner, because they run out of memory on `linux-4cpu` (8 GB). `test` also keeps
+Go to four packages at a time; the default of one per CPU runs out of memory on
+`linux-8cpu` too. Low memory can also appear as `package source changed after
+preflight` or `package_reference_unsafe` in package tests: Namespace's overlay
+file system can renumber directories when the kernel reclaims memory, and
+package imports treat a renumbered directory as replaced.
+
 Every PR runs the full CI suite before it can join the merge queue, and every
 push to `main` runs it again. A merge group therefore runs only the Linux checks
 that catch integration breakage between separately green PRs:
 
 - `test` (`Linux tests`): the full Linux CGO Go test suite, Huma API contract
-  check, `go vet`, Unix installer syntax check, S3-compatible service tests,
+  check, Unix installer syntax check, S3-compatible service tests,
   SQLite schema-contract (`TestStorageSchemaVersionContract`) and
   released-schema upgrade tests, the embedded PostgreSQL migration-chain check
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
   without FTS5 build tags.
 - `lint` (`golangci-lint`): timing-suppression check and `golangci-lint` for
-  Linux, Windows (`GOOS=windows`), and macOS (`GOOS=darwin`).
+  Linux, Windows, and macOS in one run. On Windows and macOS it lints the
+  packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
-- `report-export-browser` (`Browser reports and original exports`): Chromium
-  end-to-end checks against the built frontend and real daemon.
+- `report-export-browser` (`Browser ...`, two parts): Chromium end-to-end checks
+  against the built frontend and real daemon.
 - `docs` (`Public documentation`): strict docs build, bridge contract tests,
   and docs-site browser checks.
-- `released-schemas` (`Released storage schemas`): release-tag schema fixture
-  verification.
+- `released-schemas` (`Released storage schemas`): comparison of release-named
+  schema fixtures with their tags.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema
   records from the pull-request or merge-group base.
+
+Test jobs run `go vet`, and Windows also `go build`, only on pushes to `main`,
+where they fill the Go caches for every job. On pull requests and in merge
+groups, `lint` runs the same `govet` checks for Linux, Windows, and macOS, and
+`go test` reports code that does not compile.
+
+`release-commands` (`Released commands`) runs only on pull requests that change
+the README, public docs, the website, an install script, or the CI workflow.
+Changelog edits do not start it. It compares the docs with the latest release,
+so a new release can change its result.
 
 Merge groups skip `postgres` (PostgreSQL 16 and 18), `purego` (pure-Go SQLite
 with `CGO_ENABLED=0`), `macos`, and `windows` (all eight amd64 and arm64
@@ -2873,17 +3016,20 @@ The browser proofs still install Poppler, util-linux, and Chromium on their runn
 The GHCR package must be public so fork pull requests can reuse the image.
 
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
-by group: Linux CGO, Linux pure-Go, lint (with the golangci-lint analysis
+by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
-per day, from the job that builds the most of that group; pull requests restore
+per day (the lint group: per hour), from one job per group; before it saves, a sharded job
+compiles the other shards' tests. Pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.
-Before each daily save, the owning job retains the build and analysis action
-records it used and their referenced outputs, including executable directories.
+Before each save, the owning job retains the build action records it used and
+their referenced outputs, including executable directories. It does not trim the
+golangci-lint cache: a run without changes reads only part of the results that the
+next change needs, and golangci-lint deletes results unused for five days itself.
 Trimming reads Go's v1 action records and rejects unknown record formats.
 The job rebuilds the module cache from restored downloads through a local file
 proxy, dropping stale versions while retaining the current `go.mod` graph,
 modules and tools requested by the job, checksum-database records, and the configured proxy fallback.
-An exact daily cache hit skips this preparation and trimming. Trimming first appears at the next new daily key.
+An exact cache hit skips this preparation and trimming. Trimming first appears at the next new key.
 
 Owner saves keep the `GOMODCACHE` archive path and remove expanded module
 sources with `go clean -modcache`, preserving the `cache` subtree.

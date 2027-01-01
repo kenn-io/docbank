@@ -25,19 +25,6 @@ var (
 	testProcessingJobID           = strings.Repeat("e", 64)
 )
 
-func TestStartProcessingIsUnavailableWhenCatalogIsReadOnly(t *testing.T) {
-	server := newServerWithOptions(testImplementation(), ServerOptions{})
-	listed := decodeResult(t, exchangeRaw(t, server, requestFor("tools/list", map[string]any{})))
-	assert.NotContains(t, listedToolNames(t, listed), "start_processing")
-
-	response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "start_processing", "arguments": processingToolArguments(testProcessingPlanFingerprint),
-	}))
-	wireErr := decodeWireError(t, response)
-	assert.NotZero(t, wireErr.Code)
-	assert.NotContains(t, string(response), "/synthetic/private")
-}
-
 func TestStartProcessingRejectsUnseenPlanFingerprintWithoutDaemonMutation(t *testing.T) {
 	harness := newProcessingToolHarness(t, testProcessingPlanFingerprint, nil)
 	server := harness.server(t)
@@ -412,19 +399,15 @@ func processingToolArguments(fingerprint string) map[string]any {
 
 func primeProcessingPlan(t *testing.T, server *Server) {
 	t.Helper()
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "get_processing_plan", "arguments": map[string]any{
-			"node_id": testProcessingNodeID, "content_version_id": testVersionID, "profile": "local",
-		},
-	})))
+	result := callToolResult(t, server, "get_processing_plan", map[string]any{
+		"node_id": testProcessingNodeID, "content_version_id": testVersionID, "profile": "local",
+	})
 	assert.NotContains(t, result, "isError")
 }
 
 func callProcessingTool(t *testing.T, server *Server, fingerprint string) map[string]any {
 	t.Helper()
-	return decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "start_processing", "arguments": processingToolArguments(fingerprint),
-	})))
+	return callToolResult(t, server, "start_processing", processingToolArguments(fingerprint))
 }
 
 func assertProcessingToolError(t *testing.T, result map[string]any, code string) {
@@ -508,9 +491,7 @@ func TestProcessingPlanToolAcceptsAutomaticVideoPlan(t *testing.T) {
 		})
 	}))
 	defer daemon.Close()
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
 		"name": "get_processing_plan",

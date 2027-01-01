@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -35,26 +36,20 @@ func TestStorageRegistrationPreviewApplyAndRemoval(t *testing.T) {
 
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil,
 		map[string]any{"name": "archive", "binding": "archive_nas"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
+	preview := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 	assert.Equal(t, "create", preview.MarkerAction)
 	assert.Equal(t, "archive", preview.Store.Name)
 	assert.NotEmpty(t, preview.PreviewToken)
 
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil,
 		map[string]any{"preview_token": preview.PreviewToken})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var registered api.BlobStore
-	require.NoError(t, json.Unmarshal([]byte(body), &registered))
+	registered := decodeReply[api.BlobStore](t, http.StatusOK, resp, body)
 	assert.Equal(t, "online", registered.State)
 	assert.Equal(t, "archive_nas", registered.Binding)
 	assert.DirExists(t, namespace)
 
 	resp, body = get(t, ts, "/api/v1/storage/stores?refresh=true", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var stores []api.BlobStore
-	require.NoError(t, json.Unmarshal([]byte(body), &stores))
+	stores := decodeReply[[]api.BlobStore](t, http.StatusOK, resp, body)
 	require.Len(t, stores, 2)
 	assert.Equal(t, "primary", stores[0].Role)
 	assert.Equal(t, registered.ID, stores[1].ID)
@@ -68,9 +63,7 @@ func TestStorageRegistrationPreviewApplyAndRemoval(t *testing.T) {
 	require.NoError(t, inspector.Close())
 
 	resp, body = get(t, ts, "/api/v1/storage", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var status api.StorageStatus
-	require.NoError(t, json.Unmarshal([]byte(body), &status))
+	status := decodeReply[api.StorageStatus](t, http.StatusOK, resp, body)
 	require.Len(t, status.Stores, 2)
 	assert.Equal(t, "online", status.Stores[1].State)
 	resp, body = get(t, ts, "/api/v1/storage?refresh=true", nil)
@@ -144,13 +137,9 @@ func TestStorageRegistrationRejectsWatchOverlap(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
 		})
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var preview api.BlobStorePreview
-		require.NoError(t, json.Unmarshal([]byte(body), &preview))
+		preview := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "other", "binding": "unrelated"})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var unrelatedPreview api.BlobStorePreview
-		require.NoError(t, json.Unmarshal([]byte(body), &unrelatedPreview))
+		unrelatedPreview := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 		watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
 		resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)
@@ -215,9 +204,7 @@ func TestStorageRegistrationRejectsOverlappingSecondaries(t *testing.T) {
 	})
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil,
 		map[string]any{"name": "outer", "binding": "outer"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
+	preview := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil,
 		map[string]any{"preview_token": preview.PreviewToken})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
@@ -299,9 +286,7 @@ func TestStorageRegistrationRejectsCatalogChangeBeforeMarkerHandoff(t *testing.T
 	})
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil,
 		map[string]any{"name": "archive", "binding": "archive_nas"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
+	preview := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 
 	conflict, err := live.PrepareSecondaryBlobStore("archive", "filesystem", "other")
 	require.NoError(t, err)
@@ -331,41 +316,29 @@ func TestStorageEvacuationPreviewRunsAndDetachesEmptySecondary(t *testing.T) {
 		})
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil,
 			map[string]any{"name": "archive", "binding": "archive_nas"})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var registration api.BlobStorePreview
-		require.NoError(t, json.Unmarshal([]byte(body), &registration))
+		registration := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/stores", nil,
 			map[string]any{"preview_token": registration.PreviewToken})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var registered api.BlobStore
-		require.NoError(t, json.Unmarshal([]byte(body), &registered))
+		registered := decodeReply[api.BlobStore](t, http.StatusOK, resp, body)
 
 		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/evacuate/preview", nil,
 			map[string]any{"store": registered.ID})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var preview api.StoragePlacementPreview
-		require.NoError(t, json.Unmarshal([]byte(body), &preview))
+		preview := decodeReply[api.StoragePlacementPreview](t, http.StatusOK, resp, body)
 		assert.Zero(t, preview.Objects)
 
 		resp, body = do(t, ts, http.MethodPost, "/api/v1/storage/evacuate", nil,
 			map[string]any{"preview_token": preview.PreviewToken})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var operation api.StorageOperation
-		require.NoError(t, json.Unmarshal([]byte(body), &operation))
+		operation := decodeReply[api.StorageOperation](t, http.StatusOK, resp, body)
 
 		// The evacuation runs as a supervisor job; Wait returns once it has
 		// finished or is durably blocked.
 		synctest.Wait()
 		resp, body = get(t, ts, "/api/v1/jobs/"+operation.ID, nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var current api.StorageOperation
-		require.NoError(t, json.Unmarshal([]byte(body), &current))
+		current := decodeReply[api.StorageOperation](t, http.StatusOK, resp, body)
 		require.Equal(t, "completed", current.State)
 
 		resp, body = get(t, ts, "/api/v1/storage/stores", nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var stores []api.BlobStore
-		require.NoError(t, json.Unmarshal([]byte(body), &stores))
+		stores := decodeReply[[]api.BlobStore](t, http.StatusOK, resp, body)
 		require.Len(t, stores, 2)
 		assert.Equal(t, "detached", stores[1].Lifecycle)
 
@@ -394,10 +367,7 @@ func TestStorageRegistrationRejectsProtectedPathOverlaps(t *testing.T) {
 			endpoint := "/api/v1/storage/stores/preview"
 			input := map[string]any{"name": "archive", "binding": "overlap"}
 			if tc.applyRechecks {
-				resp, body := do(t, ts, http.MethodPost, endpoint, nil, input)
-				require.Equal(t, http.StatusOK, resp.StatusCode, body)
-				var preview api.BlobStorePreview
-				require.NoError(t, json.Unmarshal([]byte(body), &preview))
+				preview := doJSON[api.BlobStorePreview](t, ts, http.MethodPost, endpoint, nil, input, http.StatusOK)
 				endpoint = "/api/v1/storage/stores"
 				input = map[string]any{"preview_token": preview.PreviewToken}
 			}
@@ -405,7 +375,7 @@ func TestStorageRegistrationRejectsProtectedPathOverlaps(t *testing.T) {
 			require.NoError(t, err)
 			asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
 			require.NoError(t, err)
-			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 			require.NoError(t, err)
 			require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 			resp, body := do(t, ts, http.MethodPost, endpoint, nil, input)
@@ -440,7 +410,7 @@ func TestStorageRegistrationAdmitsReleasedCheckoutDestination(t *testing.T) {
 			require.NoError(t, err)
 			asset, err := live.PhotoAssetForNode(t.Context(), node.ID)
 			require.NoError(t, err)
-			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+			checkout, operation, _, err := live.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 			require.NoError(t, err)
 			require.NoError(t, live.FinishPhotoCheckout(t.Context(), checkout.ID, operation.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 			_, err = live.RetirePhotoCheckout(t.Context(), checkout.ID)
@@ -482,9 +452,7 @@ func TestStorageRegistrationRejectsDanglingWatchedSource(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, d.BlobRegistry.Close()) })
 	})
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/storage/stores/preview", nil, map[string]any{"name": "archive", "binding": "archive"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
+	preview := decodeReply[api.BlobStorePreview](t, http.StatusOK, resp, body)
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	watch := map[string]any{"name": "inbox", "source": source, "destination": "/Inbox", "tags": []string{}, "exclude": []string{}, "exclude_patterns": []string{}, "default_excludes": true}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/settings/watches", headers, watch)

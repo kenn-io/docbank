@@ -286,22 +286,24 @@ choices. Render-time `VerifyFresh` keeps its separate byte-exact comparison
 against independently staged PNG rows.
 
 The qualified review recipe selects font storage before Docbank parses the PDF.
-Writer v2 requires the original raw font object, while v3 requires
+Writer v2 requires the original raw font object, while v3 and v4 require
 `FlateDecode` with an exact decoded length and the same pinned font SHA-256. A
-v3 font stream is limited to 10 MiB, contains exactly one zlib stream, and must
+v3 or v4 font stream is limited to 10 MiB, contains exactly one zlib stream, and must
 have no preset dictionary or trailing bytes. Valid alternate compression
 settings are accepted, and verification does not depend on a particular Go
-encoder. A raw v3 font or a compressed v2 font is an integrity failure. You can
+encoder. A raw v3 or v4 font or a compressed v2 font is an integrity failure. You can
 find the list of supported historical writers in
 `internal/pdfproduction/dependencies.json`.
 
-New resolve calls use v3. Existing v2 deliveries remain fully verifiable, and
-v2 rendering is reserved for allocations already created with that recipe. A
-new reservation or plain render from a v2 review returns
+Writer v4 places each retained word across its own source boxes, while v2 and v3
+place each run at its first source box. New resolve calls use v4. Existing v2
+and v3 deliveries remain fully verifiable, and
+v2 and v3 rendering is reserved for allocations already created with that recipe. A
+new reservation or plain render from a v2 or v3 review returns
 `redaction_review_changed` with exit 4 and advice to resolve again. Reservation
-replay runs before this check, so pending v2 allocations keep their review
+replay runs before this check, so pending v2 and v3 allocations keep their review
 digest and labels. Client and service admission reconstruct the request's
-review digest against the two qualified native recipes, and allocation
+review digest against the three qualified native recipes, and allocation
 admission also checks the rebuilt numbered recipe against the ledger before
 capture. No failed PDF check is retried under another format. The writer keeps
 one immutable compressed-font buffer per process, and request cancellation and
@@ -650,7 +652,7 @@ The retained object is the PDF rather than the ZIP or review inputs. Backup and
 restore retain its artifact records, number lookup, and snapshot source. The
 original stays retained indefinitely, including after trash empty and GC, and
 this slice has no snapshot release or range-void path. Each fresh PDF embeds
-the full qualified font. New reviews use writer v3, which stores that font with
+the full qualified font. New reviews use writer v4, which stores that font with
 PDF's `FlateDecode` filter, using about 6 MB per sparse document instead of
 9.6 MB. Image-heavy files save the same approximately 3.62 MB of font storage
 rather than a fixed percentage. The decoded font identity and glyph coverage

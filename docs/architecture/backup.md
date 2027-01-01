@@ -254,9 +254,9 @@ controls when the replacement database is visible, while a rollback preserves
 the original pauses and concurrency limits.
 
 !!! info "Historical snapshot format"
-    Earlier development snapshots used Kit's SQLite page-map metadata. The
-    restore wrapper still reads them. Every new capture uses JSONL, and callers
-    cannot select the historical format for a new snapshot.
+    Restore requires a logical metadata export so the restored vault gets a
+    fresh processing identity. Docbank rejects earlier development snapshots
+    that contain only SQLite pages. New captures use JSONL.
 
 ## Which operations may run during capture?
 

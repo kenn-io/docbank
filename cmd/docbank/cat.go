@@ -6,9 +6,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
+
+var catVault vaultFlags
 
 var catCmd = &cobra.Command{
 	Aliases: []string{"show"},
@@ -27,7 +28,7 @@ Office files use "docbank rendition window"; for an older version use
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := catVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -37,7 +38,7 @@ Office files use "docbank rendition window"; for an older version use
 			return err
 		}
 		if n.Kind == "dir" {
-			err := fmt.Errorf("%q: %w", args[0], store.ErrNotFile)
+			err := fmt.Errorf("%q: %w", args[0], corestore.ErrNotFile)
 			reportFailure(cmd, c, "open", err, false)
 			return err
 		}
@@ -74,4 +75,7 @@ func (w *catOutput) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func init() { registerGroupedCommand(documentCmd, catCmd, "cat") }
+func init() {
+	catVault.register(catCmd)
+	registerGroupedCommand(documentCmd, catCmd, "cat")
+}

@@ -13,8 +13,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/photoxml"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const teststripXMPNamespace = "https://teststrip.app/xmp/1.0/"
@@ -71,7 +73,7 @@ func photoSidecarResourceAttribute(a xml.Attr) bool {
 
 func (t *boundedSidecarText) write(data []byte) {
 	t.content = t.content || len(bytes.TrimSpace(data)) > 0
-	if t.overflow || t.builder.Len()+len(data) > store.MaxPhotoAuthoredTextBytes {
+	if t.overflow || t.builder.Len()+len(data) > vaultrecord.MaxPhotoAuthoredTextBytes {
 		t.overflow = true
 		return
 	}
@@ -90,10 +92,10 @@ func (t *boundedSidecarText) value() photoSidecarValue {
 }
 
 type photoSidecarPacket struct {
-	store.PhotoXMPPacket
+	vaultrecord.PhotoXMPPacket
 
 	SidecarForExtension string
-	extracted           store.PhotoAuthored
+	extracted           vaultrecord.PhotoAuthored
 	refusal             error
 	tokens              []xml.Token
 	descriptions        map[int]bool
@@ -175,7 +177,7 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 	if len(data) > maxSourceMetadataOriginalBytes || !utf8.Valid(data) {
 		return result, errors.New("invalid photo sidecar bytes")
 	}
-	decoder := newPhotoXMLDecoder(data)
+	decoder := photoxml.NewDecoder(data)
 	stack := []xml.Name{}
 	rootCount := 0
 	rdfCount := 0
@@ -439,42 +441,42 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 	result.Flag = values["Pick"]
 	if !query.ValidPhotoFlag(result.Flag) {
 		result.Flag = ""
-		result.Ignored |= store.PhotoConfirmedFlag
+		result.Ignored |= vaultrecord.PhotoConfirmedFlag
 	}
 	result.Label = strings.ToLower(values["Label"])
 	if !query.ValidPhotoColorLabel(result.Label) {
 		result.Label = ""
-		result.Ignored |= store.PhotoConfirmedLabel
+		result.Ignored |= vaultrecord.PhotoConfirmedLabel
 	}
 	result.Caption = values[sourceMetadataDescriptionField]
 	result.Creator = values[sourceMetadataCreatorField]
 	result.Copyright = values[sourceMetadataRightsField]
 	for _, text := range []*string{&result.Caption, &result.Creator, &result.Copyright} {
-		if len(*text) > store.MaxPhotoAuthoredTextBytes {
+		if len(*text) > vaultrecord.MaxPhotoAuthoredTextBytes {
 			*text = ""
 		}
 	}
 	if flag, n, valid := photoXMPFlag(values["Rating"], result.Flag); valid {
 		if n == -1 {
 			result.LegacyReject = true
-			result.Ignored &^= store.PhotoConfirmedFlag
+			result.Ignored &^= vaultrecord.PhotoConfirmedFlag
 			result.Flag = flag
 		} else {
 			result.Rating = n
 		}
 	} else if rating, exists := values["Rating"]; exists && rating != "" {
-		result.Ignored |= store.PhotoConfirmedRating
+		result.Ignored |= vaultrecord.PhotoConfirmedRating
 	}
 	normalizePhotoXMPRotation(values)
 	readPhotoXMPRotation(&result, values)
 	result.extracted = result.PhotoAuthored
 	if mode == photoSidecarExtraction {
-		return result, store.ValidatePhotoAuthoredValues(result.extracted)
+		return result, vaultrecord.ValidatePhotoAuthoredValues(result.extracted)
 	}
 	result.Caption, result.Creator, result.Copyright = rawValues[sourceMetadataDescriptionField], rawValues[sourceMetadataCreatorField], rawValues[sourceMetadataRightsField]
 	if result.LegacyReject {
-		result.Ignored |= store.PhotoConfirmedRating
-		result.Present |= store.PhotoConfirmedFlag
+		result.Ignored |= vaultrecord.PhotoConfirmedRating
+		result.Present |= vaultrecord.PhotoConfirmedFlag
 	}
 	for start, end := range result.properties {
 		t, _ := result.tokens[start].(xml.StartElement)
@@ -502,7 +504,7 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 	if value, exists := rawValues["Orientation"]; exists {
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || n < 1 || n > 8 {
-			result.Ignored |= store.PhotoConfirmedRotation
+			result.Ignored |= vaultrecord.PhotoConfirmedRotation
 		} else {
 			result.Orientation = n
 		}
@@ -510,17 +512,17 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 	if value := rawValues["subject"]; value != "" {
 		result.Keywords = append(result.Keywords, value)
 	}
-	result.Keywords = slices.DeleteFunc(result.Keywords, func(s string) bool { return s == "" })
+	result.Keywords = slices.DeleteFunc(result.Keywords, func(s string) bool { return strings.TrimSpace(s) == "" })
 	for i, value := range result.Keywords {
-		name, err := store.NormalizeTagName(value)
+		name, err := vaultrecord.NormalizeTagName(value)
 		if err != nil {
 			result.refusal = err
 		}
 		result.Keywords[i] = name
 	}
-	result.Keywords = store.PhotoXMPKeywords(result.Keywords)
-	result.refusal = errors.Join(result.refusal, store.ValidatePhotoXMPKeywords(result.Keywords))
-	if err := store.ValidatePhotoAuthoredValues(result.PhotoAuthored); err != nil {
+	result.Keywords = vaultrecord.PhotoXMPKeywords(result.Keywords)
+	result.refusal = errors.Join(result.refusal, photostore.ValidatePhotoXMPKeywords(result.Keywords))
+	if err := vaultrecord.ValidatePhotoAuthoredValues(result.PhotoAuthored); err != nil {
 		result.refusal = err
 		result.PhotoAuthored = result.extracted
 	}
@@ -542,7 +544,7 @@ func readPhotoXMPRotation(p *photoSidecarPacket, values map[string]string) {
 		if err == nil && (n == 0 || n == 90 || n == 180 || n == 270) {
 			p.PhotoAuthored.Rotation, p.Rotation = n, new(n)
 		} else {
-			p.Ignored |= store.PhotoConfirmedRotation
+			p.Ignored |= vaultrecord.PhotoConfirmedRotation
 		}
 	}
 }

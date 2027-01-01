@@ -19,14 +19,6 @@ afterEach(() => {
 });
 function setup() {
   vi.spyOn(api, "listPhotoFaces").mockResolvedValue({ faces: [], assertions: [], people: [] });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   let counter = 0;
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
@@ -98,6 +90,9 @@ it.each(["Enter", "Escape"])(
     await user.keyboard("{ArrowRight}");
     expect(parseFloat(box.style.left)).toBeGreaterThan(left);
     expect(props.onmove).not.toHaveBeenCalled();
+    // Safari's Escape that closes an input method keeps the face placement open.
+    await fireEvent.keyDown(placement.closest(".photo-loupe")!, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("button", { name: "Cancel face" })).toBe(button);
     await user.keyboard(`{${key}}`);
     await waitFor(() => expect(document.activeElement).toBe(button));
     expect(screen.getByRole("button", { name: "Add face" })).toBe(button);
@@ -433,14 +428,6 @@ it.each([false, true])(
 );
 
 it("requests zoom quality once per zoom gesture", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onzoom = vi.fn();
   const view = render(PhotoLoupeImage, {
     url: "",
@@ -453,14 +440,6 @@ it("requests zoom quality once per zoom gesture", async () => {
 });
 
 it("ignores the second tap of the double tap that opened the photo", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onzoom = vi.fn();
   const view = render(PhotoLoupeImage, {
     url: "",
@@ -481,14 +460,6 @@ it("ignores the second tap of the double tap that opened the photo", async () =>
 });
 
 it("resets a touch swipe before requesting navigation when the current photo remains mounted", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onmove = vi.fn(() => expect(pan.style.transform).toBe("translate(0px) scale(1)"));
   const view = render(PhotoLoupeImage, {
     url: "",
@@ -916,4 +887,39 @@ it("hides face boxes while a different photo version is displayed", async () => 
   Object.defineProperty(next, "naturalHeight", { value: 800 });
   await fireEvent.load(next);
   expect(view.container.querySelectorAll(".face-box")).toHaveLength(0);
+});
+
+it("ignores Escape while a face is saving, as Cancel face does", async () => {
+  const { props } = setup();
+  let finish!: (saved: boolean) => void;
+  vi.spyOn(props.faces, "add").mockImplementation(() => {
+    props.faces.busy = true;
+    return new Promise<boolean>((resolve) => (finish = resolve));
+  });
+  const { container } = render(PhotoLoupe, props);
+  await screen.findByText("Fit preview");
+  const image = container.querySelector<HTMLImageElement>(".photo-viewport img")!;
+  Object.defineProperty(image, "naturalWidth", { value: 1000 });
+  Object.defineProperty(image, "naturalHeight", { value: 800 });
+  await fireEvent.load(image);
+  await fireEvent.click(await screen.findByRole("button", { name: "Add face" }));
+  const placement = screen.getByRole("button", { name: "Position face on Photo 5.jpg" });
+  await fireEvent.click(placement);
+  expect(props.faces.busy).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel face" })).toHaveProperty("disabled", true);
+  await fireEvent.keyDown(placement, { key: "Escape" });
+  await fireEvent.keyDown(placement.closest(".photo-loupe")!, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Cancel face" })).toBeTruthy();
+  expect(props.onclose).not.toHaveBeenCalled();
+  props.faces.busy = false;
+  finish(false);
+  await tick();
+  await fireEvent.keyDown(placement, { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Add face" })).toBeTruthy();
+  // Holding the key does not go on to close the viewer.
+  const viewer = container.querySelector(".photo-loupe")!;
+  await fireEvent.keyDown(viewer, { key: "Escape", repeat: true });
+  expect(props.onclose).not.toHaveBeenCalled();
+  await fireEvent.keyDown(viewer, { key: "Escape" });
+  expect(props.onclose).toHaveBeenCalledOnce();
 });

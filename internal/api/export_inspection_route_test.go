@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestExportInspectionRoutesBoundDetailsAndOwner(t *testing.T) {
@@ -72,12 +72,12 @@ func TestExportCollectionResolvesVaultMailboxWithoutChangingSessionOwnership(t *
 	ts, s := newTestServer(t, nil)
 	n := createFileWithContent(t, ts, s, "/source.mbox", "synthetic")
 	owner := "vault:" + s.VaultID()
-	_, err := s.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "container", Owner: owner, SHA256: n.BlobHash, Size: n.Size, Format: "mbox"})
+	_, err := s.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{ID: "container", Owner: owner, SHA256: n.BlobHash, Size: n.Size, Format: "mbox"})
 	require.NoError(t, err)
-	require.NoError(t, s.PutMailboxChunk(t.Context(), owner, "container", store.MailboxChunk{Index: 0, SHA256: n.BlobHash, Size: n.Size}))
+	require.NoError(t, s.PutMailboxChunk(t.Context(), owner, "container", productionstore.MailboxChunk{Index: 0, SHA256: n.BlobHash, Size: n.Size}))
 	_, err = s.SealMailboxContainer(t.Context(), owner, "container", n.BlobHash, n.Size)
 	require.NoError(t, err)
-	j, err := s.BeginMailboxJob(t.Context(), owner, store.MailboxJobRequest{ID: "job", ContainerID: "container", ContainerSHA256: n.BlobHash, Settings: store.MailboxSettings{DestinationID: s.RootID()}})
+	j, err := s.BeginMailboxJob(t.Context(), owner, productionstore.MailboxJobRequest{ID: "job", ContainerID: "container", ContainerSHA256: n.BlobHash, Settings: productionstore.MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/exports/sources", headers, bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "mailbox_collection", CollectionID: j.CollectionID})

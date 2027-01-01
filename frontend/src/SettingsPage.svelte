@@ -12,6 +12,7 @@
   import * as generated from "./generated/docbank.js";
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
   import RestartDocbank from "./RestartDocbank.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
   import { planPDFReader, applyPDFReader } from "./generated/docbank.js";
@@ -19,6 +20,8 @@
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
+    setupRestarts,
+    turnOffRestarts,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -33,6 +36,7 @@
     onauthfailure,
     onreadsearchbymeaning,
     onturnonsearchbymeaning,
+    onturnoffsearchbymeaning,
   }: {
     /** The App owns the selection, so a link into Settings can change it. */
     section: SettingsSectionID;
@@ -43,6 +47,7 @@
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => void;
     onturnonsearchbymeaning: () => void;
+    onturnoffsearchbymeaning: () => void;
   } = $props();
 
   const categories: SettingsCategory[] = [
@@ -103,6 +108,13 @@
       searchByMeaning.reading || !!searchByMeaning.readError,
     ),
   );
+  // A chosen provider can be turned off, including one whose setup hasn't finished.
+  const canTurnOff = $derived(
+    !!meaning &&
+      !searchByMeaning.pending &&
+      !meaning.restart_required &&
+      (meaning.active || meaning.state === "starting" || meaning.state === "failed"),
+  );
   $effect(() => {
     if (section === "search-by-meaning") untrack(onreadsearchbymeaning);
   });
@@ -148,12 +160,14 @@
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}
-        {#key `${id}:${restart.notRequired}`}<SettingsDefaults
+        {#key `${id}:${restart.notRequired}`}
+          <SettingsDefaults
             section={id === "photos" ? "photos" : "date-search"}
             {session}
             {onauthfailure}
             restart={restartControl}
-          />{/key}
+          />
+        {/key}
       {/if}
     {/snippet}
   </SettingsLayout>
@@ -167,18 +181,38 @@
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
-            labels={meaning?.restart_required
-              ? { name: "", on: "Restart required" }
-              : {
-                  name: "",
-                  keepsIndex: "",
-                  turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
-                  ...(meaning?.server && { on: `On · ${meaning.server}` }),
-                }}
-            readonly={meaningRow.kind === "ollama"}
+            labels={
+              meaning?.restart_required
+                ? { name: "", on: restart.underway ? "Restarting" : "Restart required" }
+                : {
+                    name: "",
+                    keepsIndex: "",
+                    download: `Downloads {size} once, shared by all Kenn apps. ${setupRestarts}`,
+                    downloaded: `${meaning?.provider === "configured" ? "No download needed" : "Already on this computer"}. ${setupRestarts}`,
+                    turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
+                    ...(meaning?.server && { on: `On · ${meaning.server}` }),
+                    // Turn off shows beside Turn on here, so the chip says why both do.
+                    ...(meaning?.state === "failed" && {
+                      off: "Setup failed",
+                      downloaded: setupRestarts,
+                    }),
+                  }
+            }
+            readonly={meaningRow.kind === "ollama" || searchByMeaning.turningOff}
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={() => {}}
           />
+          {#if canTurnOff}
+            <Button
+              size="sm"
+              tone="neutral"
+              surface="outline"
+              label="Turn off"
+              busy={searchByMeaning.turningOff}
+              onclick={onturnoffsearchbymeaning}
+            />
+            {#if meaning?.state !== "failed"}<p class="line">{turnOffRestarts}</p>{/if}
+          {/if}
         </div>
       {:else if !searchByMeaning.readError}
         <p class="loading"><Spinner size={16} /> Reading search status…</p>
@@ -186,12 +220,15 @@
       {#if searchByMeaning.error}
         <p class="error" role="alert">{searchByMeaning.error}</p>
       {/if}
+      {#if searchByMeaning.skipped?.length}
+        <SkippedFiles files={searchByMeaning.skipped} />
+      {/if}
       {#if searchByMeaning.readError}
         <p class="error" role="alert">{searchByMeaning.readError}</p>
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
       {#if meaning?.restart_required}
-        <RestartDocbank {restart} />
+        <RestartDocbank {restart} automatic />
       {/if}
     </div>
   </SettingsSection>
@@ -215,31 +252,60 @@
     font-size: var(--font-size-sm);
   }
 
+  /* The state, its buttons, then the line below; a long server name pushes the buttons down. */
   .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-self: stretch;
+    gap: var(--space-3) var(--space-4);
+    min-height: 32px;
+  }
+
+  /* Set the skipped files apart from the restart action below them. */
+  .meaning > :global(div[role="status"]:not(:last-child)) {
+    margin-bottom: var(--space-4);
+  }
+
+  /* Lets the row's parts and Turn off share one flex line. */
+  .row :global(.kit-search-by-meaning) {
+    display: contents;
   }
 
   /* The section title names the setting, so the row leads with its state. */
-  .row :global(.kit-search-by-meaning) {
-    grid-template-columns: max-content max-content;
-    justify-content: start;
-    align-items: baseline;
-    column-gap: var(--space-6);
-  }
-
   .row :global(.kit-search-by-meaning__name) {
     display: none;
   }
 
-  .row :global(.kit-search-by-meaning__action) {
-    grid-column: 2;
-    grid-row: 1;
+  .row :global(.kit-search-by-meaning__line),
+  .line {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .line {
+    max-width: none;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
   }
 
   /* A pending restart is an action still owed, not a healthy state. */
   .restart :global(.kit-chip--tone-success) {
     background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
     color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
+  }
+
+  /* A long server name wraps inside the card; a phone has no hover to show a cut one. */
+  .row :global(.kit-chip) {
+    /* Half the chip's 22px height: one line stays a pill, more lines keep clear corners. */
+    border-radius: 11px;
+    padding-block: var(--space-2);
+  }
+
+  /* kit-ui-check-ignore: the pinned Chip can't wrap its label. */
+  .row :global(.kit-chip__label) {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .row :global(.kit-chip--tone-muted) {

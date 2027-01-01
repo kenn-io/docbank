@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/kit/fslink"
@@ -174,7 +175,7 @@ func (r *Resolver) walkInventory(ctx context.Context, visit func(string, fs.File
 		}
 		defer func() { _ = opened.Close() }()
 		if directory != "." {
-			expected, statErr := r.root.Lstat(directory)
+			expected, statErr := retryInterrupted(func() (os.FileInfo, error) { return r.root.Lstat(directory) })
 			actual, openStatErr := opened.Stat()
 			if statErr != nil || openStatErr != nil || !expected.IsDir() || !actual.IsDir() || !os.SameFile(expected, actual) {
 				return ErrUnsafeReference
@@ -190,7 +191,7 @@ func (r *Resolver) walkInventory(ctx context.Context, visit func(string, fs.File
 				if directory != "." {
 					name = directory + "/" + name
 				}
-				info, statErr := r.root.Lstat(name)
+				info, statErr := retryInterrupted(func() (os.FileInfo, error) { return r.root.Lstat(name) })
 				if statErr != nil || info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
 					return ErrUnsafeReference
 				}
@@ -374,6 +375,13 @@ func (r *Resolver) metadataFileReferences(ctx context.Context, name string, prof
 	return referenced, nil
 }
 
+func (r *Resolver) volumeRoot(volume Volume) string {
+	if mapped, ok := r.VolumeRoots[volume.Name]; ok {
+		return mapped
+	}
+	return volume.DeclaredRoot
+}
+
 func (r *Resolver) nameFor(volume Volume, relPath string) (string, error) {
 	if r.MaxFiles <= 0 || r.MaxBytes <= 0 || r.fileCount > r.MaxFiles || r.byteCount > r.MaxBytes {
 		return "", ErrLoadfileLimit
@@ -381,11 +389,7 @@ func (r *Resolver) nameFor(volume Volume, relPath string) (string, error) {
 	if volume.Name == "" || volume.DeclaredRoot == "" {
 		return "", ErrUnsafeReference
 	}
-	base := volume.DeclaredRoot
-	if mapped, ok := r.VolumeRoots[volume.Name]; ok {
-		base = mapped
-	}
-	cleanBase, err := portablePackagePath(base)
+	cleanBase, err := portablePackagePath(r.volumeRoot(volume))
 	if err != nil {
 		return "", err
 	}
@@ -447,11 +451,11 @@ func (r *Resolver) openName(name string) (*os.File, error) {
 		if expected == nil || !expected.IsDir() {
 			return nil, ErrUnsafeReference
 		}
-		next, err := fslink.OpenRootNoFollow(current, part)
+		next, err := retryInterrupted(func() (*os.Root, error) { return fslink.OpenRootNoFollow(current, part) })
 		if err != nil {
 			return nil, ErrUnsafeReference
 		}
-		info, err := next.Stat(".")
+		info, err := retryInterrupted(func() (os.FileInfo, error) { return next.Stat(".") })
 		if err != nil || !os.SameFile(expected, info) {
 			_ = next.Close()
 			return nil, ErrUnsafeReference
@@ -464,7 +468,7 @@ func (r *Resolver) openName(name string) (*os.File, error) {
 	if expected == nil || !expected.Mode().IsRegular() {
 		return nil, ErrUnsafeReference
 	}
-	before, err := current.Lstat(leaf)
+	before, err := retryInterrupted(func() (os.FileInfo, error) { return current.Lstat(leaf) })
 	if err != nil || !before.Mode().IsRegular() || !os.SameFile(expected, before) {
 		return nil, ErrUnsafeReference
 	}
@@ -491,4 +495,15 @@ func (r *Resolver) RootDigest() (string, error) {
 		return "", errors.New("approved package root digest is unavailable")
 	}
 	return r.digest, nil
+}
+
+// Root.Stat and Root.Lstat can return EINTR, including during a no-follow
+// directory walk. An interrupted lookup says nothing about file identity.
+func retryInterrupted[T any](lookup func() (T, error)) (T, error) {
+	for {
+		value, err := lookup()
+		if !errors.Is(err, syscall.EINTR) {
+			return value, err
+		}
+	}
 }

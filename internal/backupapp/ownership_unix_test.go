@@ -5,11 +5,9 @@ package backupapp_test
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/backup"
 
 	"go.kenn.io/docbank/internal/backupapp"
 )
@@ -31,8 +29,7 @@ func TestClaimRepositoryReportsLockReleaseFailure(t *testing.T) {
 		t.Skip("root bypasses directory write permissions")
 	}
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	locks := repo.Path("locks")
 	t.Cleanup(func() { require.NoError(t, os.Chmod(locks, 0o700)) })
 	// A cancellable context lets database/sql call Err from its asynchronous

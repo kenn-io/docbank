@@ -11,7 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/blob"
+
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -95,21 +98,16 @@ func TestPhotoQualityGoldenVector(t *testing.T) {
 
 func TestPhotoQualityPreviewPipeline(t *testing.T) {
 	t.Parallel()
-	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(t.TempDir(), "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	source := mediatest.JPEG(32, 24, color.White)
-	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "photo.jpg", written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	target := store.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: written.Hash, Size: written.Size, MediaType: "image/jpeg"}
-	require.ErrorIs(t, EvaluatePhotoQuality(t.Context(), catalog, blobs, target), store.ErrNotFound)
+	node := storeFile(t, catalog, blobs, "photo.jpg", source, "image/jpeg")
+	target := photostore.PhotoVisualPreviewTarget{VersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, Size: node.Size, MediaType: "image/jpeg"}
+	require.ErrorIs(t, EvaluatePhotoQuality(t.Context(), catalog, blobs, target), corestore.ErrNotFound)
 	recipe, _ := VisualPreviewRecipeForSize("grid")
-	_, err = EnsureVisualPreview(t.Context(), catalog, blobs, node.CurrentVersionID, recipe)
+	_, err := EnsureVisualPreview(t.Context(), catalog, blobs, node.CurrentVersionID, recipe)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -122,22 +120,16 @@ func TestPhotoQualityPreviewPipeline(t *testing.T) {
 
 func TestPhotoQualityUndecodablePreviewIsUnavailable(t *testing.T) {
 	t.Parallel()
-	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(t.TempDir(), "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	source, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.JPEG(32, 24, color.White)))
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "photo.jpg", source.Hash, source.Size, "image/jpeg", processingBlobPhysical(t, source))
-	require.NoError(t, err)
-	garbage, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader([]byte("verified bytes that are not a JPEG")))
-	require.NoError(t, err)
+	node := storeFile(t, catalog, blobs, "photo.jpg", mediatest.JPEG(32, 24, color.White), "image/jpeg")
+	garbage := mustWriteBlob(t, blobs, bytes.NewReader([]byte("verified bytes that are not a JPEG")))
 	recipe, err := VisualPreviewRecipeForSize("grid")
 	require.NoError(t, err)
 	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
-		ContractVersion: document.VisualPreviewContractV1, Recipe: recipe, SourceSHA256: source.Hash,
+		ContractVersion: document.VisualPreviewContractV1, Recipe: recipe, SourceSHA256: node.BlobHash,
 		State: document.VisualPreviewReady,
 		Output: &document.VisualPreviewOutputV1{
 			BlobSHA256: garbage.Hash, Size: garbage.Size, MediaType: "image/jpeg", Width: 32, Height: 24,
@@ -154,7 +146,7 @@ func TestPhotoQualityUndecodablePreviewIsUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, EvaluatePhotoQuality(t.Context(), catalog, blobs, targets[0]))
 
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Sort: query.Sort{Field: "name", Direction: "asc"}}}, nil)
+	page, err := catalog.ListPhotoAssets(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "advanced", Mode: "lexical", Sort: query.Sort{Field: "name", Direction: "asc"}}}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	require.True(t, page.Items[0].QualityUnavailable)
@@ -183,7 +175,7 @@ func TestPhotoFaceCropReports(t *testing.T) {
 			source.SetRGBA(x, y, color.RGBA{v, v, v, 255})
 		}
 	}
-	face := store.PhotoFace{Box: document.FaceBox{X: 0, Y: 0, Width: 0.5, Height: 1}}
+	face := processingstore.PhotoFace{Box: document.FaceBox{X: 0, Y: 0, Width: 0.5, Height: 1}}
 	var report, dark, tiny document.PhotoFaceReport
 	measurePhotoFace(source, face, &report)
 	require.NotNil(t, report.Sharpness)

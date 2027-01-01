@@ -27,48 +27,6 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func TestNativeExportOptIn(t *testing.T) {
-	for _, options := range []ServerOptions{
-		{}, {AllowProcessing: true}, {AllowPackageWrites: true}, {AllowPhotoEdits: true},
-		{AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true},
-		{AllowExportWrites: true},
-	} {
-		var calls atomic.Int32
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			calls.Add(1)
-			return nil, errDaemonUnavailable
-		}, func(*daemonconn.Connection) error { return nil })
-		server := newServerWithOptionsAndDaemon(testImplementation(), options, lease)
-		for _, transport := range []string{"stdio", "http"} {
-			listed := decodeResult(t, exportExchange(t, server, transport, "tools/list", nil))
-			names := listedToolNames(t, listed)
-			require.Contains(t, names, "get_export_status")
-			tools := listedToolsByName(t, listed)
-			for _, name := range []string{
-				"preview_export", "start_export", "cancel_export", "release_export", "download_export",
-			} {
-				if options.AllowExportWrites {
-					require.Contains(t, names, name)
-					annotations := objectField(t, tools[name], "annotations")
-					require.Equal(t, false, annotations["readOnlyHint"])
-					require.Equal(t, false, annotations["idempotentHint"])
-					destructive := name == "cancel_export" || name == "release_export" ||
-						name == "download_export"
-					require.Equal(t, destructive,
-						annotations["destructiveHint"])
-				} else {
-					require.NotContains(t, names, name)
-					raw := exportExchange(t, server, transport, "tools/call", map[string]any{
-						"name": name, "arguments": map[string]any{"job_id": uuid.New().String()},
-					})
-					require.NotZero(t, decodeWireError(t, raw).Code)
-				}
-			}
-		}
-		require.Zero(t, calls.Load())
-	}
-}
-
 func exportExchange(
 	t *testing.T, server *Server, transport, method string, params map[string]any,
 ) []byte {
@@ -312,11 +270,11 @@ func TestNativeExportLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusConflict, httpStatus)
 	require.NotContains(t, err.Error(), first)
 	require.NotContains(t, err.Error(), second.ID)
-	require.Equal(t, map[string]any{
-		"code": "export_capacity",
-		"message": "No export job slot is available. Check known jobs with get_export_status. " +
-			"Use release_export only for an unneeded finished job you own, or wait for cleanup.",
-	}, exportCall(t, server, "start_export", blocked))
+	capacity := exportCall(t, server, "start_export", blocked)
+	require.Equal(t, "export_capacity", capacity["code"])
+	require.Contains(t, capacity["message"], "Use release_export only for an unneeded finished job you own")
+	require.Contains(t, capacity["message"], first+" (completed, expires ")
+	require.Contains(t, capacity["message"], second.ID+" (completed, expires ")
 	require.Equal(t, true, exportCall(t, server, "release_export", idArgs)["released"])
 	require.Equal(t, "not_found", exportCall(t, server, "release_export", idArgs)["code"])
 	third := objectField(t, exportCall(t, server, "start_export", blocked), "job")

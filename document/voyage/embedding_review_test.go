@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/document/voyage"
-	"go.kenn.io/docbank/document/voyage/voyagetest"
 )
 
 type embeddingResolver struct {
@@ -178,8 +178,7 @@ func TestHostedVoyageEmbeddingRequiresHTTPS(t *testing.T) {
 
 func TestDirectFileEmbeddingRejectsNativeRoleMismatch(t *testing.T) {
 	policy := testPolicy(t)
-	manifest, err := voyagetest.SyntheticManifest(policy)
-	require.NoError(t, err)
+	manifest := mustManifest(t, policy)
 	profile := voyageDirectFileProfile(t, policy, manifest)
 	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileMistral})
 	require.NoError(t, err)
@@ -262,8 +261,7 @@ func TestDirectFileEmbeddingCancellationInterruptsUpload(t *testing.T) {
 	for _, core := range []bool{false, true} {
 		t.Run(fmt.Sprintf("core_%t", core), func(t *testing.T) {
 			policy := testPolicy(t)
-			manifest, err := voyagetest.SyntheticManifest(policy)
-			require.NoError(t, err)
+			manifest := mustManifest(t, policy)
 			synctest.Test(t, func(t *testing.T) {
 				manifest.ObservedOn = "2000-01-01"
 				profile := voyageDirectFileProfile(t, policy, manifest)
@@ -343,7 +341,7 @@ func TestVoyageEmbeddingAttemptTimeouts(t *testing.T) {
 					profile = refingerprintVoyageProfile(t, profile)
 					provider, err := newVoyageEmbeddingTestProvider(t, profile, secrets, failingEmbeddingResolver{})
 					require.NoError(t, err)
-					voyage.SetEmbeddingTestTransport(provider, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					voyage.SetEmbeddingTestTransport(provider, mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 						count := requests.Add(1)
 						defer func() { _ = r.Body.Close() }()
 						_, _ = io.Copy(io.Discard, r.Body)

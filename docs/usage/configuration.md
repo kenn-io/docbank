@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-05
+last_edited: 2026-12-31
 title: Document processing configuration
 description: Configure processing profiles the daemon can run, with credentials kept outside the portable policy.
 ---
@@ -22,7 +22,8 @@ A processing setup connects four named layers:
 - `[rendition_profiles.<name>]` binds a rendition adapter, its descriptor,
   document, response, and unit limits, requested artifact roles, disclosure
   settings, and a trust boundary. The daemon's local adapters are
-  `docbank-plaintext-rendition/v1`, `docbank-epub-rendition/v1`, and
+  `docbank-plaintext-rendition/v1`, `docbank-epub-rendition/v1`,
+  `docbank-mhtml-rendition/v1`, and
   `docbank-pdftext-rendition/v1`. Each must agree with the configured descriptor
   and `local_process` trust boundary.
 - `[embedding_profiles.<name>]` binds an embedding descriptor, input kind,
@@ -47,30 +48,97 @@ agrees with its portable contract.
 
 To extract EPUB files locally, use `docbank-epub-rendition/v1` with descriptor
 ID `epub.in-process-v1`. Set `max_document_bytes` from 1 through 524288000 and
-`max_units` from 1 through 1000000. Construct the descriptor with those same
-limits using `epub.New`, then copy its fingerprint into
-`descriptor_fingerprint`. If you change either limit, you need a new descriptor.
-Filename disclosure follows `disclose_filename`. For supported packages and
-virtual-unit counting, see
+`max_units` from 1 through 1000000. Filename disclosure follows
+`disclose_filename`. For supported packages and virtual-unit counting, see
 [local EPUB extraction](../document-understanding.md#extract-epub-locally).
+
+To add the profile and find its `descriptor_fingerprint`:
+
+1. Add this block to `config.toml` and set your limits. Every field except
+   `disclose_filename` is required. The zeroes are a placeholder that step 3
+   replaces. The other repeated-digit fingerprints are placeholders for your
+   policy identities. Local extractors use no credential, so `credential:none`
+   needs no `[credential_bindings]` entry.
+
+    ```toml
+    [rendition_profiles.epub]
+    adapter_contract = "docbank-epub-rendition/v1"
+    descriptor_id = "epub.in-process-v1"
+    descriptor_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+    authorization_fingerprint = "1111111111111111111111111111111111111111111111111111111111111111"
+    deployment_fingerprint = "2222222222222222222222222222222222222222222222222222222222222222"
+    disclosure_fingerprint = "3333333333333333333333333333333333333333333333333333333333333333"
+    upload_options_fingerprint = "4444444444444444444444444444444444444444444444444444444444444444"
+    credential_binding = "credential:none"
+    trust_boundary = "local_process"
+    disclose_filename = false
+    requested_artifacts = ["structured_evidence"]
+    max_document_bytes = 16777216
+    max_response_bytes = 16777216
+    max_units = 1000
+    ```
+
+2. Run `docbank daemon restart`. The daemon refuses to start and reports the
+   expected value. Docbank stays unavailable until you finish step 3.
+3. Copy that value into `descriptor_fingerprint` and restart again. The daemon
+   reports one mismatch per start, so repeat this step for each new profile.
+4. To extract documents, copy the `[retrieval_profiles.ocr]` and
+   `[processing_profiles.ocr]` blocks from the
+   [Mistral example](../configuration.md#document-ocr-with-mistral), set
+   `rendition` to your profile name and `retain_provider_markdown` to `false`,
+   restart, then run `docbank processing plan` and `docbank processing build` as
+   shown there.
+
+The fingerprint depends on `max_document_bytes` and `max_units`. If you change
+either one, restart and copy the newly reported value.
+
+For another local extractor, use the same block and steps with a different
+profile name and these values:
+
+| Extractor | `adapter_contract` | `descriptor_id` | Limits |
+| --- | --- | --- | --- |
+| PDF text | `docbank-pdftext-rendition/v1` | `pdftext.in-process-v1` | `max_units` is the page limit, from 1 through 100000 |
+| Plain text | `docbank-plaintext-rendition/v1` | `plaintext.in-process-v1` | `max_document_bytes` is at most 16777216; `max_units` does not affect the fingerprint |
+
+## Local MHTML rendition
+
+For saved web pages and Confluence Word exports, use the
+[EPUB configuration steps](#local-epub-rendition) with the profile name
+`mhtml`, adapter `docbank-mhtml-rendition/v1` and descriptor ID
+`mhtml.in-process-v1`. Set `max_units = 1` for the single root page.
+In the processing profile that uses this adapter, set `max_unit_runes` equal
+to `max_document_chars`. The whole page counts as one unit, so a lower unit
+limit can cut off long text or drop a large table and everything after it.
+
+For `max_document_bytes = 16777216`, the qualified descriptor fingerprint is
+`af38f519a8ca408a756793a17c6832e970554ce89fa1d2fbd8f3ddf8c2bc7525`.
+Changing the byte limit changes the fingerprint. See
+[local web archive extraction](../document-understanding.md#extract-saved-web-pages-locally)
+for supported inputs and limits.
 
 ## Local PDF text rendition
 
 To read PDF text locally, use `docbank-pdftext-rendition/v1` with descriptor ID
 `pdftext.in-process-v1` and trust boundary `local_process`. Set
 `max_document_bytes` from 1 through 524288000 and `max_units`, the page limit,
-from 1 through 100000. Construct
-`pdftext.New(pdftext.Profile{MaxDocumentBytes: 16 << 20, MaxPages: 1000})`
-from `go.kenn.io/docbank/document/pdftext` with the same limits, then copy
-`Descriptor().Fingerprint` into `descriptor_fingerprint`. Changing either limit
-changes the descriptor. Request the `structured_evidence` artifact role and
-select this rendition from a processing profile, as you do for EPUB.
+from 1 through 100000. To find `descriptor_fingerprint`, follow the
+[steps for EPUB](#local-epub-rendition), but take the value from the daemon log,
+because the daemon starts with this profile off instead of refusing to start. Request the `structured_evidence`
+artifact role and select this rendition from a processing profile, as you do for
+EPUB.
 
 The Linux qualification processes a 500-page, 31 MiB scan in about a minute.
 Daemon authorizations expire after ten minutes, so a job can run out of time
 below the configured page limit.
 
-This provider reads the existing text layer. Each page with zero native
+This provider reads the existing text layer and the values of filled text and
+choice fields, except password and hidden fields. An upgrade that changes how
+text is read also changes the descriptor fingerprint. The daemon then turns the
+profile off, warns in its log with the expected `descriptor_fingerprint`, and
+starts without it. Watched folders keep importing, but files that arrive
+meanwhile are not processed with this profile. Copy the value into your
+configuration and restart to turn the profile on again. The built-in PDF text
+profile is not affected. Each page with zero native
 characters records a `no_text_layer` omission, and pages whose extracted text is
 empty or contains only whitespace and control characters record a
 `no_readable_text` omission. An entirely image-only PDF completes with an empty

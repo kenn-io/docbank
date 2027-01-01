@@ -32,8 +32,7 @@ func TestInspectBindsFiniteTextToPolicyAndSource(t *testing.T) {
 	t.Parallel()
 	data := []byte("alpha\nbeta\n")
 	policy := inspectionPolicy(data, "notes.txt", "text/plain")
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, record.Eligible)
 	assert.Equal(t, "text", record.MediaFamily)
 	assert.Equal(t, "text/plain", record.MediaType)
@@ -51,9 +50,8 @@ func TestInspectBindsFiniteTextToPolicyAndSource(t *testing.T) {
 	// Decoding never restores local authority, including over a record that
 	// already held it: the bytes described afterwards are the decoded ones.
 	foreign := []byte("gamma\n")
-	other, err := media.InspectCapability(t.Context(), bytes.NewReader(foreign),
+	other := mustInspect(t, bytes.NewReader(foreign),
 		inspectionPolicy(foreign, "other.txt", "text/plain"))
-	require.NoError(t, err)
 	transferred, err := json.Marshal(other, json.Deterministic(true))
 	require.NoError(t, err)
 	overwritten := record
@@ -73,6 +71,51 @@ func TestInspectBindsFiniteTextToPolicyAndSource(t *testing.T) {
 	assert.False(t, local, "a portable record must not recreate local upload authority")
 }
 
+func TestInspectTextReadability(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, file, mediaType, content string
+		reason                         media.CapabilityReason
+	}{
+		{"whitespace", "notes.txt", "text/plain", " \t\r\n\u2003", media.CapabilityReasonNoReadableText},
+		{"blank reStructuredText", "notes.rst", "text/x-rst", " \n", media.CapabilityReasonNoReadableText},
+		{"bell", "notes.txt", "text/plain", "\a", media.CapabilityReasonNoReadableText},
+		{"bell with final CR", "notes.txt", "text/plain", "\a\r", media.CapabilityReasonNoReadableText},
+		{"heading sentinel", "notes.txt", "text/plain", "\ue000", media.CapabilityReasonNoReadableText},
+		{"comment", "notes.md", "text/markdown", "<!-- comment -->", media.CapabilityReasonNoReadableText},
+		{"thematic break", "notes.md", "text/markdown", "---", media.CapabilityReasonNoReadableText},
+		{"empty heading", "notes.md", "text/markdown", "#   ", media.CapabilityReasonNoReadableText},
+		{"empty link", "notes.md", "text/markdown", "[](https://example.com)", media.CapabilityReasonNoReadableText},
+		{"Markdown control", "notes.md", "text/markdown", "\a\n", media.CapabilityReasonNoReadableText},
+		{"empty literal", "notes.md", "text/markdown", "```text\n\n```", media.CapabilityReasonNoReadableText},
+		{"link definition", "notes.md", "text/markdown", "[label]:\n/target", media.CapabilityReasonNoReadableText},
+		{"link definition across 4 KiB", "notes.md", "text/markdown", strings.Repeat("\n", 4087) + "[label]:\n/target", media.CapabilityReasonNoReadableText},
+		{"prose", "notes.md", "text/markdown", "Résumé", media.CapabilityReasonEligible},
+		{"heading", "notes.md", "text/markdown", "# Book\n\nChapter one", media.CapabilityReasonEligible},
+		{"heading after breaks", "notes.md", "text/markdown", "\ufeff\n--- \r\n\n---\n######  東京", media.CapabilityReasonEligible},
+		{"breaks without text", "notes.md", "text/markdown", "---\n\n---\n######  ", media.CapabilityReasonNoReadableText},
+		{"literal tags", "notes.txt", "text/plain", "<div></div>", media.CapabilityReasonEligible},
+		{"empty element", "data.xml", "application/xml", "<a/>", media.CapabilityReasonEligible},
+		{"CSV field", "data.csv", "text/csv", "---", media.CapabilityReasonEligible},
+		{"literal newline", "notes.txt", "text/plain", "\a\n", media.CapabilityReasonEligible},
+		{"literal CRLF", "notes.txt", "text/plain", "\a\r\n", media.CapabilityReasonEligible},
+		{"literal tab", "notes.txt", "text/plain", "\a\t", media.CapabilityReasonEligible},
+		{"literal spaces", "notes.md", "text/markdown", "```text\n   \n```", media.CapabilityReasonEligible},
+		{"indented code", "notes.md", "text/markdown", "    <!-- comment -->", media.CapabilityReasonEligible},
+		{"visible text", "notes.md", "text/markdown", "<!-- comment -->\n# Title", media.CapabilityReasonEligible},
+		{"XML with byte order mark", "data.xml", "application/xml", "\ufeff<a>value</a>", media.CapabilityReasonEligible},
+		{"blank YAML", "data.yaml", "application/yaml", " \n", media.CapabilityReasonMalformed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy := inspectionPolicy([]byte(test.content), test.file, test.mediaType)
+			policy.MaxTextLines = 5_000
+			record := mustInspect(t, strings.NewReader(test.content), policy)
+			require.Equal(t, test.reason, record.Reason)
+			require.NoError(t, media.ValidateCapabilityRecord(record))
+		})
+	}
+}
+
 func TestInspectRejectsDeclaredSourceMismatchAndExcessiveUnits(t *testing.T) {
 	t.Parallel()
 	data := []byte("alpha\nbeta\n")
@@ -83,16 +126,14 @@ func TestInspectRejectsDeclaredSourceMismatchAndExcessiveUnits(t *testing.T) {
 
 	policy = inspectionPolicy(data, "notes.txt", "text/plain")
 	policy.MaxTextLines = 1
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
 
 	jsonl := []byte("{\"a\":1}\n{\"b\":2}\n")
 	policy = inspectionPolicy(jsonl, "records.jsonl", "application/x-ndjson")
 	policy.MaxRecords = 1
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(jsonl), policy)
-	require.NoError(t, err)
+	record = mustInspect(t, bytes.NewReader(jsonl), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, int64(2), record.Measurements.Records)
 	assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
@@ -147,13 +188,675 @@ func TestInspectBoundsZIPContainers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(tt.data), tt.policy(tt.data))
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(tt.data), tt.policy(tt.data))
 			assert.False(t, record.Eligible)
 			assert.Equal(t, tt.reason, record.Reason)
 			if tt.reason == media.CapabilityReasonNestedContainer {
 				assert.Equal(t, int64(2), record.Measurements.NestingDepth)
 			}
+		})
+	}
+}
+
+func TestInspectOfficeEmbeddings(t *testing.T) {
+	t.Parallel()
+	const pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	const odp = "application/vnd.oasis.opendocument.presentation"
+	const part = "ppt/embeddings/data.xlsx"
+	word := []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>ABC</w:t></w:r></w:p></w:body></w:document>`},
+	}
+	longWord := []zipEntry{word[0], {"word/document.xml", strings.Replace(word[1].body, "ABC", strings.Repeat("A", 100_001), 1)}}
+	slide := zipEntry{"ppt/slides/slide1.xml", `<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>`}
+	deck := zipBytes(t, validPPTXEntries(slide))
+	sheet := zipEntry{"xl/worksheets/sheet1.xml", `<worksheet><sheetData><row><c><v>7</v></c></row></sheetData></worksheet>`}
+	book := string(zipBytes(t, validXLSXEntries(sheet)))
+	linked := zipBytes(t, validXLSXEntries(sheet, zipEntry{"xl/externalLinks/_rels/externalLink1.xml.rels",
+		`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" TargetMode="External" Target="file:///rates.xlsx"/></Relationships>`}))
+	nested := zipBytes(t, validXLSXEntries(zipEntry{"xl/embeddings/more.xlsx", book}))
+	presentation := []zipEntry{
+		{"mimetype", odp},
+		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:body><office:presentation><d:page/></office:presentation></office:body></office:document-content>`},
+		{part, book},
+	}
+
+	for _, tc := range []struct {
+		name, filename, mime string
+		entries              []zipEntry
+		reason               media.CapabilityReason
+		depth                int64
+	}{
+		{"deck chart", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, book}), media.CapabilityReasonEligible, 1},
+		{"embedded Word over 100000 characters", "deck.pptx", pptx, validPPTXEntries(zipEntry{"ppt/embeddings/report.docx", string(zipBytes(t, longWord))}), media.CapabilityReasonNestedContainer, 2},
+		{"embedded deck", "deck.pptx", pptx, validPPTXEntries(zipEntry{"ppt/embeddings/deck.pptx", string(deck)}), media.CapabilityReasonNestedContainer, 2},
+		{"Word chart", "report.docx", docx, append(word, zipEntry{"word/embeddings/data.xlsx", book}), media.CapabilityReasonEligible, 1},
+		{"linked workbook", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(linked)}), media.CapabilityReasonOfficeExternalReference, 1},
+		{"nested workbook", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(nested)}), media.CapabilityReasonNestedContainer, 2},
+		{"wrong format", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(zipBytes(t, word))}), media.CapabilityReasonMalformed, 1},
+		{"OpenDocument", "deck.odp", odp, presentation, media.CapabilityReasonNestedContainer, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, tc.entries)
+			policy := inspectionPolicy(data, tc.filename, tc.mime)
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.Equal(t, tc.reason, record.Reason)
+			require.Equal(t, tc.depth, record.Measurements.NestingDepth)
+			require.Equal(t, tc.reason == media.CapabilityReasonEligible, record.Eligible)
+			if tc.reason == media.CapabilityReasonOfficeExternalReference {
+				policy.AllowOfficeExternalReferences = true
+				approved := mustInspect(t, bytes.NewReader(data), policy)
+				require.True(t, approved.Eligible, approved.Reason)
+			}
+		})
+	}
+
+	t.Run("shared archive limits", func(t *testing.T) {
+		large := strings.Repeat("a", 4096)
+		workbook := validXLSXEntries(zipEntry{"xl/media/data.bin", large})
+		body := string(zipBytes(t, workbook))
+		deck := validPPTXEntries(zipEntry{part, body}, zipEntry{"ppt/embeddings/more.xlsx", body})
+		data := zipBytes(t, deck)
+		policy := inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxEntries = int64(len(deck) + 2*len(workbook))
+		record := mustInspect(t, bytes.NewReader(data), policy)
+		require.True(t, record.Eligible, record.Reason)
+		require.Equal(t, policy.MaxEntries, record.Measurements.Entries)
+		require.Equal(t, int64(len(large)), record.Measurements.MaxEntryBytes)
+
+		policy.MaxEntries--
+		require.Equal(t, media.CapabilityReasonEntryCount, mustInspect(t, bytes.NewReader(data), policy).Reason)
+
+		// Allow the outer entries and the expanded contents of just one workbook.
+		policy = inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxExpandedBytes = 0
+		for _, entry := range append(deck, workbook...) {
+			policy.MaxExpandedBytes += int64(len(entry.body))
+		}
+		require.Equal(t, media.CapabilityReasonExpandedBytes, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	})
+
+	t.Run("separate unit counts", func(t *testing.T) {
+		data := zipBytes(t, validPPTXEntries(slide,
+			zipEntry{part, book},
+			zipEntry{"ppt/embeddings/more.xlsx", book},
+		))
+		policy := inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxSlides, policy.MaxSheets = 1, 1
+		record := mustInspect(t, bytes.NewReader(data), policy)
+		require.True(t, record.Eligible, record.Reason)
+		require.Equal(t, int64(1), record.Measurements.Slides)
+		require.Zero(t, record.Measurements.Sheets)
+		require.Zero(t, record.Measurements.Cells)
+		require.Zero(t, record.Measurements.TextLines)
+		require.Zero(t, record.Measurements.Characters)
+	})
+
+	t.Run("embedded workbook over sheet limit", func(t *testing.T) {
+		twoSheets := zipBytes(t, validXLSXEntries(sheet, zipEntry{"xl/worksheets/sheet2.xml", sheet.body}))
+		data := zipBytes(t, validPPTXEntries(slide, zipEntry{part, string(twoSheets)}))
+		policy := inspectionPolicy(data, "deck.pptx", pptx)
+		policy.MaxSheets = 1
+		require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	})
+}
+
+func TestInspectOfficeRelationships(t *testing.T) {
+	t.Parallel()
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	const click = `<a:hlinkClick r:id="rId1"/>`
+	const web = "https://example.invalid/"
+	for _, tc := range []struct {
+		name, use, kind, target string
+		review                  bool
+	}{
+		{"web link", click, "hyperlink", web, false},
+		{"email link", click, "hyperlink", "mailto:info@example.invalid", false},
+		{"linked image", `<a:blip r:link="rId1"/>`, "image", web, true},
+		{"linked workbook", `<c:externalData xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/>`, "package", web + "book.xlsx", true},
+		{"file link", click, "hyperlink", "file:///example.xlsx", true},
+		{"hover", `<a:hlinkHover r:id="rId1"/>`, "hyperlink", web, true},
+		{"action", `<a:hlinkClick r:id="rId1" action="custom"/>`, "hyperlink", web, true},
+		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
+		{"PowerPoint program action", `<a:hlinkClick r:id="rId1" action="ppaction://program"/>`, "hyperlink", "file:///example.exe", true},
+		{"external slide", `<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>`, "slide", web, true},
+		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
+		{"unreferenced", "", "hyperlink", web, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := validPPTXEntries(
+				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `">` + tc.use + `</slide>`},
+				zipEntry{"ppt/slides/_rels/slide1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="` + ns + "/" + tc.kind + `" Target="` + tc.target + `"/></Relationships>`},
+			)
+			data := zipBytes(t, entries)
+			policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			if !tc.review {
+				require.True(t, record.Eligible, record.Reason)
+				return
+			}
+			require.False(t, record.Eligible)
+			require.Equal(t, media.CapabilityReasonOfficeExternalReference, record.Reason)
+			policy.AllowOfficeExternalReferences = true
+			approved := mustInspect(t, bytes.NewReader(data), policy)
+			require.True(t, approved.Eligible, approved.Reason)
+			require.Equal(t, int64(1), approved.Measurements.Slides)
+			require.NotEqual(t, record.PolicyFingerprint, approved.PolicyFingerprint)
+		})
+	}
+}
+
+func TestInspectPowerPointNavigation(t *testing.T) {
+	t.Parallel()
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	for _, action := range []string{"ppaction://hlinksldjump", "ppaction://hlinkshowjump?jump=nextslide", "ppaction://media", "ppaction://customshow?id=1", "ppaction://noaction", "ppaction://program", "ppaction://ole?verb=0"} {
+		t.Run(action, func(t *testing.T) {
+			entries := validPPTXEntries(
+				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"/><a:hlinkClick r:id="r1" action="` + action + `"/></slide>`},
+				zipEntry{"ppt/slides/slide2.xml", `<slide/>`},
+				zipEntry{"ppt/slides/_rels/slide1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="` + ns + `/slide" Target="slide2.xml"/></Relationships>`},
+			)
+			data := zipBytes(t, entries)
+			policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+			require.Equal(t, media.CapabilityReasonEligible, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
+func TestInspectPowerPointMetadata(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	for _, ns := range []string{"http://schemas.openxmlformats.org/presentationml/2006/main", "http://purl.oclc.org/ooxml/presentationml/main"} {
+		entries := validPPTXEntries(zipEntry{"ppt/slides/slide1.xml", `<p:sld xmlns:p="` + ns + `">
+			<p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="1" name="https://example.invalid/"/></p:nvSpPr></p:sp></p:spTree></p:cSld>
+		</p:sld>`})
+		entries[1].body = `<p:presentation xmlns:p="` + ns + `"><p:extLst>
+			<p:ext uri="http://schemas.microsoft.com/office/powerpoint/2010/main"/>
+		</p:extLst></p:presentation>`
+		data := zipBytes(t, entries)
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "deck.pptx", mime))
+		require.True(t, record.Eligible, "%s: %s", ns, record.Reason)
+		require.EqualValues(t, 1, record.Measurements.Slides)
+	}
+	for _, body := range []string{
+		`<ext xmlns="urn:example" uri="https://example.invalid/"/>`,
+		`<p:ext xmlns:f="urn:example" f:uri="https://example.invalid/"/>`,
+		`<p:other uri="https://example.invalid/"/>`,
+		`<p:ext uri="https://example.invalid/id"><img src="https://example.invalid/image.png"/></p:ext>`,
+		`<p:cNvPr name="https://example.invalid/" src="https://example.invalid/image.png"/>`,
+	} {
+		entries := validPPTXEntries()
+		entries[1].body = `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+			xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` + body + `</p:presentation>`
+		data := zipBytes(t, entries)
+		policy := inspectionPolicy(data, "deck.pptx", mime)
+		policy.AllowOfficeExternalReferences = true
+		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, body)
+	}
+}
+
+func TestInspectExcelThreadedCommentLinks(t *testing.T) {
+	t.Parallel()
+	const ns = "http://schemas.microsoft.com/office/spreadsheetml/2020/threadedcomments2"
+	for _, tc := range []struct {
+		link string
+		want media.CapabilityReason
+	}{
+		{`<tc:hyperlink startIndex="0" length="4" url="https://example.invalid/"/>`, media.CapabilityReasonEligible},
+		{`<tc:hyperlink url="  https://example.invalid/  "/>`, media.CapabilityReasonEligible},
+		{`<tc:hyperlink url="http://example.invalid/"/>`, media.CapabilityReasonEligible},
+		{`<tc:hyperlink url="mailto:info@example.invalid"/>`, media.CapabilityReasonEligible},
+		{`<tc:hyperlink url="file:///example.xlsx"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="\\example.invalid\share\book.xlsx"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="custom:open"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="javascript:alert(1)"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="https://user-a@example.invalid/"/>`, media.CapabilityReasonOfficeExternalReference},
+		{`<tc:hyperlink url="https://example.invalid/" src="https://example.invalid/image.png"/>`, media.CapabilityReasonExternalReference},
+		{`<tc:hyperlink tc:url="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
+		{`<tc:other url="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
+		{`<tc:hyperlink xml:base="https://example.invalid/" url="https://example.invalid/link"/>`, media.CapabilityReasonExternalReference},
+		{`<hyperlink xmlns="urn:example" url="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
+	} {
+		data := zipBytes(t, validXLSXEntries(zipEntry{"xl/threadedComments/threadedComment1.xml",
+			`<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments" xmlns:tc="` + ns + `">
+				<threadedComment ref="A1"><text>Link</text><extLst><ext xmlns="` + sheetNS + `" uri="urn:example"><tc:checksum>0</tc:checksum>` +
+				tc.link + `</ext></extLst></threadedComment></ThreadedComments>`}))
+		policy := inspectionPolicy(data, "book.xlsx", sheetMIME)
+		record := mustInspect(t, bytes.NewReader(data), policy)
+		assert.Equal(t, tc.want, record.Reason, tc.link)
+		switch tc.want {
+		case media.CapabilityReasonOfficeExternalReference:
+			policy.AllowOfficeExternalReferences = true
+			approved := mustInspect(t, bytes.NewReader(data), policy)
+			assert.True(t, approved.Eligible, "%s: %s", tc.link, approved.Reason)
+		case media.CapabilityReasonExternalReference:
+			policy.AllowOfficeExternalReferences = true
+			stillRefused := mustInspect(t, bytes.NewReader(data), policy)
+			assert.Equal(t, media.CapabilityReasonExternalReference, stillRefused.Reason, tc.link)
+		default:
+		}
+	}
+}
+
+func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	entries := validXLSXEntries(
+		zipEntry{"xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
+		zipEntry{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><c/><c/><hyperlinks><hyperlink ref="A1" display="https://example.invalid/" r:id="rId1"/></hyperlinks></worksheet>`},
+		zipEntry{"xl/styles.xml", `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmt numFmtId="164" formatCode="\$#,##0_);\(\$#,##0\)"/></styleSheet>`},
+		zipEntry{"xl/charts/chart1.xml", `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:numFmt formatCode="\$#,##0_);\(\$#,##0\)"/></c:chartSpace>`},
+	)
+	entries[1].body = `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><ac:absPath xmlns:ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac" url="C:\Budgets\"/></workbook>`
+	data := zipBytes(t, entries)
+	policy := inspectionPolicy(data, "table.xlsx", mime)
+	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+	entries[2].body = strings.Replace(entries[2].body, "/hyperlink", "/image", 1)
+	data = zipBytes(t, entries)
+	policy = inspectionPolicy(data, "table.xlsx", mime)
+	policy.MaxCells = 1
+	policy.AllowOfficeExternalReferences = true
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	data = zipBytes(t, append(entries, zipEntry{"xl/other.xml", `<img src="https://example.invalid/"/>`}))
+	policy = inspectionPolicy(data, "table.xlsx", mime)
+	policy.AllowOfficeExternalReferences = true
+	require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
+const (
+	sheetMIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	wordMIME  = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	sheetNS   = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+)
+
+func sheetPartEntries(ns, root, body string, types ...string) []zipEntry {
+	entries := validXLSXEntries(zipEntry{"xl/data.xml", `<` + root + ` xmlns="` + ns + `">` + body + `</` + root + `>`})
+	for _, typ := range types {
+		override := `<Override PartName="/xl/data.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.` + typ + `+xml"/>`
+		entries[0].body = strings.Replace(entries[0].body, "</Types>", override+"</Types>", 1)
+	}
+	return entries
+}
+
+func wordPartEntries(part zipEntry) []zipEntry {
+	return []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + wordMIME + `.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`},
+		{part.name, `<root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:ma="http://schemas.microsoft.com/office/2006/metadata/properties/metaAttributes">` + part.body + `</root>`},
+	}
+}
+
+func TestInspectOfficeAddressText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ ns, typ, body string }{
+		{sheetNS, "pivotCacheDefinition", `<s v="https://example.invalid/"/>`},
+		{sheetNS, "pivotCacheRecords", `<s v="https://example.invalid/"/>`},
+		{sheetNS, "pivotTable", `<dataField name="https://example.invalid/"/>`},
+		{sheetNS, "worksheet", `<dataValidation prompt="https://example.invalid/"/>`},
+		{"http://purl.oclc.org/ooxml/spreadsheetml/main", "worksheet", `<dataValidation prompt="https://example.invalid/"/>`},
+		{sheetNS, "worksheet", `<dataValidation xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" prompt="https://example.invalid/"/>`},
+	} {
+		root := tc.typ
+		if root == "pivotTable" {
+			root = "pivotTableDefinition"
+		}
+		data := zipBytes(t, sheetPartEntries(tc.ns, root, tc.body, tc.typ))
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME))
+		require.True(t, record.Eligible, "%s %s %s: %s", tc.ns, tc.typ, tc.body, record.Reason)
+	}
+	for _, part := range []zipEntry{
+		{"word/header1.xml", `<w:alias w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<sl:schema xmlns:sl="http://schemas.openxmlformats.org/schemaLibrary/2006/main" sl:uri="https://example.invalid/schema"/>`},
+		{"word/settings.xml", `<w16:ext xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" w16:uri="https://example.invalid/extension"/>`},
+		{"customXml/item1.xml", `<xs:element ma:description="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xs:element default="https://example.invalid/"/>`},
+	} {
+		data := zipBytes(t, wordPartEntries(part))
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", wordMIME))
+		require.True(t, record.Eligible, "%s: %s", part.body, record.Reason)
+	}
+
+	entries := sheetPartEntries(sheetNS, "table", `<tableColumns><tableColumn name="https://example.invalid/"/></tableColumns>`, "table")
+	entries[0].body = strings.Replace(entries[0].body, "</Types>", `
+		<Override PartName="/xl/slicerCaches/slicerCache1.xml" ContentType="application/vnd.ms-excel.slicerCache+xml"/>
+		<Override PartName="/xl/slicers/slicer1.xml" ContentType="application/vnd.ms-excel.slicer+xml"/>
+		<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
+	</Types>`, 1)
+	data := zipBytes(t, append(entries,
+		zipEntry{"xl/slicerCaches/slicerCache1.xml", `<slicerCacheDefinition xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" sourceName="https://example.invalid/"/>`},
+		zipEntry{"xl/slicers/slicer1.xml", `<slicers xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><slicer caption="https://example.invalid/" name="https://example.invalid/"/></slicers>`},
+		zipEntry{"xl/drawings/drawing1.xml", `<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">
+			<twoCellAnchor><graphicFrame><nvGraphicFramePr><cNvPr id="1" name="https://example.invalid/"/></nvGraphicFramePr>
+			<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2010/slicer">
+			<slicer xmlns="http://schemas.microsoft.com/office/drawing/2010/slicer" name="https://example.invalid/"/>
+			</a:graphicData></a:graphic></graphicFrame></twoCellAnchor></wsDr>`},
+	))
+	record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME))
+	require.True(t, record.Eligible, record.Reason)
+}
+
+func TestInspectExcelExtensionIdentifiers(t *testing.T) {
+	t.Parallel()
+	for _, ns := range []string{sheetNS, "http://purl.oclc.org/ooxml/spreadsheetml/main"} {
+		entries := validXLSXEntries(
+			zipEntry{"xl/xmlMaps.xml", `<MapInfo xmlns="` + ns + `" SelectionNamespaces="xmlns:e='https://example.invalid/schema'">
+				<Schema ID="1" Namespace="https://example.invalid/schema"/></MapInfo>`},
+			zipEntry{"xl/charts/chart1.xml", `<chartSpace xmlns="http://schemas.openxmlformats.org/drawingml/2006/chart">
+				<extLst><ext uri="https://example.invalid/chart"/></extLst></chartSpace>`},
+			zipEntry{"xl/charts/chartEx1.xml", `<chartSpace xmlns="http://schemas.microsoft.com/office/drawing/2014/chartex">
+				<extLst><ext uri="https://example.invalid/chart"/></extLst></chartSpace>`},
+		)
+		entries[1].body = `<workbook xmlns="` + ns + `">
+			<smartTagTypes><smartTagType name="Tag" namespaceUri="https://example.invalid/tag"/></smartTagTypes>
+			<extLst><ext uri="https://example.invalid/workbook"/></extLst>
+		</workbook>`
+		data := zipBytes(t, entries)
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx", sheetMIME))
+		require.True(t, record.Eligible, "%s: %s", ns, record.Reason)
+	}
+}
+
+func TestInspectOfficeOutsideLoads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		root, body string
+		types      []string
+	}{
+		{"worksheet", `<oleObject link="https://example.invalid/"/>`, []string{"worksheet"}},
+		{"worksheet", `<extLst><ext uri="https://example.invalid/id" src="https://example.invalid/image.png"/></extLst>`, []string{"worksheet"}},
+		{"workbook", `<smartTagType namespaceUri="https://example.invalid/tag" url="https://example.invalid/"/>`, []string{"sheet.main"}},
+		{"MapInfo", `<Schema ID="1" Namespace="https://example.invalid/schema" SchemaRef="https://example.invalid/schema.xsd"/>`, []string{"xmlMaps"}},
+		{"connections", `<connection sourceFile="https://example.invalid/book.xlsx"/>`, []string{"connections"}},
+		{"connections", `<connection><webPr url="https://example.invalid/"/></connection>`, []string{"connections"}},
+		{"worksheet", `<img xmlns="urn:example" src="https://example.invalid/"/>`, []string{"worksheet"}},
+		{"table", `<webPr url="https://example.invalid/"/>`, []string{"table", "connections"}},
+		{"connections", `<connection refreshOnLoad="1"><webPr url="https://example.invalid/"/></connection>`, []string{"worksheet"}},
+		{"pivotCacheRecords", `<s v="https://example.invalid/"/>`, nil},
+	} {
+		data := zipBytes(t, sheetPartEntries(sheetNS, tc.root, tc.body, tc.types...))
+		policy := inspectionPolicy(data, "book.xlsx", sheetMIME)
+		policy.AllowOfficeExternalReferences = true
+		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, "%v %s", tc.types, tc.body)
+	}
+	for _, part := range []zipEntry{
+		{"word/header1.xml", `<w:fldSimple w:instr='INCLUDEPICTURE "https://example.invalid/image.png"'/>`},
+		{"word/header1.xml", `<w:objectLink w:fieldCodes="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:connectString w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:query w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:udl w:val="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w:smartTagType w:url="https://example.invalid/"/>`},
+		{"word/settings.xml", `<sl:schema xmlns:sl="http://purl.oclc.org/ooxml/schemaLibrary/main" sl:schemaLocation="https://example.invalid/schema"/>`},
+		{"word/settings.xml", `<w:ext uri="https://example.invalid/"/>`},
+		{"word/settings.xml", `<w16:ext xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" uri="https://example.invalid/"/>`},
+		{"word/header1.xml", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" w:name="https://example.invalid/"/>`},
+		{"word/header1.xml", `<v:imagedata xmlns:v="urn:schemas-microsoft-com:vml" src="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="https://example.invalid/"/>`},
+		{"customXml/item1.xml", `<xs:redefine schemaLocation="https://example.invalid/fields.xsd"/>`},
+	} {
+		data := zipBytes(t, wordPartEntries(part))
+		policy := inspectionPolicy(data, "report.docx", wordMIME)
+		policy.AllowOfficeExternalReferences = true
+		require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason, part.body)
+	}
+}
+
+func TestInspectWordDrawingMetadata(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	for _, tc := range []struct {
+		name, drawing string
+	}{
+		{"extension", `<a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uri="http://schemas.microsoft.com/office/drawing/2008/diagram"/>`},
+		{"diagram version", `<dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>`},
+		{"diagram layout", `<dgm:layoutDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>`},
+		{"description", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" descr="Chart from https://example.invalid/"/>`},
+		{"title", `<pic:cNvPr xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" title="https://example.invalid/"/>`},
+		{"drawing name", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" name="https://example.invalid/"/>`},
+		{"strict drawing name", `<wp:docPr xmlns:wp="http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" name="C:\Images\chart.png"/>`},
+		{"picture name", `<pic:cNvPr xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" name="https://example.invalid/"/>`},
+		{"shape name", `<wps:cNvPr xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" name="https://example.invalid/"/>`},
+		{"chart shape name", `<cdr:cNvPr xmlns:cdr="http://purl.oclc.org/ooxml/drawingml/chartDrawing" name="https://example.invalid/"/>`},
+		{"drawing properties", `<a:cNvPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="https://example.invalid/"/>`},
+		{"Office extension", `<ext xmlns="http://schemas.microsoft.com/office/2019/extlst" uri="https://example.invalid/extension"/>`},
+		{"model extension", `<ext xmlns="http://schemas.microsoft.com/office/drawing/2017/model3d" uri="https://example.invalid/extension"/>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+				{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:drawing>` + tc.drawing + `</w:drawing></w:r></w:p></w:body></w:document>`},
+			})
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", mime))
+			require.True(t, record.Eligible, record.Reason)
+		})
+	}
+}
+
+func TestInspectWordHyperlinkAndLimits(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	entries := []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+		{"word/_rels/document.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
+		{"word/document.xml", `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><w:body><w:p><w:hyperlink r:id="r1" w:tooltip="https://example.invalid/"><w:r><w:t>Café</w:t></w:r></w:hyperlink></w:p></w:body></w:document>`},
+		{"word/settings.xml", `<w:compatSetting xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:uri="http://schemas.microsoft.com/office/word"/>`},
+		{"customXml/itemProps1.xml", `<ds:schemaRef xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:uri="https://example.invalid/schema"/>`},
+		{"customXml/item1.xml", `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://example.invalid/schema"><xs:import namespace="https://example.invalid/fields" schemaLocation="https://example.invalid/fields.xsd"/></xs:schema>`},
+	}
+	data := zipBytes(t, entries)
+	policy := inspectionPolicy(data, "report.docx", mime)
+	record := mustInspect(t, bytes.NewReader(data), policy)
+	require.True(t, record.Eligible, record.Reason)
+	require.EqualValues(t, 4, record.Measurements.Characters)
+	require.EqualValues(t, 1, record.Measurements.TextLines)
+	t.Run("linked template", func(t *testing.T) {
+		settings := zipEntry{"word/settings.xml", `<w:attachedTemplate xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="r1"/>`}
+		rels := zipEntry{"word/_rels/settings.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+			<Relationship Id="r1" TargetMode="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" Target="https://example.invalid/template.dotx"/>
+		</Relationships>`}
+		data := zipBytes(t, append(wordPartEntries(settings), rels))
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", mime))
+		require.Equal(t, media.CapabilityReasonOfficeExternalReference, record.Reason)
+	})
+	for _, part := range []zipEntry{
+		{"word/schema.xml", `<xs:import xmlns:xs="http://www.w3.org/2001/XMLSchema" schemaLocation="https://example.invalid/fields.xsd"/>`},
+		{"customXml/item2.xml", `<xs:include xmlns:xs="http://www.w3.org/2001/XMLSchema" schemaLocation="https://example.invalid/fields.xsd"/>`},
+	} {
+		t.Run(part.name, func(t *testing.T) {
+			data := zipBytes(t, append(entries, part))
+			policy := inspectionPolicy(data, "report.docx", mime)
+			require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+	entries[2].body = strings.Replace(entries[2].body, "</w:p>", `<w:other r:link="r1"/></w:p>`, 1)
+	data = zipBytes(t, entries)
+	policy = inspectionPolicy(data, "report.docx", mime)
+	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	policy.AllowOfficeExternalReferences = true
+	policy.MaxCharacters = 3
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
+func TestInspectWordTextOutsideBody(t *testing.T) {
+	t.Parallel()
+	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	const odt = "application/vnd.oasis.opendocument.text"
+	for _, tc := range []struct {
+		filename, mime string
+		entries        []zipEntry
+	}{
+		{"report.docx", docx, []zipEntry{
+			{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/><Override PartName="/parts/top.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>`},
+			{"word/_rels/document.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="../parts/top.xml"/></Relationships>`},
+			{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="r1"/></w:sectPr></w:body></w:document>`},
+			{"parts/top.xml", `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>`},
+		}},
+		{"report.odt", odt, []zipEntry{
+			{"mimetype", odt},
+			{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+			{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>Body</text:p></office:text></office:body></office:document-content>`},
+			{"styles.xml", `<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:master-styles><style:master-page style:name="Default"><style:footer><text:p>Page<text:s text:c="2"/></text:p></style:footer></style:master-page></office:master-styles></office:document-styles>`},
+		}},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			data := zipBytes(t, tc.entries)
+			policy := inspectionPolicy(data, tc.filename, tc.mime)
+			policy.MaxCharacters = 10
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.True(t, record.Eligible, record.Reason)
+			require.EqualValues(t, 10, record.Measurements.Characters)
+			require.EqualValues(t, 2, record.Measurements.TextLines)
+			policy.MaxCharacters--
+			require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
+func TestInspectOpenDocumentPresentation(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.presentation"
+	const slide = `<d:page><d:frame><d:text-box/></d:frame></d:page>`
+	for _, tc := range []struct {
+		name, body string
+		reason     media.CapabilityReason
+	}{
+		{"two slides", `<office:presentation>` + slide + `<d:page><d:page-thumbnail/></d:page></office:presentation>`, media.CapabilityReasonEligible},
+		{"over limit", `<office:presentation>` + strings.Repeat(slide, 3) + `</office:presentation>`, media.CapabilityReasonSemanticUnits},
+		{"wrong body", `<office:text>` + slide + `</office:text>`, media.CapabilityReasonMalformed},
+		{"wrong namespace", `<office:presentation><page/></office:presentation>`, media.CapabilityReasonMalformed},
+		{"missing slides", `<office:presentation/>`, media.CapabilityReasonMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:body>` + tc.body + `</office:body></office:document-content>`},
+			})
+			policy := inspectionPolicy(data, "deck.odp", mime)
+			policy.MaxSlides = 2
+			policy.AllowOfficeExternalReferences = true
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.Equal(t, tc.reason, record.Reason)
+			if record.Eligible {
+				require.Equal(t, "odp", record.Format)
+				require.Equal(t, "presentation", record.MediaFamily)
+				require.EqualValues(t, 2, record.Measurements.Slides)
+			}
+		})
+	}
+}
+
+func TestInspectLinkedSheet(t *testing.T) {
+	t.Parallel()
+	const sheet = `<table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table>`
+	const cell = `<table:table table:name="Costs"><table:table-row><table:table-cell table:formula="of:=['file:///rates.ods'#$Sheet1.A1]"/></table:table-row></table:table>`
+	const expression = `<table:named-expressions><table:named-expression table:name="rate" table:base-cell-address="$Budget.$A$1" table:expression="[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2"/></table:named-expressions>`
+	for _, tc := range []struct {
+		name, source string
+		reason       media.CapabilityReason
+	}{
+		{"linked sheet", sheet, media.CapabilityReasonOfficeExternalReference},
+		{"cell formula", cell, media.CapabilityReasonOfficeExternalReference},
+		{"literal", strings.Replace(cell, "['file:///rates.ods'#$Sheet1.A1]", "&quot;Ticket '#5&quot;", 1), media.CapabilityReasonEligible},
+		{"named literal", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2", "&quot;Ticket &quot;&quot;'#5&quot;&quot;&quot;", 1), media.CapabilityReasonEligible},
+		{"quoted sheet", strings.Replace(cell, "['file:///rates.ods'#$Sheet1.A1]", "['Sales''#5'.A1]", 1), media.CapabilityReasonEligible},
+		{"quoted workbook", strings.Replace(cell, "file:///rates.ods", "rates&quot;Q1.ods", 1), media.CapabilityReasonOfficeExternalReference},
+		{"named expression", expression, media.CapabilityReasonOfficeExternalReference},
+		{"prefixed named expression", strings.Replace(expression, `table:expression="`, `table:expression="of:=`, 1), media.CapabilityReasonOfficeExternalReference},
+		{"cached named expression", sheet + expression, media.CapabilityReasonOfficeExternalReference},
+		{"local expression", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]", "[.B1]", 1), media.CapabilityReasonEligible},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, policy := linkedSheetFixture(t, tc.source)
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+		})
+	}
+}
+
+func linkedSheetFixture(t *testing.T, source string) ([]byte, media.InspectionPolicy) {
+	t.Helper()
+	const mime = "application/vnd.oasis.opendocument.spreadsheet"
+	data := zipBytes(t, []zipEntry{
+		{"mimetype", mime},
+		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table>` + source + `</office:spreadsheet></office:body></office:document-content>`},
+	})
+	return data, inspectionPolicy(data, "budget.ods", mime)
+}
+
+func TestInspectOpenDocumentTemplates(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.text"
+	for target, reason := range map[string]media.CapabilityReason{
+		"../letter.ott":                                  media.CapabilityReasonEligible,
+		"https://example.invalid/letter.ott":             media.CapabilityReasonOfficeExternalReference,
+		`\\server\templates\letter.ott`:                  media.CapabilityReasonEligible,
+		"file:////server/templates/letter.ott":           media.CapabilityReasonEligible,
+		"file://server/templates/letter.ott":             media.CapabilityReasonOfficeExternalReference,
+		"smb://server/templates/letter.ott":              media.CapabilityReasonOfficeExternalReference,
+		"bad%path":                                       media.CapabilityReasonOfficeExternalReference,
+		"file:///templates/letter.ott":                   media.CapabilityReasonEligible,
+		"http:example.invalid/letter.ott":                media.CapabilityReasonOfficeExternalReference,
+		"http://example.invalid/%zz/letter.ott":          media.CapabilityReasonOfficeExternalReference,
+		"http://example.invalid/let&#9;ter.ott":          media.CapabilityReasonOfficeExternalReference,
+		"vnd.sun.star.webdav:example.invalid/letter.ott": media.CapabilityReasonOfficeExternalReference,
+	} {
+		t.Run(target, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
+				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + target + `" xlink:actuate="onRequest"/>`},
+			})
+			policy := inspectionPolicy(data, "report.odt", mime)
+			require.Equal(t, reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
+func TestInspectOpenDocumentLinks(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.text"
+	for _, tc := range []struct {
+		name, body string
+		reason     media.CapabilityReason
+	}{
+		{"web", `<text:a xlink:href="https://example.invalid/">Link</text:a>`, media.CapabilityReasonEligible},
+		{"shape", `<draw:a xlink:href="mailto:test@example.invalid" xlink:actuate="onRequest"/>`, media.CapabilityReasonEligible},
+		{"embedded", `<draw:image xlink:href="Pictures/local.png"/>`, media.CapabilityReasonEligible},
+		{"embedded with base", `<draw:image xlink:href="local.png" xml:base="Pictures/"/>`, media.CapabilityReasonEligible},
+		{"inherited base", `<draw:frame xml:base="Pictures/"><draw:image xlink:href="local.png"/></draw:frame>`, media.CapabilityReasonEligible},
+		{"missing under base", `<draw:image xml:base="Other/" xlink:href="Pictures/local.png"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"escaping base", `<draw:image xml:base="../" xlink:href="Pictures/local.png"/>`, media.CapabilityReasonExternalReference},
+		{"linked section", `<text:section-source xlink:href="../chapter.odt"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"linked", `<draw:image xlink:href="logo.png"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"file", `<text:a xlink:href="file:///example.odt"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"automatic", `<text:a xlink:href="https://example.invalid" xlink:actuate="onLoad"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"base", `<text:a xml:base="https://example.invalid/" xlink:href="file:///example.odt"/>`, media.CapabilityReasonExternalReference},
+		{"other markup", `<other xlink:href="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
+		{"repeated spaces", `<text:s text:c="500"/><draw:image xlink:href="logo.png"/>`, media.CapabilityReasonSemanticUnits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p>` + tc.body + `</text:p></office:text></office:body></office:document-content>`},
+				{"Pictures/local.png", "synthetic image"},
+			})
+			policy := inspectionPolicy(data, "report.odt", mime)
+			policy.MaxCharacters = 100
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			want := tc.reason
+			if want == media.CapabilityReasonOfficeExternalReference {
+				want = media.CapabilityReasonEligible
+			}
+			require.Equal(t, want, mustInspect(t, bytes.NewReader(data), policy).Reason)
 		})
 	}
 }
@@ -167,8 +870,7 @@ func TestInspectRejectsEncryptedZIPEntry(t *testing.T) {
 	require.NotEqual(t, -1, central)
 	data[central+8] |= 1
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"))
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"))
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonEncryptedContainer, record.Reason)
 }
@@ -185,15 +887,15 @@ func TestInspectRejectsMalformedAndExternallyReferentialContainerXML(t *testing.
 		{name: "multiple roots", body: `<worksheet/><worksheet/>`, reason: media.CapabilityReasonMalformed},
 		{name: "external DTD", body: `<!DOCTYPE worksheet SYSTEM "https://example.invalid/sheet.dtd"><worksheet/>`, reason: media.CapabilityReasonExternalReference},
 		{name: "public DTD", body: `<!DOCTYPE worksheet PUBLIC "-//EXAMPLE//DTD Sheet//EN" "sheet.dtd"><worksheet/>`, reason: media.CapabilityReasonExternalReference},
+		{name: "foreign number format", body: `<worksheet xmlns:x="urn:example"><x:numFmt formatCode="https://example.invalid/format"/></worksheet>`, reason: media.CapabilityReasonExternalReference},
 		{name: "no-namespace schema", body: `<worksheet xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://example.invalid/sheet.xsd"/>`, reason: media.CapabilityReasonExternalReference},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			data := zipBytes(t, validXLSXEntries(zipEntry{name: "xl/worksheets/sheet1.xml", body: tt.body}))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 				"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, tt.reason, record.Reason)
 		})
@@ -249,9 +951,8 @@ func TestInspectRejectsExternalReferenceInEPUBContent(t *testing.T) {
 			zipEntry{name: "OPS/content.opf", body: `<package><manifest><item id="chapter" href="chapter.xhtml"/></manifest><spine><itemref idref="chapter"/></spine></package>`},
 			zipEntry{name: "OPS/chapter.xhtml", body: chapter},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	}
@@ -305,9 +1006,8 @@ func TestInspectRejectsArchiveEscapingReference(t *testing.T) {
 					tt.reference + `"/></body></html>`},
 				zipEntry{name: "OPS/Images/cover.png", body: "png"},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 			if !tt.eligible {
 				assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
@@ -379,9 +1079,8 @@ func TestInspectRejectsArchiveEscapingReference(t *testing.T) {
 				zipEntry{name: "OPS/text/c.xhtml", body: `<html xmlns="http://www.w3.org/1999/xhtml"` + attribute +
 					`><body><img src="` + tt.reference + `"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -394,16 +1093,15 @@ func TestInspectRejectsArchiveEscapingReference(t *testing.T) {
 			zipEntry{name: "OPS/content.opf", body: `<package><manifest>` +
 				`<item id="c" href="../../outside"/></manifest><spine/></package>`},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
 }
 
 // A format is inspectable only if detection can confirm it. Macro-enabled
-// Office formats and ODP have no detector candidate, so routing them into
+// Office formats have no detector candidate, so routing them into
 // container inspection reported malformed input for a well-formed file. Say
 // the family is unsupported instead of blaming the document.
 func TestInspectReportsUndetectableFormatsAsUnsupported(t *testing.T) {
@@ -412,22 +1110,19 @@ func TestInspectReportsUndetectableFormatsAsUnsupported(t *testing.T) {
 	for _, spec := range [][2]string{
 		{"deck.pptm", "application/vnd.ms-powerpoint.presentation.macroEnabled.12"},
 		{"book.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"},
-		{"deck.odp", "application/vnd.oasis.opendocument.presentation"},
 	} {
 		t.Run(spec[0], func(t *testing.T) {
 			t.Parallel()
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, spec[0], spec[1]))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonUnboundedFamily, record.Reason)
 		})
 	}
 
 	// The same bytes under a detectable name stay inspectable.
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "deck.pptx",
+	record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "deck.pptx",
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation"))
-	require.NoError(t, err)
 	assert.True(t, record.Eligible, record.Reason)
 }
 
@@ -481,9 +1176,8 @@ func TestInspectClassifiesPrologueByWhatItNames(t *testing.T) {
 				zipEntry{name: "OPS/text/style.css", body: "body{}"},
 				zipEntry{name: "OPS/styles/main.css", body: "body{}"},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 			if !tt.eligible {
 				assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
@@ -537,9 +1231,8 @@ func TestInspectFollowsEPUBDeclaredMediaTypes(t *testing.T) {
 					tt.href + `" media-type="` + tt.mediaType + `"/></manifest><spine><itemref idref="c"/></spine></package>`},
 				zipEntry{name: "OPS/" + tt.entry, body: tt.body},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -561,9 +1254,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 			{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
 			{name: "xl/report.bin", body: `<root><img src="https://example.invalid/t.png"/></root>`},
 		})
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -590,9 +1282,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 			data := zipBytes(t, validXLSXEntries(zipEntry{name: tt.entry,
 				body: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
 					`<Relationship Id="r1" Target="` + tt.target + `" Type="http://example.test/t"/></Relationships>`}))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 				"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -620,9 +1311,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				zipEntry{name: target, body: `<html xmlns="http://www.w3.org/1999/xhtml"><body>` +
 					`<img src="https://example.invalid/t.png"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -648,9 +1338,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				zipEntry{name: "OPS/text/c.xhtml", body: `<html xmlns="http://www.w3.org/1999/xhtml" ` +
 					spelling.attribute + `><body><img src="../../../secret"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, spelling.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -669,9 +1358,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				zipEntry{name: "OPS/text/chapter.dat", body: `<html xmlns="http://www.w3.org/1999/xhtml">` +
 					`<body><img src="https://example.invalid/t.png"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -693,9 +1381,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				zipEntry{name: target, body: `<html xmlns="http://www.w3.org/1999/xhtml"><body>` +
 					`<img src="https://example.invalid/t.png"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -712,9 +1399,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 			zipEntry{name: "OPS/chapter.dat", body: `<html xmlns="http://www.w3.org/1999/xhtml"><body>` +
 				`<img src="https://example.invalid/t.png"/></body></html>`},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -731,9 +1417,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 			zipEntry{name: "chapter.dat", body: `<html xmlns="http://www.w3.org/1999/xhtml"><body>` +
 				`<img src="https://example.invalid/t.png"/></body></html>`},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -754,9 +1439,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
 				{name: "xl/report.bin", body: `<root><img src="https://example.invalid/t.png"/></root>`},
 			})
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 				"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -781,9 +1465,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
 				{name: "xl/report.bin", body: `<root><img src="https://example.invalid/t.png"/></root>`},
 			})
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 				"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -806,9 +1489,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
 				{name: "xl/report.bin", body: `<root><img src="https://example.invalid/t.png"/></root>`},
 			})
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 				"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -828,9 +1510,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 			{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
 			{name: "xl/report.bin", body: `<root><img src="https://example.invalid/t.png"/></root>`},
 		})
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-		require.NoError(t, err)
 		assert.True(t, record.Eligible, record.Reason)
 	})
 
@@ -845,9 +1526,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 			{name: "OPS/a.xhtml", body: `<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>`},
 			{name: "OPS/alt.dat", body: `<package><manifest><item id="b" href="https://example.invalid/b.xhtml"/></manifest><spine><itemref idref="b"/></spine></package>`},
 		})
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -878,9 +1558,8 @@ func TestInspectFollowsDeclaredContainerParts(t *testing.T) {
 				{name: "OPS/chapter.dat", body: `<html xmlns="http://www.w3.org/1999/xhtml">` +
 					`<body><img src="https://example.invalid/t.png"/></body></html>`},
 			})
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -939,10 +1618,9 @@ func TestInspectFollowsODFManifestDeclarations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			data := zipBytes(t, odf(tt.entry, tt.declaredPath, tt.declaredType, tt.body))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "sheet.ods",
 					"application/vnd.oasis.opendocument.spreadsheet"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -969,8 +1647,7 @@ func TestInspectCountsDeclaredOOXMLParts(t *testing.T) {
 		policy := inspectionPolicy(data, "book.xlsx",
 			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 		policy.MaxCells = 4
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.Equal(t, int64(1), record.Measurements.Sheets)
 		assert.Equal(t, int64(5), record.Measurements.Cells)
 		assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
@@ -993,9 +1670,8 @@ func TestInspectCountsDeclaredOOXMLParts(t *testing.T) {
 			{name: "xl/worksheets/notes.xml", body: `<notes/>`},
 			{name: "xl/worksheets/_rels/sheet1.xml.rels", body: `<Relationships/>`},
 		})
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-		require.NoError(t, err)
 		require.True(t, record.Eligible, record.Reason)
 		assert.Equal(t, int64(1), record.Measurements.Sheets)
 	})
@@ -1013,9 +1689,8 @@ func TestInspectCountsDeclaredOOXMLParts(t *testing.T) {
 			{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
 			{name: "parts/data.bin", body: "opaque"},
 		})
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
+		record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "book.xlsx",
 			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-		require.NoError(t, err)
 		require.True(t, record.Eligible, record.Reason)
 		assert.Equal(t, int64(0), record.Measurements.Sheets)
 	})
@@ -1035,8 +1710,7 @@ func TestInspectCountsDeclaredOOXMLParts(t *testing.T) {
 		policy := inspectionPolicy(data, "deck.pptx",
 			"application/vnd.openxmlformats-officedocument.presentationml.presentation")
 		policy.MaxSlides = 1
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.Equal(t, int64(2), record.Measurements.Slides)
 		assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
 	})
@@ -1059,9 +1733,8 @@ func TestInspectAcceptsVocabularyAttributeValues(t *testing.T) {
 		zipEntry{name: "xl/worksheets/sheet1.xml", body: sheet},
 		zipEntry{name: "xl/_rels/workbook.xml.rels", body: relationships},
 	))
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+	record := mustInspect(t, bytes.NewReader(data),
 		inspectionPolicy(data, "book.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-	require.NoError(t, err)
 	require.True(t, record.Eligible, record.Reason)
 
 	chapter := `<html xmlns="http://www.w3.org/1999/xhtml" xml:base="../Images/"><head>` +
@@ -1077,9 +1750,8 @@ func TestInspectAcceptsVocabularyAttributeValues(t *testing.T) {
 		zipEntry{name: "OPS/chapter.xhtml", body: chapter},
 		zipEntry{name: "OPS/Images/cover.png", body: "png"},
 	))
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(data),
+	record = mustInspect(t, bytes.NewReader(data),
 		inspectionPolicy(data, "book.epub", "application/epub+zip"))
-	require.NoError(t, err)
 	require.True(t, record.Eligible, record.Reason)
 }
 
@@ -1114,9 +1786,8 @@ func TestInspectResolvesEPUBCSSReferences(t *testing.T) {
 				// measured rather than discarded.
 				zipEntry{name: "OPS/Styles/ /host.invalid/x", body: "decoy"},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible)
 			if !tt.eligible {
 				assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
@@ -1134,14 +1805,12 @@ func TestInspectCountsODSRepeatedCells(t *testing.T) {
 	})
 	policy := inspectionPolicy(data, "book.ods", "application/vnd.oasis.opendocument.spreadsheet")
 	policy.MaxCells = 100_000
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, record.Eligible, record.Reason)
 	assert.Equal(t, int64(100_000), record.Measurements.Cells)
 
 	policy.MaxCells--
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record = mustInspect(t, bytes.NewReader(data), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
 }
@@ -1190,8 +1859,7 @@ func TestInspectCountsODSRepeatsByTheTableAttribute(t *testing.T) {
 			policy := inspectionPolicy(data, "book.ods",
 				"application/vnd.oasis.opendocument.spreadsheet")
 			policy.MaxCells = 1_000_000
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(data), policy)
 			assert.Equal(t, tt.cells, record.Measurements.Cells)
 			assert.Equal(t, tt.cells <= policy.MaxCells, record.Eligible, record.Reason)
 		})
@@ -1208,8 +1876,7 @@ func TestInspectUsesEPUBContainerPackagePath(t *testing.T) {
 	policy := inspectionPolicy(data, "book.epub", "application/epub+zip")
 	policy.MaxResources = 1
 	policy.MaxSpineItems = 1
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
 	assert.Equal(t, int64(2), record.Measurements.Resources)
@@ -1258,9 +1925,8 @@ func TestInspectMeasuresContainmentFromTheDocumentBase(t *testing.T) {
 					`<head><base href="` + tt.base + `"/></head>` +
 					`<body><img src="` + tt.reference + `"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -1292,9 +1958,8 @@ func TestInspectMeasuresContainmentFromTheDocumentBase(t *testing.T) {
 					`<head><` + tt.element + ` href="` + tt.base + `"/></head>` +
 					`<body><img src="` + tt.reference + `"/></body></html>`},
 			))
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "book.epub", "application/epub+zip"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -1312,9 +1977,8 @@ func TestInspectMeasuresContainmentFromTheDocumentBase(t *testing.T) {
 				`<head><base href="../../"><img src="../secret"/></base></head>` +
 				`<body/></html>`},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -1333,9 +1997,8 @@ func TestInspectMeasuresContainmentFromTheDocumentBase(t *testing.T) {
 				`<head><base xmlns:x="http://example.test/x" x:href="assets/"/></head>` +
 				`<body><img src="../../../secret"/></body></html>`},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -1353,9 +2016,8 @@ func TestInspectMeasuresContainmentFromTheDocumentBase(t *testing.T) {
 				`<head><link href="../secret"/><base href="../../"/></head>` +
 				`<body/></html>`},
 		))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
-		require.NoError(t, err)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 	})
@@ -1382,9 +2044,8 @@ func TestInspectClassifiesRootedPathsByContainer(t *testing.T) {
 		t.Run("standalone "+tt.reference, func(t *testing.T) {
 			t.Parallel()
 			data := []byte(`<doc><image href="` + tt.reference + `"/></doc>`)
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+			record := mustInspect(t, bytes.NewReader(data),
 				inspectionPolicy(data, "doc.xml", "application/xml"))
-			require.NoError(t, err)
 			assert.Equal(t, tt.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -1395,10 +2056,9 @@ func TestInspectClassifiesRootedPathsByContainer(t *testing.T) {
 		t.Parallel()
 		data := zipBytes(t, validXLSXEntries(zipEntry{name: "xl/worksheets/sheet1.xml",
 			body: `<worksheet><drawing r:href="/xl/styles.xml"/></worksheet>`}))
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.xlsx",
 				"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-		require.NoError(t, err)
 		assert.True(t, record.Eligible, record.Reason)
 	})
 }
@@ -1448,8 +2108,7 @@ func TestInspectCountsFinitePresentationSpreadsheetAndEPUBUnits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			data := zipBytes(t, tt.entries)
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, tt.filename, tt.mediaType))
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, tt.filename, tt.mediaType))
 			require.True(t, record.Eligible, record.Reason)
 			assert.Equal(t, tt.family, record.MediaFamily)
 			tt.assertions(t, record)
@@ -1472,8 +2131,7 @@ func TestInspectRejectsDeceptiveDeclaredFormatAndFilename(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(tt.data), inspectionPolicy(tt.data, tt.filename, tt.mediaType))
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(tt.data), inspectionPolicy(tt.data, tt.filename, tt.mediaType))
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 		})
@@ -1486,20 +2144,17 @@ func TestInspectBindsVisualAndStandaloneXMLIdentity(t *testing.T) {
 	for _, filename := range []string{"image.txt", "image.jpeg"} {
 		policy := inspectionPolicy(png, filename, "image/png")
 		policy.MaxPixels, policy.MaxFrames = 100, 2
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(png), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(png), policy)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 	}
 	policy := inspectionPolicy(png, "image.png", "image/png")
 	policy.MaxPixels, policy.MaxFrames = 100, 2
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(png), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(png), policy)
 	assert.True(t, record.Eligible)
 
 	xml := []byte(`<!DOCTYPE root SYSTEM "file:///tmp/private.dtd"><root/>`)
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(xml), inspectionPolicy(xml, "record.xml", "application/xml"))
-	require.NoError(t, err)
+	record = mustInspect(t, bytes.NewReader(xml), inspectionPolicy(xml, "record.xml", "application/xml"))
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 }
@@ -1507,8 +2162,7 @@ func TestInspectBindsVisualAndStandaloneXMLIdentity(t *testing.T) {
 func TestInspectRejectsUnregisteredFamily(t *testing.T) {
 	t.Parallel()
 	data := []byte("legacy binary document")
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), inspectionPolicy(data, "report.doc", "application/msword"))
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.doc", "application/msword"))
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonUnboundedFamily, record.Reason)
 }
@@ -1518,16 +2172,14 @@ func TestInspectBoundsPDFPagesAndWAVDuration(t *testing.T) {
 	pdf := syntheticPDFPages(2, "bounds")
 	pdfPolicy := inspectionPolicy(pdf, "report.pdf", "application/pdf")
 	pdfPolicy.MaxPages = 1
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf), pdfPolicy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(pdf), pdfPolicy)
 	assert.Equal(t, int64(2), record.Measurements.Pages)
 	assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
 
 	wav := wavBytes(8_000, 8_000)
 	wavPolicy := inspectionPolicy(wav, "sample.wav", "audio/wav")
 	wavPolicy.MaxDurationMS = 500
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(wav), wavPolicy)
-	require.NoError(t, err)
+	record = mustInspect(t, bytes.NewReader(wav), wavPolicy)
 	assert.Equal(t, int64(1_000), record.Measurements.DurationMS)
 	assert.Equal(t, media.CapabilityReasonVisualBounds, record.Reason)
 }
@@ -1543,8 +2195,7 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 		}, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
 		policy := inspectionPolicy(pdf, "report.pdf", "application/pdf")
 		policy.MaxPages = 1
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(pdf), policy)
 		assert.Equal(t, int64(2), record.Measurements.Pages)
 		assert.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
 	})
@@ -1568,9 +2219,8 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 	t.Run("indirect stream length", func(t *testing.T) {
 		decoded := []byte("BT /F1 12 Tf 72 720 Td (bounded) Tj ET")
 		pdf := buildStreamPDF(t, decoded)
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf),
+		record := mustInspect(t, bytes.NewReader(pdf),
 			inspectionPolicy(pdf, "report.pdf", "application/pdf"))
-		require.NoError(t, err)
 		require.True(t, record.Eligible, record.Reason)
 		assert.Equal(t, int64(len(decoded)), record.Measurements.ExpandedBytes)
 	})
@@ -1579,8 +2229,7 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 		pdf := buildStreamPDF(t, bytes.Repeat([]byte("expanded "), 100_000))
 		policy := inspectionPolicy(pdf, "report.pdf", "application/pdf")
 		policy.MaxExpandedBytes = 128
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(pdf), policy)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonExpandedBytes, record.Reason)
 	})
@@ -1598,9 +2247,8 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
 			})
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf),
+			record := mustInspect(t, bytes.NewReader(pdf),
 				inspectionPolicy(pdf, "report.pdf", "application/pdf"))
-			require.NoError(t, err)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
 		})
@@ -1647,9 +2295,8 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 				"<< /Type /EmbeddedFile /Length 4 >>\nstream\ndata\nendstream",
 				"<< /Type /NotAStream /Value 1 >>",
 			})
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf),
+			record := mustInspect(t, bytes.NewReader(pdf),
 				inspectionPolicy(pdf, "report.pdf", "application/pdf"))
-			require.NoError(t, err)
 			assert.Equal(t, testCase.eligible, record.Eligible, record.Reason)
 			if !testCase.eligible {
 				assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
@@ -1665,9 +2312,8 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
 			"<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /F 4 >>",
 		})
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf),
+		record := mustInspect(t, bytes.NewReader(pdf),
 			inspectionPolicy(pdf, "report.pdf", "application/pdf"))
-		require.NoError(t, err)
 		assert.True(t, record.Eligible, record.Reason)
 	})
 
@@ -1962,9 +2608,8 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				pdf := syntheticPDFObjects("pdf-links", tc.objects)
-				record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf),
+				record := mustInspect(t, bytes.NewReader(pdf),
 					inspectionPolicy(pdf, "report.pdf", "application/pdf"))
-				require.NoError(t, err)
 				assert.Equal(t, tc.eligible, record.Eligible, record.Reason)
 				if tc.eligible {
 					assert.Equal(t, media.CapabilityReasonEligible, record.Reason)
@@ -2018,9 +2663,8 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 		_, _ = fmt.Fprintf(&pdf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", xrefOffset)
 
 		data := pdf.Bytes()
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data),
+		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "report.pdf", "application/pdf"))
-		require.NoError(t, err)
 		require.True(t, record.Eligible, record.Reason)
 		assert.Equal(t, int64(1), record.Measurements.Pages)
 		assert.Positive(t, record.Measurements.ExpandedBytes)
@@ -2044,8 +2688,7 @@ func TestInspectRejectsForgedWAVRateAndTrailingBytes(t *testing.T) {
 			wav := mutate(wavBytes(8_000, 8_000))
 			policy := inspectionPolicy(wav, "sample.wav", "audio/wav")
 			policy.MaxDurationMS = 2_000
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(wav), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(wav), policy)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 		})
@@ -2067,8 +2710,7 @@ func TestInspectCountsOnlyPDFPageTreeObjects(t *testing.T) {
 	pdf := syntheticPDF("/Type /Page in a comment")
 	policy := inspectionPolicy(pdf, "report.pdf", "application/pdf")
 	policy.MaxPages = 1
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(pdf), policy)
 	require.True(t, record.Eligible, record.Reason)
 	assert.Equal(t, int64(1), record.Measurements.Pages)
 }
@@ -2078,8 +2720,7 @@ func TestInspectRejectsExcessivelyDeepPDFPageTree(t *testing.T) {
 	pdf := syntheticDeepPDF(300)
 	policy := inspectionPolicy(pdf, "report.pdf", "application/pdf")
 	policy.MaxPages = 1
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(pdf), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 }
@@ -2096,14 +2737,12 @@ func TestInspectBoundsVideoFramesFromValidatedSampleTables(t *testing.T) {
 	policy.MaxPixels = 16 * 16
 	policy.MaxFrames = 1
 	policy.MaxDurationMS = 1_000
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(video), policy)
 	require.True(t, record.Eligible, record.Reason)
 	assert.Equal(t, int64(1), record.Measurements.Frames)
 
 	policy.MaxFrames = 0
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
+	record = mustInspect(t, bytes.NewReader(video), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonVisualBounds, record.Reason)
 }
@@ -2191,8 +2830,7 @@ func TestInspectCapabilityRejectsMalformedVideoStructure(t *testing.T) {
 			policy.MaxFrames = 2
 			policy.MaxDurationMS = 1_000
 
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(video), policy)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 		})
@@ -2271,8 +2909,7 @@ func TestInspectCapabilityAcceptsVideoWith64BitChunkOffsets(t *testing.T) {
 	policy.MaxFrames = 2
 	policy.MaxDurationMS = 1_000
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(video), policy)
 	require.True(t, record.Eligible, record.Reason)
 	assert.Equal(t, int64(2), record.Measurements.Frames)
 }
@@ -2313,8 +2950,7 @@ func TestInspectCapabilityRejectsSamplesThatDoNotMatchVideoCodec(t *testing.T) {
 			policy.MaxFrames = 1
 			policy.MaxDurationMS = 1_000
 
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(testCase.data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(testCase.data), policy)
 			assert.False(t, record.Eligible)
 			assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 		})
@@ -2340,8 +2976,7 @@ func TestInspectCapabilityAcceptsMappedDecodableSupportedVideoCodecs(t *testing.
 			policy.MaxFrames = 1
 			policy.MaxDurationMS = 1_000
 
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(testCase.data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(testCase.data), policy)
 			require.True(t, record.Eligible, record.Reason)
 			assert.Equal(t, "video", record.MediaFamily)
 			assert.Equal(t, int64(1), record.Measurements.Frames)
@@ -2358,8 +2993,7 @@ func TestInspectCapabilityRejectsHeaderOnlyVideoDeclaration(t *testing.T) {
 	policy.MaxFrames = 1
 	policy.MaxDurationMS = 1_000
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(video), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(video), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 }
@@ -2404,8 +3038,7 @@ func TestInspectCapabilityProvesGeminiMP3Duration(t *testing.T) {
 	policy := inspectionPolicy(data, "sample.mp3", "audio/mpeg")
 	policy.MaxDurationMS = 262
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, record.Eligible, record.Reason)
 	assert.Equal(t, "audio", record.MediaFamily)
 	assert.Equal(t, "audio/mpeg", record.MediaType)
@@ -2429,8 +3062,7 @@ func BenchmarkInspectAudioStreaming(b *testing.B) {
 			b.SetBytes(int64(len(test.data)))
 			b.ReportAllocs()
 			for b.Loop() {
-				record, err := media.InspectCapability(b.Context(), bytes.NewReader(test.data), policy)
-				require.NoError(b, err)
+				record := mustInspect(b, bytes.NewReader(test.data), policy)
 				require.True(b, record.Eligible, record.Reason)
 				require.NoError(b, media.ValidateCapabilityRecord(record))
 				assert.Equal(b, policy.ExpectedBytes, record.SourceBytes)
@@ -2466,8 +3098,7 @@ func TestInspectAudioValidatesCompleteStream(t *testing.T) {
 			t.Run("source ceiling", func(t *testing.T) {
 				policy.MaxSourceBytes = policy.ExpectedBytes
 				reader := io.MultiReader(bytes.NewReader(test.data), strings.NewReader("extra"))
-				record, err := media.InspectCapability(t.Context(), reader, policy)
-				require.NoError(t, err)
+				record := mustInspect(t, reader, policy)
 				require.False(t, record.Eligible)
 				require.Equal(t, media.CapabilityReasonSourceBytes, record.Reason)
 			})
@@ -2496,14 +3127,12 @@ func TestInspectCapabilityProvesRealMP3WithBoundedID3Tags(t *testing.T) {
 
 	barePolicy := inspectionPolicy(audio, "sample.mp3", "audio/mpeg")
 	barePolicy.MaxDurationMS = 1_000
-	bare, err := media.InspectCapability(t.Context(), bytes.NewReader(audio), barePolicy)
-	require.NoError(t, err)
+	bare := mustInspect(t, bytes.NewReader(audio), barePolicy)
 	require.True(t, bare.Eligible, bare.Reason)
 
 	taggedPolicy := inspectionPolicy(tagged, "sample.mp3", "audio/mpeg")
 	taggedPolicy.MaxDurationMS = 1_000
-	withTags, err := media.InspectCapability(t.Context(), bytes.NewReader(tagged), taggedPolicy)
-	require.NoError(t, err)
+	withTags := mustInspect(t, bytes.NewReader(tagged), taggedPolicy)
 	require.True(t, withTags.Eligible, withTags.Reason)
 	assert.Equal(t, bare.Measurements.DurationMS, withTags.Measurements.DurationMS)
 
@@ -2541,8 +3170,7 @@ func TestInspectCapabilityProvesGeminiQuickTimeVideo(t *testing.T) {
 	policy.MaxFrames = 1
 	policy.MaxDurationMS = 1_000
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, record.Eligible, record.Reason)
 	assert.Equal(t, "video", record.MediaFamily)
 	assert.Equal(t, "video/quicktime", record.MediaType)
@@ -2558,8 +3186,7 @@ func TestInspectCapabilityRejectsMP4ClaimingQuickTimeIdentity(t *testing.T) {
 	policy.MaxFrames = 1
 	policy.MaxDurationMS = 1_000
 
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	assert.False(t, record.Eligible)
 	assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 }
@@ -2574,8 +3201,7 @@ func TestInspectCapabilityRejectsUnboundedOrOverlongGeminiMP3(t *testing.T) {
 		policy := inspectionPolicy(data, "sample.mp3", "audio/mpeg")
 		policy.MaxDurationMS = 1_000
 
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 	})
@@ -2585,8 +3211,7 @@ func TestInspectCapabilityRejectsUnboundedOrOverlongGeminiMP3(t *testing.T) {
 		policy := inspectionPolicy(data, "sample.mp3", "audio/mpeg")
 		policy.MaxDurationMS = 1_000
 
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 	})
@@ -2597,8 +3222,7 @@ func TestInspectCapabilityRejectsUnboundedOrOverlongGeminiMP3(t *testing.T) {
 		policy := inspectionPolicy(data, "sample.mp3", "audio/mpeg")
 		policy.MaxDurationMS = 1_000
 
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 	})
@@ -2608,8 +3232,7 @@ func TestInspectCapabilityRejectsUnboundedOrOverlongGeminiMP3(t *testing.T) {
 		policy := inspectionPolicy(data, "sample.mp3", "audio/mpeg")
 		policy.MaxDurationMS = 100
 
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		assert.False(t, record.Eligible)
 		assert.Equal(t, media.CapabilityReasonVisualBounds, record.Reason)
 		assert.Equal(t, int64(105), record.Measurements.DurationMS)
@@ -2771,8 +3394,7 @@ func TestUploadCapabilityRejectsRechecksummedInspectionChanges(t *testing.T) {
 	data := mediatest.PNG(1, 1, color.Black)
 	policy := inspectionPolicy(data, "synthetic.png", "image/png")
 	policy.MaxPixels, policy.MaxFrames = 100, 10
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, record.Eligible)
 	_, local := record.UploadCapability().Facts()
 	require.True(t, local, "unchanged inspection authorizes its exact source")
@@ -2823,8 +3445,7 @@ func TestInspectCapabilityChecksVP9HighFrameMarkerBits(t *testing.T) {
 			policy.MaxPixels = 16 * 16
 			policy.MaxFrames = 1
 			policy.MaxDurationMS = 1_000
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(data), policy)
 			assert.Equal(t, tc.eligible, record.Eligible, record.Reason)
 		})
 	}
@@ -2914,13 +3535,11 @@ func TestInspectCapabilityRequiresLocalMP4DataReferences(t *testing.T) {
 				}
 			}
 			require.Equal(t, original, data[firstMP4SampleOffset(t, data):], "local samples are unchanged")
-			metadata, err := media.DetectBytes(data, "video/mp4")
-			require.NoError(t, err)
+			metadata := mustDetect(t, data, "video/mp4")
 			assert.Equal(t, int64(16), metadata.Width)
 			policy := inspectionPolicy(data, "synthetic.mp4", "video/mp4")
 			policy.MaxPixels, policy.MaxFrames, policy.MaxDurationMS = 16*16, 1, 1_000
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(data), policy)
 			assert.Equal(t, scenario == "local" || scenario == "local nonvisual first", record.Eligible)
 			_, authority := record.UploadCapability().Facts()
 			assert.Equal(t, scenario == "local" || scenario == "local nonvisual first", authority)
@@ -2967,24 +3586,21 @@ func TestInspectPasswordProtectedPDF(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			policy := inspectionPolicy(tc.data, "statement.pdf", "application/pdf")
 			policy.UnlockPDF, policy.PDFPasswords = tc.unlock, tc.passwords
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(tc.data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(tc.data), policy)
 			require.Equal(t, tc.reason, record.Reason)
 			require.Nil(t, record.Policy.PDFPasswords)
 		})
 	}
 	policy := inspectionPolicy(source, "statement.pdf", "application/pdf")
 	policy.UnlockPDF, policy.PDFPasswords = true, []string{"wrong", "open"}
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(source), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(source), policy)
 	require.True(t, record.Eligible, "%+v", record)
 	require.Nil(t, record.Policy.PDFPasswords)
 	selected, ok := record.UploadCapability().PDFPassword()
 	require.True(t, ok)
 	require.Equal(t, "open", selected)
 	policy.PDFPasswords = []string{"owner"}
-	other, err := media.InspectCapability(t.Context(), bytes.NewReader(source), policy)
-	require.NoError(t, err)
+	other := mustInspect(t, bytes.NewReader(source), policy)
 	require.True(t, other.Eligible)
 	require.Equal(t, record.Checksum, other.Checksum)
 }
@@ -3020,8 +3636,7 @@ func TestInspectPDFTextOnlyAdmission(t *testing.T) {
 				})
 			}
 			policy := inspectionPolicy(data, "image.pdf", "application/pdf")
-			before, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			before := mustInspect(t, bytes.NewReader(data), policy)
 			defaultReason := map[string]media.CapabilityReason{
 				"DCTDecode":             media.CapabilityReasonExternalReference,
 				"JBIG2Decode":           media.CapabilityReasonMalformed,
@@ -3035,8 +3650,7 @@ func TestInspectPDFTextOnlyAdmission(t *testing.T) {
 				assert.NotContains(t, string(encoded), `"pdf_text_only"`, "zero-valued admission policy must preserve existing fingerprints")
 			}
 			policy.PDFTextOnly = true
-			after, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			after := mustInspect(t, bytes.NewReader(data), policy)
 			require.True(t, after.Eligible, "%+v", after)
 			if filter == "DCTDecode" {
 				require.NotEqual(t, before.PolicyFingerprint, after.PolicyFingerprint)
@@ -3044,8 +3658,7 @@ func TestInspectPDFTextOnlyAdmission(t *testing.T) {
 			require.Equal(t, int64(1), after.Measurements.Pages)
 			if filter != "indirect JPEG subtype" {
 				policy.MaxEntryBytes = 1
-				bounded, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-				require.NoError(t, err)
+				bounded := mustInspect(t, bytes.NewReader(data), policy)
 				require.False(t, bounded.Eligible)
 			}
 		})
@@ -3055,15 +3668,13 @@ func TestInspectPDFTextOnlyAdmission(t *testing.T) {
 func TestInspectPDFImageStreamsAdmission(t *testing.T) {
 	data := mediatest.PDFTextPages([]string{"synthetic"}, true)
 	policy := inspectionPolicy(data, "image.pdf", "application/pdf")
-	before, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	before := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, before.Eligible, "%+v", before)
 	encoded, err := json.Marshal(policy, json.Deterministic(true))
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "pdf_image_streams")
 	policy.PDFImageStreams = true
-	after, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-	require.NoError(t, err)
+	after := mustInspect(t, bytes.NewReader(data), policy)
 	require.True(t, after.Eligible, "%+v", after)
 	require.NotEqual(t, before.PolicyFingerprint, after.PolicyFingerprint)
 
@@ -3071,12 +3682,10 @@ func TestInspectPDFImageStreamsAdmission(t *testing.T) {
 	// inspection reads the JPEG frame header and rejects an invalid one.
 	invalid := scannedPDF([]string{jpegImageObject([]byte("data"), 64, 64)}, [][]int{{0}})
 	policy = inspectionPolicy(invalid, "image.pdf", "application/pdf")
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(invalid), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(invalid), policy)
 	require.Equal(t, media.CapabilityReasonMalformed, record.Reason)
 	policy.PDFImageStreams = true
-	record, err = media.InspectCapability(t.Context(), bytes.NewReader(invalid), policy)
-	require.NoError(t, err)
+	record = mustInspect(t, bytes.NewReader(invalid), policy)
 	require.True(t, record.Eligible, "%+v", record)
 }
 
@@ -3126,13 +3735,11 @@ func TestInspectPDFAdmitsJBIG2AndJPXScans(t *testing.T) {
 			data := scannedPDF([]string{tc.object}, [][]int{{0}})
 			policy := inspectionPolicy(data, "scan.pdf", "application/pdf")
 			policy.MaxSourceBytes, policy.MaxExpandedBytes, policy.MaxEntryBytes = 64<<20, 64<<20, 64<<20
-			record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, bytes.NewReader(data), policy)
 			require.True(t, record.Eligible, "%+v", record)
 			require.Equal(t, tc.raster, record.Measurements.MaxEntryBytes)
 			policy.MaxEntryBytes = tc.raster - 1
-			record, err = media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-			require.NoError(t, err)
+			record = mustInspect(t, bytes.NewReader(data), policy)
 			require.Equal(t, media.CapabilityReasonEntryBytes, record.Reason)
 		})
 	}
@@ -3146,8 +3753,7 @@ func TestInspectPDFBoundsJPEGImageRasters(t *testing.T) {
 		if configure != nil {
 			configure(&policy)
 		}
-		record, err := media.InspectCapability(t.Context(), bytes.NewReader(data), policy)
-		require.NoError(t, err)
+		record := mustInspect(t, bytes.NewReader(data), policy)
 		return record
 	}
 	t.Run("eligible at the declared raster", func(t *testing.T) {

@@ -29,8 +29,8 @@ var wasmCodeWarm atomic.Bool
 
 // ShareCompiledCode makes engines created later compile PDFium through cache
 // and hold lock while they compile or load it. Test mains call it through
-// internal/pdfiumtest before any engine starts, so the test processes of one
-// run compile PDFium once.
+// ShareCompiledCodeFromEnv before any engine starts, so all test processes
+// in a run compile PDFium once.
 func ShareCompiledCode(cache wazero.CompilationCache, lock CodeLock) {
 	wasmCode, wasmCodeLock = cache, lock
 }

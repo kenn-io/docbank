@@ -65,6 +65,8 @@ Before committing a move, Docbank enforces these rules:
 
 - Moving onto an existing live file or directory name fails with
   `name already exists`. Rename or trash the occupant first.
+- A destination that ends with `/` must be an existing directory. Otherwise
+  nothing moves.
 - A directory cannot move under its own descendant.
 - Empty names, `.`, `..`, and names containing `/` or NUL are rejected. Names
   are Unicode-normalized (NFC) so visually identical names cannot coexist, and
@@ -176,8 +178,9 @@ docbank document move batch reorganization.json
 Docbank resolves every source against the tree at the start of the transaction.
 Each batch destination is the exact final path, and an existing directory is not
 shorthand for moving into that directory. To move a document into `/filed` and
-keep the name `a.pdf`, give `/filed/a.pdf` as the destination. That full-path
-rule keeps file and directory swaps unambiguous. Destination parents resolve in
+keep the name `a.pdf`, give `/filed/a.pdf` as the destination. Docbank
+refuses a destination that ends with `/` if it would rename a file. That
+full-path rule keeps file and directory swaps unambiguous. Destination parents resolve in
 the planned final tree, so one item can move beneath a directory that another
 item moves in the same batch.
 
@@ -196,7 +199,8 @@ Repeated `docbank document move` commands run as independent transactions. Use
 
 ## Document validity
 
-Declare a replacement and the dates a document is in force:
+You can declare when one document replaces another, set the dates a document is
+in force, and check its standing on a given date:
 
 ```bash
 docbank document supersede /leases/lease-2025.pdf --replaces /leases/lease-2024.pdf
@@ -204,11 +208,22 @@ docbank document effective /leases/lease-2025.pdf --from 2025-03-01 --to 2026-02
 docbank document validity /leases/lease-2024.pdf --as-of 2025-06-01
 ```
 
-Dates are inclusive calendar dates. An undated successor takes effect after the predecessor's own end date, or at every inspection date if that end is open. Validity reports that uncertainty. Use `supersede --remove`
-to remove a link. Omit `--note` to keep an existing note; pass `--note ""` to
-clear it. Use `effective --clear` to clear a window. Select trashed files by `id:<positive-decimal>` when removing a link or clearing a window; paths resolve only live nodes. These declarations preserve document content. [Processing search](search.md#search-by-effective-date) uses them to rank documents in force first and explain out-of-force matches.
-Links are retained when a successor is trashed and take effect again on restore.
-Audited vaults reject declaration changes until replayable audit support exists.
+Effective dates are inclusive calendar dates. A successor with no start date
+applies after its predecessor's own end date, or on every inspection date if
+that end is open, and validity output reports that uncertainty. Declarations
+preserve document content, and
+[processing search](search.md#search-by-effective-date) uses them to rank
+documents in force first and explain out-of-force matches.
+
+- To remove a replacement link, use `supersede --remove`.
+- To clear an effective window, use `effective --clear`.
+- To keep an existing note, omit `--note`; to clear it, pass `--note ""`.
+
+You can target a trashed file only when removing a link or clearing a window,
+and only by `id:<positive-decimal>`, because paths resolve only live nodes. If
+you trash a successor, it stops counting while Docbank keeps its link, and the
+link takes effect again when you restore the successor. Audited vaults reject
+declaration changes until replayable audit support exists.
 
 Next: find what you filed with [Searching](searching.md), or manage deletion and
 recovery with [Trash, garbage collection, repack, and verify](trash-and-gc.md).

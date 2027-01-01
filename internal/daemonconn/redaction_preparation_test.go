@@ -17,12 +17,12 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/redactiontest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func preparationRequest() processing.RedactionPreparationRequest {
-	return processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: 7, Revision: 1,
+	return processing.RedactionPreparationRequest{Selection: processingstore.PageBinding{NodeID: 7, Revision: 1,
 		Source: document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 			SHA256: strings.Repeat("a", 64), Size: 20}}}
 }

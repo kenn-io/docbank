@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -30,8 +32,8 @@ import (
 
 func TestSearchMapsOnlyCurrentManifestResultsThroughLiveAuthority(t *testing.T) {
 	root, source, receipt := exportFixture(t)
-	normalizedScope := store.SearchOptions{MIMEType: "application/pdf"}
-	authority := &authorityStub{normalized: &normalizedScope, live: []store.QMDExportLiveCandidate{{InScope: true, NodeID: 7, NodeRevision: 4,
+	normalizedScope := querystore.SearchOptions{MIMEType: "application/pdf"}
+	authority := &authorityStub{normalized: &normalizedScope, live: []processingstore.QMDExportLiveCandidate{{InScope: true, NodeID: 7, NodeRevision: 4,
 		ContentVersionID: source.ContentVersionID, Path: "/live/document.pdf"}}}
 	authorizer := &authorizerStub{}
 	requests := 0
@@ -94,7 +96,7 @@ func TestSearchRejectsInvalidScopeBeforeEgress(t *testing.T) {
 	client := newTestClient(t, server, root, &authorizerStub{}, &authorityStub{normalizeErr: errors.New("invalid scope")}, 1<<20)
 
 	_, err := client.Search(t.Context(), Request{Searches: []Search{{Type: SearchLexical, Query: "private"}},
-		Limit: 5, Scope: store.SearchOptions{UnderNodeID: -1}})
+		Limit: 5, Scope: querystore.SearchOptions{UnderNodeID: -1}})
 	require.ErrorContains(t, err, "scope")
 	assert.Zero(t, requests)
 }
@@ -152,7 +154,7 @@ func TestSearchRejectsUnknownDuplicateOversizedAndStaleResults(t *testing.T) {
 		root, _, receipt := exportFixture(t)
 		server := qmdServer(t, `{"results":[{"docid":"#abc","file":"`+receipt.Manifest.Entries[0].URI+`","title":"x","score":0.5,"context":null,"snippet":"x"}]}`, func() {
 			other, body := qmdSource(8, "# Different\n")
-			_, err := Publish(t.Context(), root, "docbank", []store.QMDExportSource{other}, blobReader{other.BlobSHA256: body}, Options{})
+			_, err := Publish(t.Context(), root, "docbank", []processingstore.QMDExportSource{other}, blobReader{other.BlobSHA256: body}, Options{})
 			require.NoError(t, err)
 		})
 		client := newTestClient(t, server, root, &authorizerStub{}, &authorityStub{}, 1<<20)
@@ -163,10 +165,10 @@ func TestSearchRejectsUnknownDuplicateOversizedAndStaleResults(t *testing.T) {
 	t.Run("generation changes during live fence", func(t *testing.T) {
 		root, source, receipt := exportFixture(t)
 		server := qmdServer(t, `{"results":[{"docid":"#abc","file":"`+receipt.Manifest.Entries[0].URI+`","title":"x","score":0.5,"context":null,"snippet":"x"}]}`, nil)
-		authority := &authorityStub{live: []store.QMDExportLiveCandidate{{InScope: true, NodeID: 7, NodeRevision: 4,
+		authority := &authorityStub{live: []processingstore.QMDExportLiveCandidate{{InScope: true, NodeID: 7, NodeRevision: 4,
 			ContentVersionID: source.ContentVersionID, Path: "/live/document.pdf"}}, before: func() {
 			other, body := qmdSource(8, "# Different\n")
-			_, err := Publish(t.Context(), root, "docbank", []store.QMDExportSource{other}, blobReader{other.BlobSHA256: body}, Options{})
+			_, err := Publish(t.Context(), root, "docbank", []processingstore.QMDExportSource{other}, blobReader{other.BlobSHA256: body}, Options{})
 			require.NoError(t, err)
 		}}
 		client := newTestClient(t, server, root, &authorizerStub{}, authority, 1<<20)
@@ -227,32 +229,33 @@ func (stub *authorizerStub) AuthorizeQMDQuery(_ context.Context, operation Opera
 	return stub, nil
 }
 
-func (*authorizerStub) Close() {}
+func (*authorizerStub) ProviderContext(ctx context.Context) context.Context { return ctx }
+func (*authorizerStub) Close()                                              {}
 
 type authorityStub struct {
-	got          []store.QMDExportSource
-	live         []store.QMDExportLiveCandidate
+	got          []processingstore.QMDExportSource
+	live         []processingstore.QMDExportLiveCandidate
 	err          error
 	before       func()
-	normalized   *store.SearchOptions
+	normalized   *querystore.SearchOptions
 	normalizeErr error
-	scope        store.SearchOptions
+	scope        querystore.SearchOptions
 }
 
-func (stub *authorityStub) NormalizeSearchOptions(_ context.Context, scope store.SearchOptions) (store.SearchOptions, error) {
+func (stub *authorityStub) NormalizeSearchOptions(_ context.Context, scope querystore.SearchOptions) (querystore.SearchOptions, error) {
 	if stub.normalized != nil {
 		return *stub.normalized, stub.normalizeErr
 	}
 	return scope, stub.normalizeErr
 }
 
-func (stub *authorityStub) RevalidateQMDExportCandidates(_ context.Context, candidates []store.QMDExportSource, scope store.SearchOptions) ([]store.QMDExportLiveCandidate, error) {
-	stub.got = append([]store.QMDExportSource(nil), candidates...)
+func (stub *authorityStub) RevalidateQMDExportCandidates(_ context.Context, candidates []processingstore.QMDExportSource, scope querystore.SearchOptions) ([]processingstore.QMDExportLiveCandidate, error) {
+	stub.got = append([]processingstore.QMDExportSource(nil), candidates...)
 	stub.scope = scope
 	if stub.before != nil {
 		stub.before()
 	}
-	return append([]store.QMDExportLiveCandidate(nil), stub.live...), stub.err
+	return append([]processingstore.QMDExportLiveCandidate(nil), stub.live...), stub.err
 }
 
 type resolverStub struct{}
@@ -277,20 +280,20 @@ func (*verifiedReader) Close() error   { return nil }
 func (*verifiedReader) Verify() error  { return nil }
 func (*verifiedReader) Verified() bool { return true }
 
-func exportFixture(t *testing.T) (string, store.QMDExportSource, Receipt) {
+func exportFixture(t *testing.T) (string, processingstore.QMDExportSource, Receipt) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "qmd")
 	source, body := qmdSource(7, "# Searchable\n")
-	receipt, err := Publish(t.Context(), root, "docbank", []store.QMDExportSource{source}, blobReader{source.BlobSHA256: body}, Options{})
+	receipt, err := Publish(t.Context(), root, "docbank", []processingstore.QMDExportSource{source}, blobReader{source.BlobSHA256: body}, Options{})
 	require.NoError(t, err)
 	return root, source, receipt
 }
 
-func qmdSource(nodeID int64, markdown string) (store.QMDExportSource, []byte) {
+func qmdSource(nodeID int64, markdown string) (processingstore.QMDExportSource, []byte) {
 	digest := sha256.Sum256([]byte(markdown))
 	checksum := hex.EncodeToString(digest[:])
 	version := "00000000-0000-4000-8000-" + fmtNode(nodeID)
-	return store.QMDExportSource{VaultUID: "00000000-0000-4000-8000-000000000001", NodeID: nodeID,
+	return processingstore.QMDExportSource{VaultUID: "00000000-0000-4000-8000-000000000001", NodeID: nodeID,
 		ContentVersionID: version, ProcessingProfileFingerprint: strings.Repeat("a", 64),
 		AttachmentID: "attachment-" + version, BuildID: strings.Repeat("b", 64), ArtifactID: "markdown",
 		BlobSHA256: checksum, BlobSize: int64(len(markdown)), ArtifactChecksum: checksum, MarkdownChecksum: checksum}, []byte(markdown)
@@ -319,7 +322,7 @@ func TestSearchAcceptsDistinctActiveProfiles(t *testing.T) {
 	alternate := source
 	alternate.ProcessingProfileFingerprint = strings.Repeat("c", 64)
 	alternate.AttachmentID += "-alternate"
-	receipt, err := Publish(t.Context(), root, "docbank", []store.QMDExportSource{source, alternate},
+	receipt, err := Publish(t.Context(), root, "docbank", []processingstore.QMDExportSource{source, alternate},
 		blobReader{source.BlobSHA256: []byte("# Searchable\n")}, Options{})
 	require.NoError(t, err)
 	items := []wireResult{
@@ -327,7 +330,7 @@ func TestSearchAcceptsDistinctActiveProfiles(t *testing.T) {
 		{DocID: "second", File: receipt.Manifest.Entries[1].URI, Score: 0.8},
 	}
 	server := qmdServer(t, string(mustJSON(t, wireResponse{Results: items})), nil)
-	authority := &authorityStub{live: []store.QMDExportLiveCandidate{{InScope: true, NodeID: source.NodeID,
+	authority := &authorityStub{live: []processingstore.QMDExportLiveCandidate{{InScope: true, NodeID: source.NodeID,
 		ContentVersionID: source.ContentVersionID, Path: "/live/document.pdf"}}}
 	client := newTestClient(t, server, root, &authorizerStub{}, authority, 1<<20)
 	report, err := client.Search(t.Context(), Request{Searches: []Search{{Type: SearchLexical, Query: "searchable"}}, Limit: 1})
@@ -340,20 +343,18 @@ func TestSearchAcceptsDistinctActiveProfiles(t *testing.T) {
 }
 
 func TestSearchHoldsConsentThroughEgress(t *testing.T) {
-	for _, outcome := range []string{"success", "invalid response", "canceled"} {
+	for _, outcome := range []string{"success", "invalid response", "canceled", "revoked"} {
 		t.Run(outcome, func(t *testing.T) {
-			// The fence's waiters block on channels and the endpoint uses the
-			// in-memory network, so synctest.Wait returns while a revocation waits.
 			synctest.Test(t, func(t *testing.T) {
 				root, _, _ := exportFixture(t)
 				catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "consent.db"))
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-				authorizer := &consentAuthorizer{catalog: catalog, request: store.ProviderOperationAuthorizationRequest{
+				authorizer := &consentAuthorizer{catalog: catalog, request: processingstore.ProviderOperationAuthorizationRequest{
 					Principal: "search-user", Scope: "search", ProfileFingerprint: strings.Repeat("b", 64),
 					DisclosureFingerprint: strings.Repeat("c", 64), InputClasses: []string{"query_text"},
 				}, authorized: make(chan struct{}), proceed: make(chan struct{})}
-				_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+				_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{
 					Principal: authorizer.request.Principal, Scope: authorizer.request.Scope,
 					ProfileFingerprint: authorizer.request.ProfileFingerprint, DisclosureFingerprint: authorizer.request.DisclosureFingerprint,
 					InputClasses: authorizer.request.InputClasses,
@@ -383,21 +384,23 @@ func TestSearchHoldsConsentThroughEgress(t *testing.T) {
 				query := Request{Searches: []Search{{Type: SearchLexical, Query: "private"}}, Limit: 5}
 				go func() { _, err := client.Search(ctx, query); done <- err }()
 				<-authorizer.authorized
+				close(authorizer.proceed)
+				<-started
+				if outcome == "canceled" {
+					cancel()
+				} else if outcome != "revoked" {
+					close(finish)
+				}
+				synctest.Wait()
 				revoked := make(chan error, 1)
 				go func() {
-					_, err := catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: "search-user", Scope: "search"})
+					_, err := catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: "search-user", Scope: "search"})
 					revoked <- err
 				}()
 				synctest.Wait()
-				requireStillWaiting(t, revoked, "revocation completed before the authorized HTTP request")
-				close(authorizer.proceed)
-				<-started
-				synctest.Wait()
-				requireStillWaiting(t, revoked, "revocation completed while reading the response")
-				if outcome == "canceled" {
+				if len(done) == 0 {
 					cancel()
-				} else {
-					close(finish)
+					t.Error("withdrawal did not interrupt the provider")
 				}
 				searchErr := <-done
 				switch outcome {
@@ -405,12 +408,14 @@ func TestSearchHoldsConsentThroughEgress(t *testing.T) {
 					require.NoError(t, searchErr)
 				case "invalid response":
 					require.ErrorIs(t, searchErr, ErrInvalidResponse)
+				case "revoked":
+					require.ErrorIs(t, searchErr, processingstore.ErrProcessingConsentRevoked)
 				case "canceled":
 					require.ErrorIs(t, searchErr, context.Canceled)
 				}
 				require.NoError(t, <-revoked, "search must release its consent lease")
 				_, err = client.Search(t.Context(), query)
-				require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+				require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 			})
 		})
 	}
@@ -418,7 +423,7 @@ func TestSearchHoldsConsentThroughEgress(t *testing.T) {
 
 type consentAuthorizer struct {
 	catalog             *store.Store
-	request             store.ProviderOperationAuthorizationRequest
+	request             processingstore.ProviderOperationAuthorizationRequest
 	authorized, proceed chan struct{}
 }
 
@@ -440,7 +445,7 @@ func (authorizer *consentAuthorizer) AuthorizeQMDQuery(ctx context.Context, _ Op
 func TestSearchFiltersScopeAndReportsTruncation(t *testing.T) {
 	root, first, _ := exportFixture(t)
 	second, body := qmdSource(8, "# Another\n")
-	receipt, err := Publish(t.Context(), root, "docbank", []store.QMDExportSource{first, second},
+	receipt, err := Publish(t.Context(), root, "docbank", []processingstore.QMDExportSource{first, second},
 		blobReader{first.BlobSHA256: []byte("# Searchable\n"), second.BlobSHA256: body}, Options{})
 	require.NoError(t, err)
 	uris := make(map[int64]string)
@@ -473,7 +478,7 @@ func TestSearchFiltersScopeAndReportsTruncation(t *testing.T) {
 				_, _ = writer.Write(encoded)
 			}))
 			t.Cleanup(server.Close)
-			authority := &authorityStub{live: []store.QMDExportLiveCandidate{
+			authority := &authorityStub{live: []processingstore.QMDExportLiveCandidate{
 				{NodeID: first.NodeID, ContentVersionID: first.ContentVersionID},
 				{NodeID: second.NodeID, ContentVersionID: second.ContentVersionID, InScope: test.inScope},
 			}}
@@ -481,7 +486,7 @@ func TestSearchFiltersScopeAndReportsTruncation(t *testing.T) {
 			client := newTestClient(t, server, root, authorizer, authority, 1<<20)
 			client.profile.MaxCandidates = test.cap
 			report, err := client.Search(t.Context(), Request{Searches: []Search{{Type: SearchLexical, Query: "text"}},
-				Limit: 1, Scope: store.SearchOptions{MIMEType: "application/pdf"}})
+				Limit: 1, Scope: querystore.SearchOptions{MIMEType: "application/pdf"}})
 			require.NoError(t, err)
 			assert.Equal(t, test.cap, authorizer.operation.CandidateLimit)
 			assert.Equal(t, test.truncated, report.Truncated)
@@ -540,16 +545,5 @@ func TestSearchRejectsNonJSONOrFailedResponses(t *testing.T) {
 			_, err := client.Search(t.Context(), Request{Searches: []Search{{Type: SearchLexical, Query: "private"}}, Limit: 1})
 			require.ErrorIs(t, err, ErrInvalidResponse)
 		})
-	}
-}
-
-// requireStillWaiting fails if done has delivered. Call it after
-// synctest.Wait, when every goroutine in the bubble is blocked.
-func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
-	t.Helper()
-	select {
-	case err := <-done:
-		require.FailNow(t, crossed, "returned: %v", err)
-	default:
 	}
 }

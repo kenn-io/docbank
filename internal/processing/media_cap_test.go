@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // capCloudRejectedURLs keep the generic URL identity because their scheme,
@@ -66,8 +66,7 @@ func TestCapCloudAcquireRetainsUnsupportedReference(t *testing.T) {
 		CanonicalURL: "https://cap.so/s/synthcap01", Acquire: true,
 		Occurrence: MediaOccurrenceInput{Ref: "cap-a", Revision: "1", Filename: "cap.wav"},
 	}
-	retained, err := service.SubmitRemoteRecording(t.Context(), request)
-	require.NoError(t, err)
+	retained := mustSubmitRecording(t, service, request)
 	require.Equal(t, "unsupported", retained.Outcome)
 	require.Equal(t, "unprocessed", retained.CoverageState)
 	require.Equal(t, "succeeded", retained.OperationState)
@@ -75,18 +74,16 @@ func TestCapCloudAcquireRetainsUnsupportedReference(t *testing.T) {
 	require.Empty(t, retained.SourceVersionID)
 	require.Empty(t, retained.ContentVersionID)
 
-	status, err := service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	status := mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, "unsupported", status.Outcome)
 	require.Empty(t, status.ContentVersionID)
 
-	replayed, err := service.SubmitRemoteRecording(t.Context(), request)
-	require.NoError(t, err)
+	replayed := mustSubmitRecording(t, service, request)
 	require.Equal(t, retained, replayed)
 	changed := request
 	changed.Acquire = false
-	_, err = service.SubmitRemoteRecording(t.Context(), changed)
-	require.ErrorIs(t, err, store.ErrMediaOperationConflict)
+	_, err := service.SubmitRemoteRecording(t.Context(), changed)
+	require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
@@ -96,10 +93,9 @@ func TestCapCloudAcquireRetainsUnsupportedReference(t *testing.T) {
 	}
 
 	raw := mediatest.WAV()
-	imported, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	imported := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "cap.wav", "audio/wav",
 		processingSHA256(raw), int64(len(raw)), raw))
-	require.NoError(t, err)
 	require.Equal(t, "content_available", imported.Outcome)
 	require.Equal(t, retained.SourceID, imported.SourceID)
 	require.Equal(t, retained.OccurrenceID, imported.OccurrenceID)

@@ -190,9 +190,8 @@
       </p>
     {:else if action.state === "paused" || doneDocuments > 0}
       <p class="status" role="status">
-        {action.state === "paused" ? "Paused · " : ""}{doneDocuments.toLocaleString()} of {documentCount(
-          action.total,
-        )} done
+        {action.state === "paused" ? "Paused · " : ""}{doneDocuments.toLocaleString()} of
+        {documentCount(action.total)} done
       </p>
     {/if}
 
@@ -215,8 +214,9 @@
           surface="soft"
           label="Save recovery file"
           onclick={() => void saveCheckpoint()}
-          ><DownloadIcon size={14} aria-hidden="true" /></Button
         >
+          <DownloadIcon size={14} aria-hidden="true" />
+        </Button>
         Contains private document IDs and hashes.
       </p>
     {/if}
@@ -249,9 +249,9 @@
             }}
           >
             {#each action.batches as item (item.index)}
-              <option value={item.index}
-                >{item.index + 1} · {documentCount(item.members.length)}</option
-              >
+              <option value={item.index}>
+                {item.index + 1} · {documentCount(item.members.length)}
+              </option>
             {/each}
           </select>
         </label>
@@ -265,34 +265,42 @@
           scroll="page"
         >
           {#snippet header()}
-            <th scope="col">ID</th><th scope="col">Content version</th><th scope="col">SHA-256</th
-            ><th scope="col">Bytes</th><th scope="col">Revision</th>
+            <th scope="col">ID</th>
+            <th scope="col">Content version</th>
+            <th scope="col">SHA-256</th>
+            <th scope="col">Bytes</th>
+            <th scope="col">Revision</th>
           {/snippet}
           {#snippet children()}
             {#each visibleTargets as member (member.node_id)}
-              <tr
-                ><td>{member.node_id}</td><td><code>{member.content_version_id}</code></td><td
-                  ><code>{member.blob_hash}</code></td
-                ><td>{member.size}</td><td>{member.revision}</td></tr
-              >
+              <tr>
+                <td>{member.node_id}</td>
+                <td><code>{member.content_version_id}</code></td>
+                <td>
+                  <code>{member.blob_hash}</code>
+                </td>
+                <td>{member.size}</td>
+                <td>{member.revision}</td>
+              </tr>
             {/each}
           {/snippet}
         </Table>
       </div>
       {#if batch.members.length > 50}
         <nav class="pager" aria-label="Document pages">
-          <span
-            >{targetOffset + 1}–{targetOffset + visibleTargets.length} of {batch.members
-              .length}</span
-          >
-          <Button size="sm" disabled={targetOffset === 0} onclick={() => (targetOffset -= 50)}
-            >Previous</Button
-          >
+          <span>
+            {targetOffset + 1}–{targetOffset + visibleTargets.length} of {batch.members.length}
+          </span>
+          <Button size="sm" disabled={targetOffset === 0} onclick={() => (targetOffset -= 50)}>
+            Previous
+          </Button>
           <Button
             size="sm"
             disabled={targetOffset + 50 >= batch.members.length}
-            onclick={() => (targetOffset += 50)}>Next</Button
+            onclick={() => (targetOffset += 50)}
           >
+            Next
+          </Button>
         </nav>
       {/if}
     </Disclosure>
@@ -300,9 +308,9 @@
     {#if abandonWarning}
       <div class="confirm" role="alert">
         <span>Stop this run? Changes already made stay.</span>
-        <Button size="sm" tone="danger" disabled={running} onclick={() => void abandon()}
-          >Discard run</Button
-        >
+        <Button size="sm" tone="danger" disabled={running} onclick={() => void abandon()}>
+          Discard run
+        </Button>
         <Button size="sm" surface="soft" onclick={() => (abandonWarning = false)}>Keep</Button>
       </div>
     {/if}
@@ -315,22 +323,24 @@
           surface="soft"
           tone={action.state === "stale" ? "danger" : "neutral"}
           disabled={running}
-          onclick={() => (abandonWarning = true)}>Discard run…</Button
+          onclick={() => (abandonWarning = true)}
         >
+          Discard run…
+        </Button>
       </span>
     {/if}
     {#if action.state === "complete"}
       <Button tone="info" surface="solid" onclick={onclose}>Done</Button>
     {:else}
-      <Button surface="soft" disabled={running} onclick={close}
-        >{untouched ? "Cancel" : "Finish later"}</Button
-      >
+      <Button surface="soft" disabled={running} onclick={close}>
+        {untouched ? "Cancel" : "Finish later"}
+      </Button>
       {#if running}
         <Button onclick={() => void pause()}>Pause</Button>
       {:else if action.state !== "stale"}
-        <Button tone="info" surface="solid" disabled={!runnable} onclick={() => void run()}
-          >{applyLabel}</Button
-        >
+        <Button tone="info" surface="solid" disabled={!runnable} onclick={() => void run()}>
+          {applyLabel}
+        </Button>
       {/if}
     {/if}
   {/snippet}

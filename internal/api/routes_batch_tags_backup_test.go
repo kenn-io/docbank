@@ -1,13 +1,13 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -27,16 +27,14 @@ func TestBatchTagReceiptSurvivesPhysicalBackupRestore(t *testing.T) { //nolint:p
 			require.NoError(t, err)
 			node, err = live.NodeByID(t.Context(), node.ID)
 			require.NoError(t, err)
-			request := store.BatchTagRequest{OperationID: "11111111-1111-4111-8111-111111111111", TagID: tag.ID, Assign: true,
-				Nodes: []store.BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}}}
+			request := corestore.BatchTagRequest{OperationID: "11111111-1111-4111-8111-111111111111", TagID: tag.ID, Assign: true,
+				Nodes: []corestore.BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}}}
 			original, err := live.BatchTags(t.Context(), request)
 			require.NoError(t, err)
 			resp, body := do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{})
 			require.Equal(t, http.StatusOK, resp.StatusCode, body)
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{"tag": "batch-tag-receipt", "jobs": 1})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var snapshot api.BackupSnapshot
-			require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+			snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 			target := filepath.Join(t.TempDir(), "restored")
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/restore/stream", nil,
 				map[string]any{"target": target, "snapshot_id": snapshot.ID, "jobs": 1})

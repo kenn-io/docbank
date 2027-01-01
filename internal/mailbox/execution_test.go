@@ -13,19 +13,19 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
-func queuedArchive(t *testing.T, f *Service, raw []byte, format string) store.MailboxJobRequest {
+func queuedArchive(t *testing.T, f *Service, raw []byte, format string) productionstore.MailboxJobRequest {
 	t.Helper()
 	ctx := t.Context()
-	c := store.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: format}
+	c := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Format: format}
 	_, err := f.Store.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
 	require.NoError(t, f.UploadChunk(ctx, c.Owner, c.ID, 0, c.SHA256, c.Size, bytes.NewReader(raw)))
 	_, err = f.Seal(ctx, c.Owner, c.ID)
 	require.NoError(t, err)
-	r := store.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: store.MailboxSettings{DestinationID: f.Store.RootID()}}
+	r := productionstore.MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: productionstore.MailboxSettings{DestinationID: f.Store.RootID()}}
 	_, err = f.Store.BeginMailboxJob(ctx, c.Owner, r)
 	require.NoError(t, err)
 	return r
@@ -150,6 +150,7 @@ func checkMailboxMalformedHeadersRetainDecoderEvidenceAndLabels(t *testing.T, f 
 	require.NoError(t, err)
 	require.Len(t, occurrences, 1)
 	require.Equal(t, "imported", occurrences[0].Outcome)
+	require.Equal(t, "message is malformed, so some details or parts may be missing (the original message is kept whole)", occurrences[0].Reason)
 	require.Equal(t, []string{"Inbox", "Project"}, occurrences[0].Location.Labels)
 	files, err := os.ReadDir(f.Spool)
 	require.NoError(t, err)

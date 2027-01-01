@@ -61,14 +61,6 @@ function compare(
   ids = rows.slice(0, 2).map((row) => row.asset_id),
   cache = { get: vi.fn() } as unknown as PhotoPreviewCache,
 ) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const photos = new Photos("session", vi.fn());
   photos.items = rows;
   photos.started = true;
@@ -135,6 +127,9 @@ it("navigates with keyboard focus initially and after activating Clear closeup",
     await waitFor(() => expect(names(dialog)).toEqual(["Photo 1.jpg", "Photo 2.jpg"]));
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
     await waitFor(() => expect(names(dialog)).toEqual(["Photo 2.jpg", "Photo 3.jpg"]));
+    // Safari's Escape that closes an input method leaves the comparison open.
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape", keyCode: 229 });
+    expect(onclose).not.toHaveBeenCalled();
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
     await waitFor(() => expect(names(dialog)).toEqual(["Photo 1.jpg", "Photo 2.jpg"]));
     await fireEvent.click(within(dialog).getByRole("button", { name: "Manual closeup" }));

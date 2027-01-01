@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"io"
 	"path/filepath"
@@ -17,9 +18,7 @@ import (
 func TestVaultMailboxTransferRevisionAndTombstone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	v, err := New(ctx, Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, v.Close()) })
+	v := OpenTestVault(t, Config{Root: t.TempDir()})
 	require.NoError(t, v.RegisterMailboxArchive(ctx, "synthetic-export", "Explicit exported email"))
 	raw := []byte("Subject: First\nContent-Type: text/plain\n\nSynthetic body.\n")
 	h := sha256.Sum256(raw)
@@ -56,9 +55,7 @@ func TestVaultMailboxTransferRevisionAndTombstone(t *testing.T) {
 func TestVaultMailboxTransferNewestReceiptSurvivesRestore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	v, err := New(ctx, Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, v.Close()) })
+	v := OpenTestVault(t, Config{Root: t.TempDir()})
 	const archive, reference = "synthetic-restore", "message-one"
 	require.NoError(t, v.RegisterMailboxArchive(ctx, archive, "Synthetic restore order"))
 	request := MailboxTransferRequest{ArchiveID: archive, Reference: reference, Settings: "mime-v1", DestinationID: v.metadata.RootID(), Name: "message.eml"}
@@ -71,6 +68,7 @@ func TestVaultMailboxTransferNewestReceiptSurvivesRestore(t *testing.T) {
 		if attempt > 0 {
 			request.ExpectedRevision = new(newest.TargetRevision)
 		}
+		var err error
 		newest, err = v.TransferEML(ctx, request, bytes.NewReader(raw))
 		require.NoError(t, err)
 		if newest.ID < largestID {
@@ -112,9 +110,7 @@ func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		v, err := New(ctx, Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, v.Close()) })
+		v := OpenTestVault(t, Config{Root: t.TempDir()})
 		require.NoError(t, v.RegisterMailboxArchive(ctx, "synthetic-export", "Synthetic export"))
 		raw := []byte("Subject: Test\r\n\r\nSynthetic body")
 		digest := sha256.Sum256(raw)
@@ -141,7 +137,7 @@ func TestVaultMailboxTransferAllowsConcurrentWrite(t *testing.T) {
 			v.mutation.Unlock()
 			require.ErrorIs(t, err, context.Canceled)
 			_, err = v.metadata.MailboxTransfer(ctx, "vault:"+v.metadata.VaultID(), request.ArchiveID, request.Reference)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 			_, err = v.TransferEML(ctx, request, bytes.NewReader(raw))
 			require.NoError(t, err)
 		}()

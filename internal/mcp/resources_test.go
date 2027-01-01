@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func TestRenditionResourceURIIsCanonicalAndStrict(t *testing.T) {
@@ -55,14 +53,10 @@ func TestRenditionResourceURIIsCanonicalAndStrict(t *testing.T) {
 
 func TestServerRegistersReadHandlersAndEmptyResourceCatalog(t *testing.T) {
 	daemon := newReadToolDaemon(t)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 
-	toolResult := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "get_vault_info", "arguments": map[string]any{},
-	})))
+	toolResult := callToolResult(t, server, "get_vault_info", map[string]any{})
 	assert.NotEqual(t, true, toolResult["isError"])
 	structured := objectField(t, toolResult, "structuredContent")
 	assert.Equal(t, testVaultID, structured["vault_id"])
@@ -122,9 +116,7 @@ func TestRenditionToolAndResourceRejectOversizedWindowMetadata(t *testing.T) {
 		})
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, ""), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "")
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 
 	toolErr := decodeWireError(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
@@ -143,17 +135,13 @@ func TestRenditionToolAndResourceRejectOversizedWindowMetadata(t *testing.T) {
 
 func TestSearchToolWireResultIncludesExactCanonicalRenditionLink(t *testing.T) {
 	daemon := newReadToolDaemon(t)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "search_documents", "arguments": map[string]any{
-			"query": "synthetic", "profile": "local", "mode": "lexical", "limit": 1,
-			"content_version_ids": []string{testVersionID},
-		},
-	})))
+	result := callToolResult(t, server, "search_documents", map[string]any{
+		"query": "synthetic", "profile": "local", "mode": "lexical", "limit": 1,
+		"content_version_ids": []string{testVersionID},
+	})
 	content, ok := result["content"].([]any)
 	require.True(t, ok)
 	require.Len(t, content, 2)

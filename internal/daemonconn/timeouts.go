@@ -1,10 +1,14 @@
 package daemonconn
 
-import "time"
+import (
+	"time"
+
+	"go.kenn.io/docbank/internal/jobs"
+)
 
 const (
 	HTTPDrainTimeout = 10 * time.Second
-	JobDrainTimeout  = 10 * time.Second
+	JobDrainTimeout  = jobs.DrainTimeout
 	// HostedReleaseTimeout bounds ending the daemon's hosted vault opens,
 	// which runs between the HTTP and job drains.
 	HostedReleaseTimeout = 10 * time.Second

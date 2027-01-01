@@ -17,9 +17,9 @@ import (
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/internal/uploadcapability"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 type kitBackend struct{ inputs []embedclient.Input }

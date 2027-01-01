@@ -36,9 +36,7 @@ func TestAddTreeRejectsNonUTF8FilenameWithoutPoisoningMetadata(t *testing.T) {
 	require.Len(t, rep.Failed, 1)
 	assert.Equal(t, strconv.QuoteToASCII(badPath), rep.Failed[0].Path)
 	require.ErrorContains(t, rep.Failed[0].Err, "is not valid UTF-8")
-	_, err = ing.Store.NodeByPath(t.Context(),
-		filepath.Join("/archive", filepath.Base(source), "valid.txt"))
-	require.NoError(t, err)
+	mustNodeAt(t, ing.Store, filepath.Join("/archive", filepath.Base(source), "valid.txt"))
 
 	var metadata bytes.Buffer
 	require.NoError(t, ing.Store.ExportMetadata(t.Context(), &metadata))

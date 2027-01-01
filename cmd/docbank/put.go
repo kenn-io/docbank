@@ -10,7 +10,6 @@ import (
 	"io"
 	"mime"
 	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -19,9 +18,10 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/store"
 )
 
 const putProgressByteInterval = 4 << 20
@@ -73,7 +73,7 @@ var putCmd = &cobra.Command{
 
 		hash := sha256.New()
 		hashReader := newPutProgressReader(cmd.Context(), source, size, "hash", renderer, putJSON)
-		read, prefix, err := hashPutSource(hashReader, hash)
+		read, prefix, err := hashPutSource(sourcePath, hashReader, hash)
 		if err != nil {
 			return fmt.Errorf("hashing %s: %w", sourcePath, err)
 		}
@@ -103,7 +103,7 @@ var putCmd = &cobra.Command{
 			return err
 		}
 		if target.Kind != "file" {
-			return fmt.Errorf("%q: %w", args[1], store.ErrNotFile)
+			return fmt.Errorf("%q: %w", args[1], corestore.ErrNotFile)
 		}
 
 		uploadReader := newPutProgressReader(cmd.Context(), source, size, "upload", renderer, putJSON)
@@ -135,7 +135,7 @@ func openPutSource(raw string) (*os.File, string, int64, error) {
 	if err := validatePutSourcePath(raw); err != nil {
 		return nil, "", 0, err
 	}
-	path, err := filepath.Abs(raw)
+	path, err := home.AbsolutePath(raw)
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("resolving %q: %w", raw, err)
 	}
@@ -179,8 +179,8 @@ func putSourceMIME(path string, prefix []byte, override string) (string, error) 
 	return ingest.DetectMIME(path, prefix), nil
 }
 
-func hashPutSource(source io.Reader, dst io.Writer) (int64, []byte, error) {
-	prefix := putMIMEPrefixCapture(make([]byte, 0, 512))
+func hashPutSource(path string, source io.Reader, dst io.Writer) (int64, []byte, error) {
+	prefix := putMIMEPrefixCapture(make([]byte, 0, ingest.MIMESniffBytes(path)))
 	read, err := io.Copy(io.MultiWriter(dst, &prefix), source)
 	return read, []byte(prefix), err
 }
@@ -189,7 +189,7 @@ type putMIMEPrefixCapture []byte
 
 func (p *putMIMEPrefixCapture) Write(data []byte) (int, error) {
 	n := len(data)
-	if remaining := 512 - len(*p); remaining > 0 {
+	if remaining := cap(*p) - len(*p); remaining > 0 {
 		if remaining > n {
 			remaining = n
 		}

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	docconfig "go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -169,12 +170,11 @@ func TestS3PlacementLifecycle(t *testing.T) {
 	require.NoError(t, reclaim.ReplaceOwnership(t.Context(), ownership, &taken))
 	require.NoError(t, closeBackend(reclaim))
 	assert.Equal(t, StoreOnline, blobs.RefreshStore(t.Context(), secondary.ID).State)
-	evacuation, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	evacuation := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 		Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	require.NoError(t, runner.Run(
 		t.Context(), createS3PlacementOperation(t, metadata, "evacuate", evacuation),
@@ -191,7 +191,7 @@ func createS3PlacementFile(
 	blobs *Store,
 	name string,
 	content []byte,
-) store.Node {
+) corestore.Node {
 	t.Helper()
 	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 	require.NoError(t, err)
@@ -199,7 +199,7 @@ func createS3PlacementFile(
 	require.NoError(t, err)
 	node, err := metadata.CreateFile(
 		t.Context(), metadata.RootID(), name, written.Hash, written.Size,
-		"text/plain", store.BlobPhysical{
+		"text/plain", corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,
 		},
@@ -212,16 +212,15 @@ func placeS3TestFile(
 	t *testing.T,
 	metadata *store.Store,
 	runner PlacementRunner,
-	node store.Node,
+	node corestore.Node,
 	destination string,
 	retire bool,
 ) string {
 	t.Helper()
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: node.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination, RetireSource: retire,
 	})
-	require.NoError(t, err)
 	require.Len(t, plan.Hashes, 1)
 	assert.Equal(t, plan.TransferBytes, plan.ReadBackBytes)
 	assert.Equal(t, plan.TransferBytes, plan.RemoteEgressBytes)

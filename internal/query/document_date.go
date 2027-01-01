@@ -1,6 +1,7 @@
 package query
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -68,16 +69,23 @@ func ParseDocumentDate(value string) (string, string, error) {
 	if !found {
 		to = from
 	}
-	if _, err := civil.ParseDate(from); err != nil {
-		return "", "", &DateError{Code: "invalid_date", Err: err}
-	}
-	if _, err := civil.ParseDate(to); err != nil {
+	if err := cmp.Or(checkDocumentDay("start", from), checkDocumentDay("end", to)); err != nil {
 		return "", "", &DateError{Code: "invalid_date", Err: err}
 	}
 	if from > to {
 		return "", "", &DateError{Code: "invalid_date", Err: errors.New("date range is reversed")}
 	}
 	return from, to, nil
+}
+
+func checkDocumentDay(end, value string) error {
+	if value == "" {
+		return fmt.Errorf("the %s date is missing; write it as YYYY-MM-DD", end)
+	}
+	if _, err := civil.ParseDate(value); err != nil {
+		return fmt.Errorf("%q is not a real calendar day; write an existing date as YYYY-MM-DD", value)
+	}
+	return nil
 }
 
 func normalizeDocumentDate(value *DocumentDateFilter) (*DocumentDateFilter, error) {

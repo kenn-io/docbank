@@ -62,6 +62,10 @@ func (s *privateStaging) removeAll() error {
 			removeFileErr = nil
 		}
 	}
+	return errors.Join(removeFileErr, s.close(), os.RemoveAll(s.path))
+}
+
+func (s *privateStaging) close() error {
 	var rootErr error
 	if s.root != nil {
 		rootErr = s.root.Close()
@@ -72,5 +76,5 @@ func (s *privateStaging) removeAll() error {
 		pinErr = s.pin.Close()
 		s.pin = nil
 	}
-	return errors.Join(removeFileErr, rootErr, pinErr, os.RemoveAll(s.path))
+	return errors.Join(rootErr, pinErr)
 }

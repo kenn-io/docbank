@@ -131,7 +131,11 @@
       <div class="hosted-state-icon" aria-hidden="true">
         {#if problem.code === "approval_required" || problem.code === "sign_in_required"}
           <KeyRoundIcon size="22" />
-        {:else if problem.code === "access_ended" || problem.code === "access_denied" || problem.code === "action_not_granted"}
+        {:else if
+          problem.code === "access_ended" ||
+          problem.code === "access_denied" ||
+          problem.code === "action_not_granted"
+        }
           <ShieldAlertIcon size="22" />
         {:else}
           <CloudOffIcon size="22" />

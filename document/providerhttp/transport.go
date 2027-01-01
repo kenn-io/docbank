@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+
+	"go.kenn.io/kit/httptransport"
 )
 
 var (
@@ -89,6 +91,7 @@ func NewTransport(policy EgressPolicy, resolver Resolver) (*http.Transport, erro
 		return nil, errors.New("default HTTP transport has an unsupported implementation")
 	}
 	transport := defaultTransport.Clone()
+	httptransport.ConfigureHTTP2HealthCheck(transport)
 	transport.Proxy = func(request *http.Request) (*url.URL, error) {
 		if err := validated.validateRequest(request); err != nil {
 			return nil, err

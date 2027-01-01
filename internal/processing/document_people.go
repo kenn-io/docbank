@@ -2,8 +2,6 @@ package processing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,21 +10,21 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 var DocumentPeopleResolverFingerprint = document.PersonResolverFingerprint()
 
 type DocumentPeopleCatalog interface {
-	PrepareDocumentPeopleInputs(ctx context.Context, versionID string) (store.DocumentPeopleInputs, error)
-	PublishDocumentPeople(ctx context.Context, publication store.DocumentPeoplePublication) (store.DocumentPeopleHead, error)
-	MarkDocumentPeopleFailed(ctx context.Context, input store.DocumentPeopleInputs, reason string) error
+	PrepareDocumentPeopleInputs(ctx context.Context, versionID string) (peoplestore.DocumentPeopleInputs, error)
+	PublishDocumentPeople(ctx context.Context, publication peoplestore.DocumentPeoplePublication) (peoplestore.DocumentPeopleHead, error)
+	MarkDocumentPeopleFailed(ctx context.Context, input peoplestore.DocumentPeopleInputs, reason string) error
 }
 
 type DocumentPeopleBackfillCatalog interface {
 	DocumentPeopleCatalog
-	MissingDocumentPeopleTargetsAfter(ctx context.Context, fingerprint, after string, limit int) ([]store.DocumentPeopleTarget, error)
+	MissingDocumentPeopleTargetsAfter(ctx context.Context, fingerprint, after string, limit int) ([]peoplestore.DocumentPeopleTarget, error)
 	RefreshDocumentPeopleBuilds(ctx context.Context) error
 }
 
@@ -35,16 +33,16 @@ type DocumentPeopleBackfillResult struct {
 	Failed    int
 }
 
-func ResolveDocumentPeople(in store.DocumentPeopleInputs) (document.DocumentPeopleV1, store.DocumentPeopleResolution) {
+func ResolveDocumentPeople(in peoplestore.DocumentPeopleInputs) (document.DocumentPeopleV1, peoplestore.DocumentPeopleResolution) {
 	return resolveDocumentPeopleWithEdgeLimit(in, document.MaxPersonEdgesPerVersion)
 }
 
-func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges int) (document.DocumentPeopleV1, store.DocumentPeopleResolution) {
+func resolveDocumentPeopleWithEdgeLimit(in peoplestore.DocumentPeopleInputs, maxEdges int) (document.DocumentPeopleV1, peoplestore.DocumentPeopleResolution) {
 	out := document.DocumentPeopleV1{
 		ContractVersion: document.PersonContractV1, ContentVersionID: in.ContentVersionID,
 		EventGenerationID: in.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{},
 	}
-	report := store.DocumentPeopleResolution{CandidateOverflow: in.CandidateOverflow}
+	report := peoplestore.DocumentPeopleResolution{CandidateOverflow: in.CandidateOverflow}
 	for _, claim := range in.Actors {
 		matches := in.Bindings[claim.ActorKey]
 		if len(matches) != 1 {
@@ -131,7 +129,7 @@ func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges 
 	return out, report
 }
 
-func BackfillDocumentPeopleTargets(ctx context.Context, catalog DocumentPeopleCatalog, targets []store.DocumentPeopleTarget) (DocumentPeopleBackfillResult, error) {
+func BackfillDocumentPeopleTargets(ctx context.Context, catalog DocumentPeopleCatalog, targets []peoplestore.DocumentPeopleTarget) (DocumentPeopleBackfillResult, error) {
 	result := DocumentPeopleBackfillResult{}
 	var failures []error
 	for _, target := range targets {
@@ -151,26 +149,34 @@ func BackfillDocumentPeopleTargets(ctx context.Context, catalog DocumentPeopleCa
 func backfillDocumentPeopleTarget(ctx context.Context, catalog DocumentPeopleCatalog, versionID string) error {
 	input, err := catalog.PrepareDocumentPeopleInputs(ctx, versionID)
 	if err == nil {
-		var raw []byte
-		raw, err = canonical.Marshal(input)
+		var publication peoplestore.DocumentPeoplePublication
+		publication, err = resolveDocumentPeoplePublication(input)
 		if err == nil {
-			people, report := ResolveDocumentPeople(input)
-			digest := sha256.Sum256(raw)
-			_, err = catalog.PublishDocumentPeople(ctx, store.DocumentPeoplePublication{
-				People: people, Resolution: report, InputsSHA256: hex.EncodeToString(digest[:]),
-				ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
-				BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
-			})
+			_, err = catalog.PublishDocumentPeople(ctx, publication)
 		}
 	}
-	if err == nil || input.ContentVersionID == "" || errors.Is(err, store.ErrPeopleInputsChanged) || errors.Is(err, context.Canceled) {
+	if err == nil || input.ContentVersionID == "" || errors.Is(err, peoplestore.ErrPeopleInputsChanged) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	reason := "derivation_failed"
-	if errors.Is(err, store.ErrPeopleInputsTooLarge) {
+	if errors.Is(err, peoplestore.ErrPeopleInputsTooLarge) {
 		reason = "input_over_limit"
 	}
 	return errors.Join(err, catalog.MarkDocumentPeopleFailed(ctx, input, reason))
+}
+
+func resolveDocumentPeoplePublication(input peoplestore.DocumentPeopleInputs) (peoplestore.DocumentPeoplePublication, error) {
+	digest, err := input.Digest()
+	if err != nil {
+		return peoplestore.DocumentPeoplePublication{}, err
+	}
+	people, report := ResolveDocumentPeople(input)
+	return peoplestore.DocumentPeoplePublication{
+		People: people, Resolution: report, InputsSHA256: digest,
+		ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
+		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		AssertionRevisions: input.AssertionRevisions,
+	}, nil
 }
 
 // RebuildDocumentPeople rebuilds missing derived attribution after metadata import.
@@ -184,7 +190,13 @@ func RebuildDocumentPeople(ctx context.Context, catalog *store.Store) error {
 		if len(targets) == 0 {
 			return nil
 		}
-		if _, err := BackfillDocumentPeopleTargets(ctx, catalog, targets); err != nil {
+		if err := catalog.PublishDocumentPeoplePage(ctx, targets, resolveDocumentPeoplePublication); err != nil {
+			// Retry the rolled-back page individually to record per-version failures.
+			_, err = BackfillDocumentPeopleTargets(ctx, catalog, targets)
+			if err == nil {
+				cursor = targets[len(targets)-1].ContentVersionID
+				continue
+			}
 			// Oversized inputs leave current unavailable coverage. Only incomplete
 			// targets in this batch prevent restore; keep any real failure visible.
 			pending, checkErr := catalog.MissingDocumentPeopleTargetsAfter(ctx, DocumentPeopleResolverFingerprint, cursor, 1)
@@ -203,24 +215,24 @@ func NewDocumentPeopleBackfill(
 	catalog DocumentPeopleBackfillCatalog,
 	mutate func(context.Context, func() error) error,
 	logger *slog.Logger,
-) *Backfill[store.DocumentPeopleTarget] {
+) *Backfill[peoplestore.DocumentPeopleTarget] {
 	underGate := func(ctx context.Context, fn func() error) error {
 		if mutate == nil {
 			return fn()
 		}
 		return mutate(ctx, fn)
 	}
-	backfill := &Backfill[store.DocumentPeopleTarget]{
+	backfill := &Backfill[peoplestore.DocumentPeopleTarget]{
 		Name: "document-people", Page: 25, IdleDelay: time.Second,
 		Mutate: mutate, Logger: logger,
-		Key: func(target store.DocumentPeopleTarget) string { return target.ContentVersionID },
-		Process: func(ctx context.Context, target store.DocumentPeopleTarget) error {
-			_, err := BackfillDocumentPeopleTargets(ctx, catalog, []store.DocumentPeopleTarget{target})
+		Key: func(target peoplestore.DocumentPeopleTarget) string { return target.ContentVersionID },
+		Process: func(ctx context.Context, target peoplestore.DocumentPeopleTarget) error {
+			_, err := BackfillDocumentPeopleTargets(ctx, catalog, []peoplestore.DocumentPeopleTarget{target})
 			return err
 		},
 	}
 	var lastBuildRefresh time.Time
-	backfill.List = func(ctx context.Context, after string, limit int) ([]store.DocumentPeopleTarget, error) {
+	backfill.List = func(ctx context.Context, after string, limit int) ([]peoplestore.DocumentPeopleTarget, error) {
 		targets, err := catalog.MissingDocumentPeopleTargetsAfter(
 			ctx, DocumentPeopleResolverFingerprint, after, limit,
 		)

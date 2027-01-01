@@ -12,9 +12,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -22,15 +23,13 @@ func TestReportCLIDownloadByID(t *testing.T) {
 	setupVaultHome(t)
 	summary, _ := createCLIReport(t)
 	t.Chdir(t.TempDir())
-	output, err := runCLI(t, "search-export", "download", summary.ID, "--output", "report.zip")
-	require.NoError(t, err)
+	output := mustCLI(t, "search-export", "download", summary.ID, "--output", "report.zip")
 	require.Contains(t, output, summary.ID)
 	verification, err := verifyReportFile(t.Context(), "report.zip")
 	require.NoError(t, err)
 	require.True(t, verification.InternallyConsistent)
 	require.False(t, verification.SourceVerified)
-	_, err = runCLI(t, "search-export", "csv", "report.zip", "--output", "counts.csv")
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "csv", "report.zip", "--output", "counts.csv")
 	content, err := os.ReadFile("counts.csv")
 	require.NoError(t, err)
 	rows, err := csv.NewReader(strings.NewReader(string(content))).ReadAll()
@@ -44,23 +43,17 @@ func TestReportCLIDownloadByID(t *testing.T) {
 	content, err = os.ReadFile("report.zip")
 	require.NoError(t, err)
 	require.Equal(t, "keep this file", string(content))
-	_, err = runCLI(t, "search-export", "download", summary.ID,
+	mustCLI(t, "search-export", "download", summary.ID,
 		"--output", "report.zip", "--overwrite")
-	require.NoError(t, err)
 	_, err = verifyReportFile(t.Context(), "report.zip")
 	require.NoError(t, err)
-	output, err = runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
-	var page store.TermReportHistoryPage
-	require.NoError(t, json.Unmarshal([]byte(output), &page))
+	page := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	require.Equal(t, 1, page.Total)
 	require.Equal(t, summary.ID, page.Items[0].Summary.ID)
 }
 
 func TestReportCLIDownloadAfterRestart(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -68,28 +61,22 @@ func TestReportCLIDownloadAfterRestart(t *testing.T) {
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
 
-	stop := startServe(t)
-	waitForDaemon(t, vault)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
 	source := writeSourceFile(t, "synthetic-report.txt", "synthetic alpha")
-	_, err := runCLI(t, "add", source, "--dest", "/")
-	require.NoError(t, err)
-	settleDaemon(t)
+	mustCLI(t, "add", source, "--dest", "/")
+	daemonservertest.Settle(t)
 	stop()
 
 	// Restarting runs startup legacy plain-text migration before the report is created.
-	startServe(t)
-	waitForDaemon(t, vault)
-	settleDaemon(t)
+	daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
+	daemonservertest.Settle(t)
 
-	out, err := runCLI(t, "search", "alpha")
-	require.NoError(t, err)
+	out := mustCLI(t, "search", "alpha")
 	require.Contains(t, out, "/synthetic-report.txt")
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	node, err := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
-		Query: &apiclient.ResolvePathQuery{Path: "/synthetic-report.txt"},
-	})
-	require.NoError(t, err)
+	connection := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, connection, "/synthetic-report.txt")
 	summary, err := connection.CreateTermReport(t.Context(), report.Request{
 		Version: 1, Timezone: "UTC", CoverageMode: "available_only",
 		SelectedDocuments: &report.SelectedDocuments{Documents: []report.Identity{{
@@ -101,10 +88,8 @@ func TestReportCLIDownloadAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Chdir(t.TempDir())
-	_, err = runCLI(t, "search-export", "download", summary.ID, "--output", "report.zip")
-	require.NoError(t, err)
-	_, err = runCLI(t, "search-export", "csv", "report.zip", "--output", "counts.csv")
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "download", summary.ID, "--output", "report.zip")
+	mustCLI(t, "search-export", "csv", "report.zip", "--output", "counts.csv")
 	content, err := os.ReadFile("counts.csv")
 	require.NoError(t, err)
 	rows, err := csv.NewReader(strings.NewReader(string(content))).ReadAll()
@@ -176,11 +161,9 @@ func reportRecoveryArgs(t *testing.T, revise bool) ([]string, string) {
 		text += " Document dated 2024-06-07."
 	}
 	source := writeSourceFile(t, "dated.txt", text)
-	_, err := runCLI(t, "add", source, "--dest", "/")
-	require.NoError(t, err)
-	settleDaemon(t)
-	out, err := runCLI(t, "search", "alpha")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/")
+	daemonservertest.Settle(t)
+	out := mustCLI(t, "search", "alpha")
 	require.Contains(t, out, "/dated.txt", "synthetic text was not searchable")
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
 		CoverageMode: "available_only", Terms: []report.Term{{Number: 1, Expression: "alpha",
@@ -191,8 +174,7 @@ func reportRecoveryArgs(t *testing.T, revise bool) ([]string, string) {
 	if !revise {
 		return []string{"create", "--input", input}, ""
 	}
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	connection := daemonservertest.Client(t)
 	parent, err := connection.CreateTermReport(t.Context(), request)
 	require.NoError(t, err)
 	page, err := connection.TermReportDates(t.Context(), parent.ID, report.DatePageRequest{})
@@ -217,10 +199,7 @@ func reportRecoveryArgs(t *testing.T, revise bool) ([]string, string) {
 
 func recordedCLIResult(t *testing.T, parentID string) report.Summary {
 	t.Helper()
-	output, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
-	var page store.TermReportHistoryPage
-	require.NoError(t, json.Unmarshal([]byte(output), &page))
+	page := cliJSON[querystore.TermReportHistoryPage](t, "search-export", "history", "--json")
 	wantTotal := 1
 	if parentID != "" {
 		wantTotal = 2
@@ -240,11 +219,10 @@ func TestReportCLIRecoversKnownResult(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			args, parentID := reportRecoveryArgs(t, operation == "revise")
 			if parentID != "" {
-				output, err := runCLI(t, "search-export", "show", parentID)
-				require.NoError(t, err)
+				output := mustCLI(t, "search-export", "show", parentID)
 				require.Contains(t, output, "counts and downloads are withheld")
 				destination := filepath.Join(t.TempDir(), "unreviewed.zip")
-				_, err = runCLI(t, "search-export", "download", parentID, "--output", destination)
+				_, err := runCLI(t, "search-export", "download", parentID, "--output", destination)
 				require.ErrorIs(t, err, daemonconn.ErrReportReviewRequired)
 				require.Equal(t, exitGeneral, commandExitCode(err, true))
 				require.NoFileExists(t, destination)
@@ -266,8 +244,7 @@ func TestReportCLIRecoversKnownResult(t *testing.T) {
 			}
 			syncGetDestinationDir = originalSync
 			destination = filepath.Join(t.TempDir(), "recovered.zip")
-			_, err = runCLI(t, "search-export", "download", created.ID, "--output", destination)
-			require.NoError(t, err)
+			mustCLI(t, "search-export", "download", created.ID, "--output", destination)
 			_, err = verifyReportFile(t.Context(), destination)
 			require.NoError(t, err)
 			require.Equal(t, created, recordedCLIResult(t, parentID))

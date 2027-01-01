@@ -10,11 +10,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 func TestCheckoutPathOverlapProtectsReservationsAndReleasedCopies(t *testing.T) {
-	for _, state := range []store.StorageOperationState{store.StorageOperationFailed, store.StorageOperationCompleted} {
+	for _, state := range []photostore.StorageOperationState{store.StorageOperationFailed, store.StorageOperationCompleted} {
 		t.Run(string(state), func(t *testing.T) {
 			ing := newTestIngester(t)
 			ctx := t.Context()
@@ -25,7 +27,7 @@ func TestCheckoutPathOverlapProtectsReservationsAndReleasedCopies(t *testing.T) 
 			parent := filepath.Join(t.TempDir(), "parent")
 			destination := filepath.Join(parent, "checkout")
 			require.NoError(t, os.MkdirAll(destination, 0o700))
-			checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+			checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 			require.NoError(t, err)
 			require.NoError(t, ing.Store.FinishPhotoCheckout(ctx, checkout.ID, op.ID, state, "{}", "", time.Now().Add(time.Hour)))
 			check := func(path string, want bool) {
@@ -49,7 +51,7 @@ func TestCheckoutPathOverlapProtectsReservationsAndReleasedCopies(t *testing.T) 
 			check(t.TempDir(), false)
 			if state != store.StorageOperationCompleted {
 				require.NoError(t, ing.Store.BindPhotoCheckout(ctx, checkout.ID, destination, "", "", nil))
-				commit, _, err := ing.Store.PreparePhotoCheckoutOperation(ctx, store.PhotoCheckoutInspection{CheckoutID: checkout.ID}, store.StorageOperationKindPhotoCheckoutCommit)
+				commit, _, err := ing.Store.PreparePhotoCheckoutOperation(ctx, photostore.PhotoCheckoutInspection{CheckoutID: checkout.ID}, processingstore.StorageOperationKindPhotoCheckoutCommit)
 				require.NoError(t, err)
 				check(destination, true)
 				require.NoError(t, ing.Store.FinishPhotoCheckoutOperation(ctx, commit, store.StorageOperationCancelled, "{}", ""))
@@ -100,7 +102,7 @@ func TestCheckoutPathOverlapProtectsReservationsAndReleasedCopies(t *testing.T) 
 		parent := filepath.Join(t.TempDir(), "parent")
 		destination := filepath.Join(parent, "checkout")
 		require.NoError(t, os.MkdirAll(destination, 0o700))
-		checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+		checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 		require.NoError(t, err)
 		require.NoError(t, ing.Store.FinishPhotoCheckout(ctx, checkout.ID, op.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 		_, err = ing.Store.RetirePhotoCheckout(ctx, checkout.ID)
@@ -132,7 +134,7 @@ func TestCheckoutPathOverlapWithReplacedAncestor(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "parent")
 	destination := filepath.Join(parent, "checkout")
 	require.NoError(t, os.MkdirAll(destination, 0o700))
-	checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+	checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 	require.NoError(t, err)
 	require.NoError(t, ing.Store.FinishPhotoCheckout(ctx, checkout.ID, op.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 	require.NoError(t, os.Remove(destination))
@@ -163,8 +165,8 @@ func TestWatcherReleasesEveryRetiredCheckoutOfReusedFolder(t *testing.T) {
 	asset, err := ing.Store.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	reused, unrelated := t.TempDir(), t.TempDir()
-	retire := func(destination string) store.PhotoCheckout {
-		checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
+	retire := func(destination string) photostore.PhotoCheckout {
+		checkout, op, _, err := ing.Store.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, destination, "", 0)
 		require.NoError(t, err)
 		require.NoError(t, ing.Store.FinishPhotoCheckout(ctx, checkout.ID, op.ID, store.StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 		checkout, err = ing.Store.RetirePhotoCheckout(ctx, checkout.ID)
@@ -173,14 +175,13 @@ func TestWatcherReleasesEveryRetiredCheckoutOfReusedFolder(t *testing.T) {
 	}
 	first, second, other := retire(reused), retire(reused), retire(unrelated)
 
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "inbox", Source: reused, Destination: "/inbox"}, runTestMutation, nil)
-	require.NoError(t, err)
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{Name: "inbox", Source: reused, Destination: "/inbox"}, runTestMutation, nil)
 	root, err := watcher.openRoot(ctx)
 	require.NoError(t, err)
 	require.NoError(t, root.Close())
 
 	for _, tc := range []struct {
-		checkout    store.PhotoCheckout
+		checkout    photostore.PhotoCheckout
 		destination string
 	}{{first, ""}, {second, ""}, {other, unrelated}} {
 		current, err := ing.Store.PhotoCheckout(ctx, tc.checkout.ID)

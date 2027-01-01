@@ -1,25 +1,22 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
-	"strings"
+
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 func TestPhotoAlbumRoutesAndClient(t *testing.T) {
 	t.Parallel()
 	ts, vault := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := vault.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic photo"))
-	require.NoError(t, err)
-	node, err := vault.CreateFile(ctx, vault.RootID(), "photo.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, vault, vault.RootID(), "photo.jpg", "synthetic photo", "image/jpeg")
 	asset, err := vault.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	c := daemonconn.New(ts.URL, testAPIKey)
@@ -30,7 +27,7 @@ func TestPhotoAlbumRoutesAndClient(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	require.Equal(t, "invalid_photo_album", decodeProblem(t, body).Code)
 	_, err = c.CreatePhotoAlbum(ctx, "   ")
-	require.ErrorIs(t, err, store.ErrInvalidPhotoAlbum)
+	require.ErrorIs(t, err, photostore.ErrInvalidPhotoAlbum)
 	path := "/api/v1/photos/albums/" + album.ID
 	resp, body = do(t, ts, http.MethodPut, path, nil, map[string]string{"name": "Trip"})
 	require.Equal(t, http.StatusPreconditionRequired, resp.StatusCode, body)
@@ -67,19 +64,15 @@ func TestPhotoAlbumRoutesAndClient(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, album.DeletedAt)
 
-	saved, err := vault.CreateSavedQuery(ctx, "Frozen search", "", store.SavedQueryKindQuery,
+	saved, err := vault.CreateSavedQuery(ctx, "Frozen search", "", querystore.SavedQueryKindQuery,
 		[]byte(`{"filters":{"kinds":["photo","video"]},"sort":{"field":"name","direction":"asc"}}`))
 	require.NoError(t, err)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/saved-queries/"+saved.ID+"/runs",
 		map[string]string{"If-Match": `"1"`}, map[string]any{"photos": true})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var result api.SavedQueryRunResult
-	require.NoError(t, json.Unmarshal([]byte(body), &result))
+	result := decodeReply[api.SavedQueryRunResult](t, http.StatusOK, resp, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/photos/albums", nil,
 		map[string]string{"name": "Frozen", "snapshot_id": result.Snapshot.SnapshotID, "member_hash": result.Snapshot.MemberHash})
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var frozen api.PhotoAlbum
-	require.NoError(t, json.Unmarshal([]byte(body), &frozen))
+	frozen := decodeReply[api.PhotoAlbum](t, http.StatusCreated, resp, body)
 	require.NotEmpty(t, frozen.ID)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/photos/albums", nil,
 		map[string]string{"name": "Invalid frozen album", "snapshot_id": result.Snapshot.SnapshotID})

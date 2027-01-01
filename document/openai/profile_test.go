@@ -15,14 +15,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
 func TestNewRequiresTheFixedHostedDescriptorEpochAndCredential(t *testing.T) {
 	profile := hostedTestProfile(t)
-	resolver := hostedSecrets{"secret:openai": "sk-synthetic"}
+	resolver := mediatest.Secrets{"secret:openai": "sk-synthetic"}
 
-	client, err := New(profile, resolver, staticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, resolver, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	assert.Equal(t, profile.Descriptor, client.Descriptor())
 
@@ -61,14 +62,14 @@ func TestNewRequiresTheFixedHostedDescriptorEpochAndCredential(t *testing.T) {
 			if changed.Descriptor.Dimension > 0 {
 				changed.Descriptor = canonicalDescriptorWithoutPolicyCheck(t, changed.Descriptor)
 			}
-			_, err = New(changed, resolver, staticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+			_, err = New(changed, resolver, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 			require.Error(t, err)
 		})
 	}
 
-	_, err = New(profile, nil, staticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	_, err = New(profile, nil, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.Error(t, err, "a named API-key binding always requires a resolver")
-	_, err = New(profile, resolver, staticResolver{netip.MustParseAddr("192.0.2.10")}, nil)
+	_, err = New(profile, resolver, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, nil)
 	require.Error(t, err, "the harmless client settings source is explicit")
 }
 
@@ -77,7 +78,7 @@ func TestHostedDimensionBounds(t *testing.T) {
 		profile := hostedTestProfile(t)
 		profile.Descriptor.Dimension = dimension
 		profile.Descriptor = hostedDescriptorFor(t, profile)
-		_, err := New(profile, hostedSecrets{"secret:openai": "sk-synthetic"}, nil, &http.Client{})
+		_, err := New(profile, mediatest.Secrets{"secret:openai": "sk-synthetic"}, nil, &http.Client{})
 		require.NoError(t, err)
 	}
 	profile := hostedTestProfile(t)
@@ -91,7 +92,7 @@ func TestHostedBatchLimitAccepts2048AndRejects2049BeforeRequestAuthority(t *test
 	accepted.MaxBatchItems = 2048
 	accepted.Descriptor = hostedDescriptorFor(t, accepted)
 
-	_, err := New(accepted, hostedSecrets{"secret:openai": "sk-synthetic"}, staticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	_, err := New(accepted, mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 
 	rejected := accepted
@@ -164,8 +165,8 @@ func TestNewReplacesCallerTransportJarRedirectAndTimeoutAuthority(t *testing.T) 
 	originalCIDRs := slices.Clone(profile.EgressPolicy.AllowedCIDRs)
 	originalPins := slices.Clone(profile.EgressPolicy.TLS.SPKISHA256)
 	ambient := &countingTransport{}
-	client, err := New(profile, hostedSecrets{"secret:openai": "sk-synthetic"},
-		staticResolver{netip.MustParseAddr("203.0.113.7")},
+	client, err := New(profile, mediatest.Secrets{"secret:openai": "sk-synthetic"},
+		mediatest.Resolver{netip.MustParseAddr("203.0.113.7")},
 		&http.Client{Transport: ambient, CheckRedirect: func(*http.Request, []*http.Request) error { return nil }, Timeout: time.Hour})
 	require.NoError(t, err)
 	assert.Equal(t, originalCIDRs, profile.EgressPolicy.AllowedCIDRs)
@@ -188,7 +189,7 @@ func TestEmbedSendsExactHostedRequestAndRestoresReturnedIndices(t *testing.T) {
 	}
 	originalInputs := slices.Clone(inputs)
 	var calls int
-	client := newHostedTestClient(t, profile, hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newHostedTestClient(t, profile, mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		calls++
 		assert.Equal(t, http.MethodPost, request.Method)
 		assert.Equal(t, "https://api.openai.com/v1/embeddings", request.URL.String())
@@ -280,22 +281,6 @@ func canonicalDescriptorWithoutPolicyCheck(t *testing.T, value document.Embeddin
 	return canonical
 }
 
-type hostedSecrets map[string]string
-
-func (secrets hostedSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("synthetic secret missing")
-	}
-	return value, nil
-}
-
-type staticResolver []netip.Addr
-
-func (resolver staticResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return slices.Clone(resolver), nil
-}
-
 type countingTransport struct{ calls int }
 
 func (transport *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
@@ -303,15 +288,9 @@ func (transport *countingTransport) RoundTrip(*http.Request) (*http.Response, er
 	return nil, errors.New("ambient transport must not run")
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
-}
-
 func newHostedTestClient(t *testing.T, profile Profile, secrets SecretResolver, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := New(profile, secrets, staticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, secrets, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	client.http.Transport = transport
 	return client

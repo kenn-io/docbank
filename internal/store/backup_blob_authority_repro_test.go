@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"bytes"
@@ -9,13 +9,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
-func TestBackupCaptureFollowsBlobRootReferences(t *testing.T) { //nolint:paralleltest // swaps the package-level blobRootReferences
-	s := newTestStore(t)
+func TestBackupCaptureFollowsBlobRootReferences(t *testing.T) { //nolint:paralleltest // swaps the package-level BlobRootReferences
+	s := storetest.New(t)
 	ctx := t.Context()
-	probe := fakeHash("267")
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	probe := storetest.FakeHash("267")
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, probe, 7)
 	}))
 
@@ -23,20 +25,20 @@ func TestBackupCaptureFollowsBlobRootReferences(t *testing.T) { //nolint:paralle
 		ContractVersion: document.SourceMetadataContractV1,
 	})
 	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, probe, fakeHash("f1"), canonical)
+	_, err = s.PublishSourceMetadata(ctx, probe, storetest.FakeHash("f1"), canonical)
 	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, probe, fakeHash("f2"), canonical)
+	_, err = s.PublishSourceMetadata(ctx, probe, storetest.FakeHash("f2"), canonical)
 	require.NoError(t, err)
 
-	originalRoots := blobRootReferences
-	blobRootReferences = append([]blobReference{{
-		table: "source_metadata_generations", column: "source_sha256",
+	originalRoots := corestore.BlobRootReferences
+	corestore.BlobRootReferences = append([]corestore.BlobReference{{
+		Table: "source_metadata_generations", Column: "source_sha256",
 	}}, originalRoots...)
-	t.Cleanup(func() { blobRootReferences = originalRoots })
+	t.Cleanup(func() { corestore.BlobRootReferences = originalRoots })
 
 	unreachable, err := s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
-	assert.NotContains(t, blobHashes(unreachable), probe,
+	assert.NotContains(t, storetest.BlobHashes(unreachable), probe,
 		"the synthetic sixth root must keep its blob reachable")
 
 	var exported bytes.Buffer

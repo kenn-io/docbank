@@ -22,6 +22,8 @@ import (
 	xdraw "golang.org/x/image/draw"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/query"
 )
 
 const (
@@ -75,20 +77,7 @@ func VisualPreviewSupportsMediaType(mediaType string) bool {
 }
 
 func visualPreviewFormat(mediaType string) string {
-	switch visualPreviewSourceMediaType(mediaType) {
-	case "image/jpeg":
-		return "jpeg"
-	case "image/png":
-		return "png"
-	case "image/gif":
-		return "gif"
-	case "image/webp":
-		return "webp"
-	case "image/x-sony-arw", "image/x-adobe-dng", "image/x-canon-cr2", "image/x-nikon-nef", "image/x-fuji-raf":
-		return "raw"
-	default:
-		return ""
-	}
+	return query.VisualPreviewFormat(mediaType)
 }
 
 // VisualPreviewTarget identifies one exact immutable source to process.
@@ -130,7 +119,7 @@ func ProduceVisualPreviewForRecipe(
 		SourceSHA256:    target.SourceSHA256,
 		Recipe:          recipe,
 	}
-	if err := verifySeekableSource(ctx, source, target.SourceSHA256, target.Size); err != nil {
+	if err := blob.VerifySeekableSource(ctx, source, target.SourceSHA256, target.Size); err != nil {
 		return VisualPreviewProduct{}, sourceContentUnavailable(
 			fmt.Errorf("verifying visual preview source: %w", err))
 	}
@@ -733,6 +722,12 @@ func drawPhotoPixels(ctx context.Context, dst draw.Image, src image.Image, op dr
 	return ctx.Err()
 }
 
+func checkPhotoCancellation(ctx context.Context) {
+	if err := ctx.Err(); err != nil {
+		panic(photoPixelsCanceled{err})
+	}
+}
+
 // Image callbacks cannot return errors. Unwind only our own cancellation
 // sentinel so pixel work stops synchronously; unrelated panics still propagate.
 func recoverPhotoCancellation(err *error) {
@@ -749,13 +744,41 @@ func scalePhotoPixels(ctx context.Context, dst *image.NRGBA, src image.Image) (e
 	defer recoverPhotoCancellation(&err)
 	kernel := *xdraw.CatmullRom
 	kernel.At = func(t float64) float64 {
-		if err := ctx.Err(); err != nil {
-			panic(photoPixelsCanceled{err})
-		}
+		checkPhotoCancellation(ctx)
 		return xdraw.CatmullRom.At(t)
 	}
-	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), photoContextImage{src, ctx}, src.Bounds(), draw.Src, nil)
+	if img, ok := src.(*image.YCbCr); ok {
+		src = newPhotoRowCache(ctx, img)
+	} else {
+		src = photoContextImage{src, ctx}
+	}
+	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 	return ctx.Err()
+}
+
+// CatmullRom reads overlapping spans of one row at a time. Convert each
+// pixel once at full precision and check for cancellation between rows.
+type photoRowCache struct {
+	*image.YCbCr
+
+	ctx context.Context
+	y   int
+	row []color.RGBA64
+}
+
+func newPhotoRowCache(ctx context.Context, src *image.YCbCr) *photoRowCache {
+	return &photoRowCache{YCbCr: src, ctx: ctx, y: src.Rect.Max.Y, row: make([]color.RGBA64, src.Rect.Dx())}
+}
+
+func (p *photoRowCache) RGBA64At(x, y int) color.RGBA64 {
+	if y != p.y {
+		checkPhotoCancellation(p.ctx)
+		for i := range p.row {
+			p.row[i] = p.YCbCr.RGBA64At(p.Rect.Min.X+i, y)
+		}
+		p.y = y
+	}
+	return p.row[x-p.Rect.Min.X]
 }
 
 type photoPixelsCanceled struct{ err error }
@@ -767,16 +790,12 @@ type photoContextImage struct {
 }
 
 func (p photoContextImage) At(x, y int) color.Color {
-	if err := p.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(p.ctx)
 	return p.Image.At(x, y)
 }
 
 func (p photoContextImage) RGBA64At(x, y int) color.RGBA64 {
-	if err := p.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(p.ctx)
 	if src, ok := p.Image.(image.RGBA64Image); ok {
 		return src.RGBA64At(x, y)
 	}
@@ -803,9 +822,7 @@ type photoScaleDestination struct {
 }
 
 func (p photoScaleDestination) SetRGBA64(x, y int, c color.RGBA64) {
-	if err := p.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(p.ctx)
 	p.NRGBA.SetRGBA64(x, y, c)
 }
 

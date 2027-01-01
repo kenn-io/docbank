@@ -19,8 +19,12 @@ import (
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // optionalContentSize preserves the difference between omission and zero.
@@ -53,6 +57,7 @@ func contentDigest(hash []byte) string {
 
 func isContentCorruption(err error) bool {
 	return errors.Is(err, packstore.ErrContentMismatch) ||
+		errors.Is(err, packstore.ErrPhysicalCorrupt) ||
 		errors.Is(err, pack.ErrTruncated) ||
 		errors.Is(err, pack.ErrChecksum) ||
 		errors.Is(err, pack.ErrCorrupt) ||
@@ -61,13 +66,13 @@ func isContentCorruption(err error) bool {
 
 func staleRevisionError(id, expected, actual int64) error {
 	return FromStoreError(fmt.Errorf("node %d revision is %d, expected %d: %w",
-		id, actual, expected, store.ErrStaleRevision))
+		id, actual, expected, corestore.ErrStaleRevision))
 }
 
 // nodeOutputAt builds the single-node response with a caller-supplied
 // display path (used where the store-computed path would mislead, e.g.
 // trash responses reporting the pre-trash location).
-func nodeOutputAt(n store.Node, path string) *nodeOutput {
+func nodeOutputAt(n corestore.Node, path string) *nodeOutput {
 	body := fromStoreNode(n)
 	body.Path = path
 	return &nodeOutput{ETag: fmt.Sprintf("%q", strconv.FormatInt(n.Revision, 10)), Body: body}
@@ -83,7 +88,7 @@ func nodeWithPath(ctx context.Context, d Deps, id int64) (*nodeOutput, error) {
 	return nodeOutputFromSourceMetadataView(ctx, view), nil
 }
 
-func nodeOutputFromSourceMetadataView(ctx context.Context, view store.NodeSourceMetadataView) *nodeOutput {
+func nodeOutputFromSourceMetadataView(ctx context.Context, view peoplestore.NodeSourceMetadataView) *nodeOutput {
 	out := nodeOutputAt(view.Node, view.Path)
 	if view.SourceMetadata != nil {
 		out.Body.SourceMetadata = fromStoreSourceMetadata(*view.SourceMetadata, browserSessionRequest(ctx))
@@ -112,7 +117,7 @@ func contentResponses() map[string]*huma.Response {
 	}
 }
 
-func setContentVersionHeaders(hctx huma.Context, version store.ContentVersion) {
+func setContentVersionHeaders(hctx huma.Context, version corestore.ContentVersion) {
 	contentType := version.MimeType
 	if contentType == "" {
 		contentType = "application/octet-stream"
@@ -125,15 +130,15 @@ func setContentVersionHeaders(hctx huma.Context, version store.ContentVersion) {
 }
 
 func streamContentVersion(
-	ctx context.Context, d Deps, version store.ContentVersion,
+	ctx context.Context, d Deps, version corestore.ContentVersion,
 ) (*huma.StreamResponse, error) {
 	return streamContentVersionWithFailure(ctx, d, version, false)
 }
 
-func streamContentVersionWithFailure(ctx context.Context, d Deps, version store.ContentVersion, abort bool) (*huma.StreamResponse, error) {
+func streamContentVersionWithFailure(ctx context.Context, d Deps, version corestore.ContentVersion, abort bool) (*huma.StreamResponse, error) {
 	f, _, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
 	if err != nil {
-		return nil, NewError(http.StatusInternalServerError, "internal",
+		return nil, blobOpenError(err, "internal",
 			fmt.Sprintf("opening blob %s: %v (run docbank verify)", version.BlobHash, err))
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
@@ -149,22 +154,14 @@ func streamContentVersionWithFailure(ctx context.Context, d Deps, version store.
 	}}, nil
 }
 
-func streamContentVersionRange(ctx context.Context, d Deps, version store.ContentVersion, requested string) (*huma.StreamResponse, error) {
+func streamContentVersionRange(ctx context.Context, d Deps, version corestore.ContentVersion, requested string) (*huma.StreamResponse, error) {
 	start, end, err := parseByteRange(requested, version.Size)
 	if err != nil {
 		return nil, NewError(http.StatusRequestedRangeNotSatisfiable, "invalid_content_range", "content byte range is invalid or unsatisfiable")
 	}
-	// Streaming to the offset reads each blob once without materializing it.
-	// Seekable opens copy and verify the whole decoded blob first.
-	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
-	if err == nil && size == version.Size {
-		_, err = io.CopyN(io.Discard, reader, start)
-	}
-	if err != nil || size != version.Size {
-		if reader != nil {
-			_ = reader.Close()
-		}
-		return nil, NewError(http.StatusInternalServerError, "internal", "opening content byte range failed (run docbank verify)")
+	reader, err := openContentRange(ctx, d, version, start, end-start)
+	if err != nil {
+		return nil, blobOpenError(err, "internal", "opening content byte range failed (run docbank verify)")
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		defer func() { _ = reader.Close() }()
@@ -173,10 +170,33 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 		hctx.SetHeader("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, version.Size))
 		hctx.SetStatus(http.StatusPartialContent)
 		digest := sha256.New()
-		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), io.LimitReader(reader, end-start)); err == nil && n == end-start {
+		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), reader); err == nil && n == end-start {
 			hctx.SetHeader("Content-Digest", contentDigest(digest.Sum(nil)))
 		}
 	}}, nil
+}
+
+// openContentRange opens length bytes of the version's content at start.
+func openContentRange(ctx context.Context, d Deps, version corestore.ContentVersion, start, length int64) (io.ReadCloser, error) {
+	if reader, ok := d.Blobs.OpenObjectRange(ctx, version.BlobHash, start, length); ok {
+		return reader, nil
+	}
+	// Streaming to the offset reads each blob once without materializing it.
+	// Seekable opens copy and verify the whole decoded blob first.
+	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf("blob has %d bytes, expected %d", size, version.Size), reader.Close())
+	}
+	if _, err := io.CopyN(io.Discard, reader, start); err != nil {
+		return nil, errors.Join(err, reader.Close())
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(reader, length), reader}, nil
 }
 
 func registerReadRoutes(api huma.API, d Deps) {
@@ -240,8 +260,8 @@ func registerReadRoutes(api huma.API, d Deps) {
 		if metadataErr == nil {
 			body.SourceMetadata = fromStoreSourceMetadata(metadata, browserSessionRequest(ctx))
 		}
-		if metadataErr != nil && !errors.Is(metadataErr, store.ErrNotFound) &&
-			!errors.Is(metadataErr, store.ErrSourceMetadataCorrupt) {
+		if metadataErr != nil && !errors.Is(metadataErr, corestore.ErrNotFound) &&
+			!errors.Is(metadataErr, photostore.ErrSourceMetadataCorrupt) {
 			return nil, FromStoreError(metadataErr)
 		}
 		return &contentVersionOutput{Body: body}, nil
@@ -294,7 +314,7 @@ func registerReadRoutes(api huma.API, d Deps) {
 		Limit       int                 `query:"limit" default:"100" minimum:"1" maximum:"1000"`
 		Offset      int                 `query:"offset" default:"0" minimum:"0"`
 	}) (*contentReferencesOutput, error) {
-		filter := store.ContentReferenceOptions{LiveCurrent: in.LiveCurrent}
+		filter := processingstore.ContentReferenceOptions{LiveCurrent: in.LiveCurrent}
 		if in.Size.IsSet {
 			filter.Size = &in.Size.Value
 		}
@@ -338,13 +358,19 @@ func registerReadRoutes(api huma.API, d Deps) {
 	}
 	huma.Register(api, huma.Operation{
 		OperationID: "listChildren", Method: http.MethodGet, Path: "/api/v1/nodes/{id}/children",
-		Summary: "List a directory's live children (dirs first, name-sorted), paginated",
+		Summary: "List a directory's live children (dirs first), paginated",
+		Description: "The whole directory is ordered before limit and offset apply. " +
+			"Directories come before files in either direction, and entries that tie " +
+			"order by name, then ID. type orders files by the file type the web app shows.",
 	}, func(ctx context.Context, in *struct {
-		ID     int64 `path:"id"`
-		Limit  int   `query:"limit" default:"500" minimum:"1" maximum:"5000"`
-		Offset int   `query:"offset" default:"0" minimum:"0"`
+		ID        int64  `path:"id"`
+		Limit     int    `query:"limit" default:"500" minimum:"1" maximum:"5000"`
+		Offset    int    `query:"offset" default:"0" minimum:"0"`
+		Sort      string `query:"sort" default:"name" enum:"name,type,size,modified_at"`
+		Direction string `query:"direction" default:"asc" enum:"asc,desc"`
 	}) (*childrenPage, error) {
-		page, err := d.Store.DirectoryChildrenPage(ctx, in.ID, in.Limit, in.Offset)
+		page, err := d.Store.DirectoryChildrenPage(ctx, in.ID,
+			corestore.ChildOrder{Sort: in.Sort, Descending: in.Direction == "desc"}, in.Limit, in.Offset)
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
@@ -415,10 +441,20 @@ func registerReadRoutes(api huma.API, d Deps) {
 			NodeID: n.ID, VersionID: n.CurrentVersionID, Revision: n.Revision,
 			BlobHash: n.BlobHash, Size: n.Size,
 		}
-		f, _, openErr := d.Blobs.OpenStreamContext(ctx, n.BlobHash)
+		var f packstore.VerifiedReadCloser
+		openErr := d.Blobs.CheckObjectSize(ctx, n.BlobHash, n.Size)
+		if openErr == nil {
+			f, _, openErr = d.Blobs.OpenStreamContext(ctx, n.BlobHash)
+		}
 		if openErr != nil {
+			// A store that cannot be reached says nothing about the content.
+			if errors.Is(openErr, packstore.ErrStoreUnavailable) || errors.Is(openErr, packstore.ErrStoreFenced) {
+				return nil, FromStoreError(openErr)
+			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				report.Problem = "missing"
+			} else if errors.Is(openErr, packstore.ErrPhysicalCorrupt) {
+				report.Problem = "corrupt"
 			} else {
 				report.Problem = "unreadable"
 			}
@@ -442,9 +478,9 @@ func registerReadRoutes(api huma.API, d Deps) {
 
 		current, err := d.Store.NodeByID(ctx, in.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, corestore.ErrNotFound) {
 				return nil, FromStoreError(fmt.Errorf(
-					"node %d disappeared during verification: %w", in.ID, store.ErrStaleRevision))
+					"node %d disappeared during verification: %w", in.ID, corestore.ErrStaleRevision))
 			}
 			return nil, FromStoreError(err)
 		}
@@ -470,11 +506,11 @@ func registerReadRoutes(api huma.API, d Deps) {
 		ModifiedSince  string `query:"modified_since" maxLength:"64"`
 		ModifiedBefore string `query:"modified_before" maxLength:"64"`
 	}) (*textCoverageOutput, error) {
-		mimeType, err := store.NormalizeSearchMIMEType(in.MIMEType)
+		mimeType, err := querystore.NormalizeSearchMIMEType(in.MIMEType)
 		if err != nil {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 		}
-		since, before, err := store.NormalizeSearchTimeBounds(in.ModifiedSince, in.ModifiedBefore)
+		since, before, err := querystore.NormalizeSearchTimeBounds(in.ModifiedSince, in.ModifiedBefore)
 		if err != nil {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 		}
@@ -526,17 +562,17 @@ func registerReadRoutes(api huma.API, d Deps) {
 		ModifiedSince  string `query:"modified_since" maxLength:"64"`
 		ModifiedBefore string `query:"modified_before" maxLength:"64"`
 	}) (*searchOutput, error) {
-		mimeType, err := store.NormalizeSearchMIMEType(in.MIMEType)
+		mimeType, err := querystore.NormalizeSearchMIMEType(in.MIMEType)
 		if err != nil {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 		}
-		modifiedSince, modifiedBefore, err := store.NormalizeSearchTimeBounds(
+		modifiedSince, modifiedBefore, err := querystore.NormalizeSearchTimeBounds(
 			in.ModifiedSince, in.ModifiedBefore,
 		)
 		if err != nil {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 		}
-		opts := store.SearchOptions{
+		opts := querystore.SearchOptions{
 			PDFFilter:     in.PDFFilter,
 			SourcePresent: in.SourcePresent,
 			TagID:         in.TagID, MIMEType: mimeType, UnderNodeID: in.UnderNodeID, UnderPath: in.UnderPath,
@@ -551,18 +587,18 @@ func registerReadRoutes(api huma.API, d Deps) {
 				return nil, FromStoreError(err)
 			}
 		}
-		var hits []store.SearchHit
+		var hits []querystore.SearchHit
 		var truncated bool
 		var fuzzy *FuzzyReceipt
 		if in.Fuzzy {
-			var receipt store.FuzzyReceipt
+			var receipt querystore.FuzzyReceipt
 			hits, truncated, receipt, err = d.Store.SearchDiscoveryPage(ctx, in.Q, in.Limit, opts)
 			fuzzy = &FuzzyReceipt{Status: receipt.Status, Reasons: receipt.Reasons}
 		} else {
 			hits, truncated, err = d.Store.SearchPageWithOptions(ctx, in.Q, in.Limit, opts)
 		}
 		if err != nil {
-			if _, expressionError := errors.AsType[*query.ExpressionError](err); expressionError || errors.Is(err, store.ErrFuzzyQuery) {
+			if _, expressionError := errors.AsType[*query.ExpressionError](err); expressionError || errors.Is(err, querystore.ErrFuzzyQuery) {
 				return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 			}
 			return nil, FromStoreError(err)

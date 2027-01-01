@@ -20,7 +20,9 @@ import (
 	"golang.org/x/text/encoding/charmap"
 
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photoxml"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // maxPhotoSidecarBytes bounds each metadata packet an export reads or writes.
@@ -77,7 +79,7 @@ type photoPackets struct {
 	animated         bool
 }
 
-func photoExportMetadata(ctx context.Context, packets photoPackets, input store.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, pixels []byte) ([]byte, error) {
+func photoExportMetadata(ctx context.Context, packets photoPackets, input productionstore.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, pixels []byte) ([]byte, error) {
 	exif, packet := packets.exif, packets.xmp
 	if !receipt.Profile.IncludeMetadata {
 		exif, packet = nil, nil
@@ -223,7 +225,7 @@ func readPhotoIPTCKeywords(data []byte) ([]string, error) {
 		default:
 			return nil, invalid
 		}
-		if store.ValidatePhotoXMPText("keyword", keyword) != nil {
+		if vaultrecord.ValidatePhotoXMPText("keyword", keyword) != nil {
 			return nil, invalid
 		}
 		if keyword != "" && !seen[keyword] {
@@ -319,7 +321,13 @@ func photoSourcePackets(ctx context.Context, data []byte, metadata, retainKeywor
 		}
 		if fields, found := visualPreviewEXIF(payload); found {
 			result.orientation = fields.orientation
-			result.unsupportedColor = result.unsupportedColor || fields.colorSpace != 0 && fields.colorSpace != 1
+			switch fields.colorSpace {
+			case 0, 1:
+			case 0xffff:
+				result.unsupportedColor = result.unsupportedColor || fields.adobeRGB
+			default:
+				result.unsupportedColor = true
+			}
 		}
 		if metadata {
 			reader, ok := newExifReader(payload)
@@ -683,7 +691,7 @@ func readPhotoCompressedMetadata(source io.Reader) ([]byte, error) {
 }
 
 // Rebuilding only reachable directories removes GPS payloads and stale thumbnails.
-func rewritePhotoEXIF(data []byte, width, height int, removeGPS bool, authored store.PhotoAuthored, replaceKeywords bool) ([]byte, error) {
+func rewritePhotoEXIF(data []byte, width, height int, removeGPS bool, authored vaultrecord.PhotoAuthored, replaceKeywords bool) ([]byte, error) {
 	r, ok := newExifReader(data)
 	if !ok || r.format != "tiff" {
 		return nil, errors.New("malformed EXIF header")
@@ -706,7 +714,7 @@ func rewritePhotoEXIF(data []byte, width, height int, removeGPS bool, authored s
 				delete(entries, tag)
 				continue
 			}
-			if slices.Contains(photoEXIFRatingTags, tag) && authored.Confirmed&store.PhotoConfirmedRating != 0 || tag == 0x9c9e && replaceKeywords || slices.Contains(photoEXIFCaptionTags, tag) && authored.Confirmed&store.PhotoConfirmedCaption != 0 || slices.Contains(photoEXIFCreatorTags, tag) && authored.Confirmed&store.PhotoConfirmedCreator != 0 || tag == 0x8298 && authored.Confirmed&store.PhotoConfirmedCopyright != 0 {
+			if slices.Contains(photoEXIFRatingTags, tag) && authored.Confirmed&vaultrecord.PhotoConfirmedRating != 0 || tag == 0x9c9e && replaceKeywords || slices.Contains(photoEXIFCaptionTags, tag) && authored.Confirmed&vaultrecord.PhotoConfirmedCaption != 0 || slices.Contains(photoEXIFCreatorTags, tag) && authored.Confirmed&vaultrecord.PhotoConfirmedCreator != 0 || tag == 0x8298 && authored.Confirmed&vaultrecord.PhotoConfirmedCopyright != 0 {
 				delete(entries, tag)
 				continue
 			}
@@ -802,7 +810,7 @@ type photoXMPEncoder struct {
 func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 	switch t := token.(type) {
 	case xml.CharData:
-		if err := store.ValidatePhotoXMPText("XMP text", string(t)); err != nil {
+		if err := vaultrecord.ValidatePhotoXMPText("XMP text", string(t)); err != nil {
 			return err
 		}
 	case xml.StartElement:
@@ -811,12 +819,12 @@ func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 			namespaces = maps.Clone(w.frames[len(w.frames)-1].namespaces)
 		}
 		for _, attr := range t.Attr {
-			if err := store.ValidatePhotoXMPText("XMP text", attr.Value); err != nil {
+			if err := vaultrecord.ValidatePhotoXMPText("XMP text", attr.Value); err != nil {
 				return err
 			}
-			if attr.Name.Space == xmlNamespacePrefix {
+			if attr.Name.Space == photoxml.DeclarationPrefix {
 				namespaces[attr.Name.Local] = attr.Value
-			} else if attr.Name.Space == "" && attr.Name.Local == xmlNamespacePrefix {
+			} else if attr.Name.Space == "" && attr.Name.Local == photoxml.DeclarationPrefix {
 				namespaces[""] = attr.Value
 			}
 		}
@@ -847,7 +855,7 @@ func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 		original := t.Name
 		t.Name = qualify(t.Name, false)
 		for _, attr := range t.Attr {
-			if attr.Name.Space == xmlNamespacePrefix {
+			if attr.Name.Space == photoxml.DeclarationPrefix {
 				attr.Name = xml.Name{Local: "xmlns:" + attr.Name.Local}
 			} else {
 				attr.Name = qualify(attr.Name, true)
@@ -880,7 +888,7 @@ func (w *photoXMPEncoder) EncodeElement(value string, start xml.StartElement) er
 	return nil
 }
 
-func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, embedded []string) ([]byte, error) {
+func mergePhotoXMP(ctx context.Context, packet []byte, input productionstore.PhotoExportInput, receipt bundle.PhotoRenderReceipt, sourceOrientation int, embedded []string) ([]byte, error) {
 	if len(packet) == 0 && input.Authored.Confirmed == 0 && len(input.Keywords) == 0 && len(embedded) == 0 {
 		return nil, nil
 	}
@@ -898,7 +906,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 	plainSubject := xml.Name{Space: xmpDublinCoreNamespace, Local: "subject"}
 	plainSubjectAttrs := func(attrs []xml.Attr) bool {
 		for _, attr := range attrs {
-			if attr.Name.Space != xmlNamespacePrefix && attr.Name != (xml.Name{Local: xmlNamespacePrefix}) {
+			if attr.Name.Space != photoxml.DeclarationPrefix && attr.Name != (xml.Name{Local: photoxml.DeclarationPrefix}) {
 				return false
 			}
 		}
@@ -910,17 +918,17 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 		}
 		subjectText.Reset()
 	}
-	decoder := newPhotoXMLDecoder(packet)
+	decoder := photoxml.NewDecoder(packet)
 	var out bytes.Buffer
 	encoder := &photoXMPEncoder{encoder: xml.NewEncoder(&out)}
-	ratingConfirmed := input.Authored.Confirmed&store.PhotoConfirmedRating != 0
-	flagConfirmed := input.Authored.Confirmed&store.PhotoConfirmedFlag != 0
+	ratingConfirmed := input.Authored.Confirmed&vaultrecord.PhotoConfirmedRating != 0
+	flagConfirmed := input.Authored.Confirmed&vaultrecord.PhotoConfirmedFlag != 0
 	embeddedReject := false
 	saveFlag := func(value string) {
 		if !embeddedReject {
 			input.Authored.Flag = strings.TrimSpace(value)
 		}
-		input.Authored.Confirmed |= store.PhotoConfirmedFlag
+		input.Authored.Confirmed |= vaultrecord.PhotoConfirmedFlag
 	}
 	legacyReject := func(value string) bool {
 		flag, rating, valid := photoXMPFlag(value, input.Authored.Flag)
@@ -930,7 +938,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 		if ratingConfirmed && !flagConfirmed {
 			embeddedReject = true
 			input.Authored.Flag = flag
-			input.Authored.Confirmed |= store.PhotoConfirmedFlag
+			input.Authored.Confirmed |= vaultrecord.PhotoConfirmedFlag
 		}
 		return true
 	}
@@ -942,7 +950,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 		return n.Space == "http://ns.adobe.com/xmp/note/" && n.Local == "HasExtendedXMP"
 	}
 	remove := func(n xml.Name, photoProperty bool) bool {
-		if n.Space == xmlNamespacePrefix || n.Space == "" && n.Local == xmlNamespacePrefix {
+		if n.Space == photoxml.DeclarationPrefix || n.Space == "" && n.Local == photoxml.DeclarationPrefix {
 			return false
 		}
 		if receipt.Profile.RemoveGPS && strings.HasPrefix(strings.ToUpper(n.Local), "GPS") {
@@ -1167,7 +1175,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 				// The replacement is a plain RDF literal, so the old value's
 				// resource attributes and qualifiers no longer describe it.
 				t.Attr = slices.DeleteFunc(t.Attr, func(attr xml.Attr) bool {
-					return attr.Name.Space != xmlNamespacePrefix && attr.Name != (xml.Name{Local: xmlNamespacePrefix})
+					return attr.Name.Space != photoxml.DeclarationPrefix && attr.Name != (xml.Name{Local: photoxml.DeclarationPrefix})
 				})
 				if t.Name.Local == "Orientation" {
 					orientationDepth = depth
@@ -1304,7 +1312,7 @@ func writePhotoXMPProperty(encoder *photoXMPEncoder, space, name, value, collect
 	return encoder.EncodeToken(e.End())
 }
 
-func writePhotoAuthoredXMP(encoder *photoXMPEncoder, input store.PhotoExportInput, subject photoXMPSubject) error {
+func writePhotoAuthoredXMP(encoder *photoXMPEncoder, input productionstore.PhotoExportInput, subject photoXMPSubject) error {
 	if input.Authored.Confirmed == 0 && len(input.Keywords) == 0 {
 		return nil
 	}
@@ -1348,7 +1356,7 @@ func photoXMPKeywords(n xml.Name) bool {
 	return n.Space == xmpDublinCoreNamespace && n.Local == "subject" || photoXMPLightroomKeywords(n) && n.Local == "hierarchicalSubject" || n.Space == xmpPDFNamespace && n.Local == "Keywords"
 }
 
-func photoXMPConfirmed(n xml.Name, input store.PhotoExportInput) bool {
+func photoXMPConfirmed(n xml.Name, input productionstore.PhotoExportInput) bool {
 	if photoXMPKeywords(n) {
 		return len(input.Keywords) > 0
 	}

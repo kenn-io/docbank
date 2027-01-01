@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,8 +18,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/kit/mcptoolname"
 	"go.kenn.io/kit/mcptoolschema"
 )
@@ -42,8 +45,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 164_647
-	allWriteToolCatalogBudget = 262_730
+	defaultToolCatalogBudget  = 177_385
+	allWriteToolCatalogBudget = 275_576
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -155,7 +158,7 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 		"get_report_summary", "get_report_dates",
 		"get_export_status",
 		"get_vault_info", "list_changes", "list_documents", "answer_question", "search_documents", "find_conflicts", "get_document",
-		"list_document_versions", "find_documents_by_hash", "read_rendition_text", "get_processing_plan",
+		"list_collections", "list_collection_members", "list_document_provenance", "list_document_versions", "find_documents_by_hash", "resolve_rendition", "read_rendition_text", "get_processing_plan",
 		"get_processing_status", "get_processing_coverage", "get_package_import",
 		"get_package_preflight", "list_package_preflight_diagnostics",
 		"list_package_custodians", "find_people", "get_document_dates", "get_document_people", "get_person",
@@ -517,21 +520,22 @@ func TestExpectedDomainErrorsAreBoundedToolResults(t *testing.T) {
 		redaction string
 		message   string
 	}{
-		{name: "not found", err: store.ErrNotFound, code: "not_found"},
-		{name: "not directory", err: fmt.Errorf("private scope detail: %w", store.ErrNotDir),
+		{name: "not found", err: corestore.ErrNotFound, code: "not_found"},
+		{name: "unknown query reference", err: daemonProblem("unknown_query_reference"), code: "unknown_query_reference", message: "Correct the report request, query, profile, or scope."},
+		{name: "not directory", err: fmt.Errorf("private scope detail: %w", corestore.ErrNotDir),
 			code: "not_dir", redaction: "private scope detail", message: "The requested node is not a directory."},
 		{name: "daemon not directory", err: daemonProblem("not_dir"), code: "not_dir", message: "The requested node is not a directory."},
-		{name: "stale version", err: store.ErrProcessingSourceFenceStaleVersion, code: "stale_version"},
+		{name: "stale version", err: processingstore.ErrProcessingSourceFenceStaleVersion, code: "stale_version"},
 		{name: "consent", err: daemonconn.ErrProcessingConsent, code: "consent_required"},
-		{name: "cursor", err: store.ErrDocumentCursorExpired, code: "cursor_expired", message: "The cursor expired; restart the listing from the first page."},
+		{name: "cursor", err: corestore.ErrDocumentCursorExpired, code: "cursor_expired", message: "The cursor expired; restart the listing from the first page."},
 		{name: "daemon unavailable", err: fmt.Errorf("private daemon detail: %w", errDaemonUnavailable),
 			code: "daemon_unavailable", redaction: "private daemon detail"},
-		{name: "invalid cursor", err: fmt.Errorf("private cursor detail: %w", store.ErrInvalidDocumentCursor),
+		{name: "invalid cursor", err: fmt.Errorf("private cursor detail: %w", corestore.ErrInvalidDocumentCursor),
 			code: "invalid_document_cursor", redaction: "private cursor detail"},
 		{name: "scope", err: &daemonconn.SourceFenceScopeTooLargeError{ObservedScopeCount: 4097}, code: "scope_too_large"},
-		{name: "Bates reservation conflict", err: store.ErrBatesReservationConflict, code: "bates_reservation_conflict"},
-		{name: "Bates page mismatch", err: store.ErrBatesPageCountMismatch, code: "bates_page_count_mismatch"},
-		{name: "Bates overflow", err: store.ErrBatesOverflow, code: "bates_overflow"},
+		{name: "Bates reservation conflict", err: productionstore.ErrBatesReservationConflict, code: "bates_reservation_conflict"},
+		{name: "Bates page mismatch", err: productionstore.ErrBatesPageCountMismatch, code: "bates_page_count_mismatch"},
+		{name: "Bates overflow", err: productionstore.ErrBatesOverflow, code: "bates_overflow"},
 		{name: "stale revision", err: daemonProblem("stale_revision"), code: "stale_revision"},
 		{name: "audit mutation", err: daemonProblem("audit_mutation_unsupported"), code: "audit_mutation_unsupported"},
 	}
@@ -782,4 +786,47 @@ func callToolWire(t *testing.T, name string, arguments map[string]any) []byte {
 
 func daemonProblem(code string) error {
 	return &daemonBoundaryError{message: errors.New("daemon problem"), facts: daemonconn.ProblemFacts{Code: code}}
+}
+
+func TestRenditionReferenceSchemas(t *testing.T) {
+	tools := catalogMap(toolCatalog(ServerOptions{}))
+	resolve := tools["resolve_rendition"].InputSchema
+	hash := strings.Repeat("a", 64)
+	version := "22222222-2222-4222-8222-222222222222"
+	assertSchemaAccepts(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0})
+	assertSchemaAccepts(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version})
+	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash})
+	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0, "node_id": 1})
+	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "after_node_id": 1})
+	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "limit": 1})
+}
+
+func TestImportReadSchemas(t *testing.T) {
+	tools := catalogMap(toolCatalog(ServerOptions{}))
+	for _, tc := range []struct {
+		name    string
+		valid   map[string]any
+		missing map[string]any
+	}{
+		{"list_collections", map[string]any{}, map[string]any{"limit": 251}},
+		{"list_collection_members", map[string]any{"collection_id": testVersionID}, map[string]any{"collection_id": "bad"}},
+		{"list_document_provenance", map[string]any{"node_id": 7}, map[string]any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSchemaAccepts(t, tools[tc.name].InputSchema, tc.valid)
+			assertSchemaRejects(t, tools[tc.name].InputSchema, tc.missing)
+			assertSchemaRejects(t, tools[tc.name].InputSchema, map[string]any{"limit": -1})
+		})
+	}
+}
+
+func TestEveryRegisteredToolIsNamedInTheGuide(t *testing.T) {
+	page, err := os.ReadFile("../../docs/usage/mcp.md")
+	require.NoError(t, err)
+	for _, tool := range toolCatalog(ServerOptions{
+		AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true,
+		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
+	}) {
+		assert.Contains(t, string(page), "`"+tool.Name+"`")
+	}
 }

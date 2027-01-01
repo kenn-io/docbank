@@ -20,10 +20,11 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/retrieval"
-	"go.kenn.io/docbank/internal/store"
 )
 
 type questionOutageProvider struct {
@@ -51,11 +52,11 @@ func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "notes.txt", written.Hash, written.Size, "text/plain",
-		store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created})
+		corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created})
 	require.NoError(t, err)
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: written.Hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "The observatory opens at noon.",
+		Status: processingstore.ExtractionOK, Text: "The observatory opens at noon.",
 	}))
 	profile := newSearchTestEmbeddingProfile(t, f, document.EmbeddingInputOriginalFile, true)
 	name := "local-text"
@@ -70,13 +71,7 @@ func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	server := newSearchProcessingServer(t, f, service)
 	output := exportCall(t, server, "answer_question", map[string]any{"question": "observatory"})
 	require.Equal(t, "ANSWERED", output["status"])
 	passages, ok := output["passages"].([]any)
@@ -103,9 +98,9 @@ func (p consentDeniedReranker) Rerank(context.Context, retrieval.RerankingReques
 func TestAnswerQuestionRerankRevokedConsent(t *testing.T) {
 	f := newNativeExportFixture(t)
 	member := f.addFile(t, "notes.txt", "The observatory opens at noon.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "The observatory opens at noon.",
+		Status: processingstore.ExtractionOK, Text: "The observatory opens at noon.",
 	}))
 	name, profile, err := processing.NewSuppliedMediaProfile(f.catalog, f.blobs, "test:operator")
 	require.NoError(t, err)
@@ -132,13 +127,7 @@ func TestAnswerQuestionRerankRevokedConsent(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	server := newSearchProcessingServer(t, f, service)
 	output := exportCall(t, server, "answer_question", map[string]any{"question": "observatory", "rerank": true})
 	reranking := schemaMap(t, schemaMap(t, output["receipt"])["reranking"])
 	require.Equal(t, "degraded", reranking["outcome"])
@@ -434,9 +423,9 @@ func TestAnswerQuestionRejectsBlankQuestionTransport(t *testing.T) {
 func TestAnswerQuestionRealDaemonEvidence(t *testing.T) {
 	f := newNativeExportFixture(t)
 	member := f.addFile(t, "notes.txt", "The observatory opens at noon.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "The observatory opens at noon.",
+		Status: processingstore.ExtractionOK, Text: "The observatory opens at noon.",
 	}))
 	server, _, _ := newProcessingDocumentServer(t, f)
 	output := exportCall(t, server, "answer_question", map[string]any{"question": "observatory"})
@@ -537,8 +526,8 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 	var members []bundle.Member
 	for _, name := range []string{"lease-a.txt", "lease-b.txt", "lease-c.txt"} {
 		member := f.addFile(t, name, "renewal "+name)
-		require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: member.SHA256,
-			Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "renewal " + name}))
+		require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{BlobHash: member.SHA256,
+			Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "renewal " + name}))
 		members = append(members, member)
 	}
 	name, profile, err := processing.NewSuppliedMediaProfile(f.catalog, f.blobs, "test:operator")
@@ -562,13 +551,7 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.GrantConsent(t.Context(), processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	server := newSearchProcessingServer(t, f, service)
 	args := map[string]any{"query": "renewal", "mode": "lexical", "profile": name, "filters": map[string]any{}, "rerank": true}
 	search := func() []any {
 		hits, ok := exportCall(t, server, "search_documents", args)["results"].([]any)
@@ -576,7 +559,7 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 		require.Len(t, hits, 3)
 		return hits
 	}
-	node := func(hit any) store.Node {
+	node := func(hit any) corestore.Node {
 		id, ok := schemaMap(t, hit)["node_id"].(float64)
 		require.True(t, ok)
 		found, err := f.catalog.NodeByID(t.Context(), int64(id))

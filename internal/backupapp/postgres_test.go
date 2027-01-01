@@ -42,11 +42,9 @@ func TestBackupAuditedHistoryPostgres(t *testing.T) {
 }
 func TestBackupMissingContentPostgres(t *testing.T) {
 	fixture := postgresArchiveFixture(t)
-	node, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 	require.NoError(t, os.Remove(filepath.Join(fixture.root, "blobs", node.BlobHash[:2], node.BlobHash)))
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	manifest, err := backupapp.Create(t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	require.ErrorContains(t, err, node.BlobHash)
 	require.Nil(t, manifest)

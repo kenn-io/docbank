@@ -13,8 +13,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/home"
 )
 
 var (
@@ -30,6 +31,8 @@ type getReceipt struct {
 	Size      int64  `json:"size"`
 	Output    string `json:"output"`
 }
+
+var getVault vaultFlags
 
 var getCmd = &cobra.Command{
 	Example: `  docbank document get id:12 ./invoice.pdf
@@ -63,7 +66,7 @@ func runGet(cmd *cobra.Command, rawSelector, rawOutput string) (retErr error) {
 			return err
 		}
 	}
-	c, err := daemonconn.Ensure(cmd.Context())
+	c, err := getVault.connect(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -102,7 +105,7 @@ func runGet(cmd *cobra.Command, rawSelector, rawOutput string) (retErr error) {
 		return err
 	}
 	if node.Kind != "file" {
-		return fmt.Errorf("%q: %w", rawSelector, store.ErrNotFile)
+		return fmt.Errorf("%q: %w", rawSelector, corestore.ErrNotFile)
 	}
 	stream, err := c.VersionContent(cmd.Context(), node.CurrentVersionID)
 	if err != nil {
@@ -212,7 +215,13 @@ func prepareDestination(label, raw string, overwrite bool, existsHint string) (s
 		return "", usageError(fmt.Errorf("%s %s is not valid UTF-8",
 			label, strconv.QuoteToASCII(raw)))
 	}
-	abs, err := filepath.Abs(raw)
+	// Abs cleans trailing separators and "/.", which can turn a directory
+	// request into a file creation or an unintended overwrite.
+	if _, name := filepath.Split(raw); name == "" || name == "." || name == ".." {
+		return "", usageError(fmt.Errorf("%s %s must include a filename",
+			label, strconv.Quote(raw)))
+	}
+	abs, err := home.AbsolutePath(raw)
 	if err != nil {
 		return "", fmt.Errorf("resolving %s %q: %w", label, raw, err)
 	}
@@ -260,5 +269,6 @@ func init() {
 		"print JSON to stdout (progress suppressed)")
 	getCmd.Flags().StringVar(&getProgress, "progress", "auto",
 		"progress output mode: auto, bar, or plain (suppressed by --json)")
+	getVault.register(getCmd)
 	registerGroupedCommand(documentCmd, getCmd, "get")
 }

@@ -5,18 +5,16 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestSearchPhotosDropsHitRemovedBeforeAssetLookup(t *testing.T) {
 	t.Parallel()
 	x := newPhotoSearchFixture(t)
 	f := x.f
-	other, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "sunset-other.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-	require.NoError(t, err)
-	asset, err := f.catalog.PhotoAssetForNode(t.Context(), other.ID)
-	require.NoError(t, err)
+	other := mustFile(t, f.catalog, f.catalog.RootID(), "sunset-other.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
+	asset := mustAssetOf(t, f.catalog, other.ID)
 	removed := false
 	lookup := func(ctx context.Context, nodeIDs []int64, collapseDuplicates bool) (map[int64]string, error) {
 		require.Contains(t, nodeIDs, f.node.ID)
@@ -29,7 +27,7 @@ func TestSearchPhotosDropsHitRemovedBeforeAssetLookup(t *testing.T) {
 		removed = true
 		return f.catalog.PhotoAssetIDsForNodes(ctx, nodeIDs, collapseDuplicates)
 	}
-	ranked, err := x.service.searchPhotosWithAssetLookup(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "hybrid", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}, lookup)
+	ranked, err := x.service.searchPhotosWithAssetLookup(t.Context(), photostore.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "hybrid", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}, lookup)
 	require.True(t, removed)
 	require.NoError(t, err)
 	require.Empty(t, ranked.FallbackReason)

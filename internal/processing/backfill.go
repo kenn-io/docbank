@@ -7,8 +7,9 @@ import (
 	"log/slog"
 	"time"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const (
@@ -35,6 +36,8 @@ type Backfill[T any] struct {
 	// IdleDelay is the first wait after an empty scan; it doubles up to ten
 	// seconds while the scan stays empty unless MaxIdleDelay is set.
 	IdleDelay time.Duration
+	// Wake interrupts an empty scan wait when new targets arrive.
+	Wake <-chan struct{}
 	// MaxIdleDelay caps the empty-scan wait; zero defaults to ten seconds.
 	MaxIdleDelay time.Duration
 	// DrainOnce makes Run return nil once a scan finds nothing to do and no
@@ -64,7 +67,7 @@ type Backfill[T any] struct {
 	Now func() time.Time
 	// Control supplies pause and concurrency settings; nil means unpaused with
 	// concurrency 1.
-	Control func(context.Context) (store.LaneControl, error)
+	Control func(context.Context) (processingstore.LaneControl, error)
 }
 
 // Run executes the backfill until ctx ends, or until the scan drains when
@@ -87,6 +90,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 	passFound := false
 	passSucceeded := false
 	var settled bool
+	var lastScan time.Time
 	var revision, settledRevision uint64
 	for {
 		if !b.DrainOnce && b.WriteRevision != nil && cursor == "" {
@@ -131,11 +135,21 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			// Only a completed scan reports no work to Settle. Targets in retry
 			// backoff become ready only with time.
 			jobs.ReportRetryPending(ctx, len(retries) > 0)
-			if err := jobs.Idle(ctx, retries.waitDelay(b.now(), idleDelay), passFound); err != nil {
-				return err
+			// Batch arrivals for one idle delay after a wake.
+			wake := b.Wake
+			delay := retries.waitDelay(b.now(), idleDelay)
+			if remaining := b.IdleDelay - time.Since(lastScan); wake != nil && remaining > 0 {
+				delay = min(delay, remaining)
+				wake = nil
 			}
-			passFound = false
-			passSucceeded = false
+			wait := jobs.IdleUntil(ctx, delay, passFound, wake)
+			if wait.Err != nil {
+				return wait.Err
+			}
+			if wait.Woke {
+				lastScan = time.Now()
+			}
+			passFound, passSucceeded = false, false
 			idleDelay = min(idleDelay*2, maxIdleDelay)
 			continue
 		}
@@ -266,13 +280,13 @@ func (b *Backfill[T]) processPage(
 
 // control reports the lane settings; a Backfill without Control runs one
 // target at a time and never pauses.
-func (b *Backfill[T]) control(ctx context.Context) (store.LaneControl, error) {
+func (b *Backfill[T]) control(ctx context.Context) (processingstore.LaneControl, error) {
 	if b.Control == nil {
-		return store.LaneControl{Concurrency: 1}, nil
+		return processingstore.LaneControl{Concurrency: 1}, nil
 	}
 	control, err := b.Control(ctx)
 	if err != nil {
-		return store.LaneControl{}, fmt.Errorf("%w: %w", errBackfillControl, err)
+		return processingstore.LaneControl{}, fmt.Errorf("%w: %w", errBackfillControl, err)
 	}
 	return control, nil
 }
@@ -296,7 +310,7 @@ func (b *Backfill[T]) mutate(ctx context.Context, fn func() error) error {
 
 func (b *Backfill[T]) now() time.Time {
 	if b.Now == nil {
-		return store.Now().UTC()
+		return corestore.Now().UTC()
 	}
 	return b.Now()
 }

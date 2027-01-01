@@ -5,6 +5,8 @@ package blob
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gabriel-vasile/mimetype"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 )
@@ -60,6 +63,9 @@ type Store struct {
 	coordinator *packstore.Coordinator
 	compression packstore.LooseCompressionOptions
 	registry    *Registry
+	// objects holds primary content when it is not on the local disk. The
+	// local writer, primary backend, and maintainer are then nil.
+	objects *objectPrimary
 
 	locationLocksMu sync.Mutex
 	locationLocks   map[string]*locationLock
@@ -109,6 +115,9 @@ func (s *Store) releaseLocationRef(key string, lock *locationLock) {
 
 // ReadBackend returns one runtime-bound physical backend by stable store ID.
 func (s *Store) ReadBackend(id packstore.StoreID) (packstore.ReadBackend, bool) {
+	if catalog, ok := s.catalog.(primaryLocationCatalog); ok && s.objects != nil && id == catalog.PrimaryStoreID() {
+		return s.objects, true
+	}
 	if catalog, ok := s.catalog.(primaryLocationCatalog); ok &&
 		id == catalog.PrimaryStoreID() && s.readBackend != nil {
 		// The built-in primary has implicit vault ownership rather than an
@@ -223,6 +232,8 @@ type Options struct {
 	// Registry supplies daemon-loaded secondary bindings. Nil preserves the
 	// embedded single-primary default.
 	Registry *Registry
+	// Objects holds primary content outside the local disk when set.
+	Objects Objects
 }
 
 // ManagedOptions returns the standalone daemon's physical storage policy.
@@ -374,7 +385,7 @@ func newWithOptions(
 		if ownershipErr != nil {
 			_ = readBackend.Close()
 			_ = maintainer.Close()
-			return nil, fmt.Errorf("attaching primary filesystem backend: %w", ownershipErr)
+			return nil, fmt.Errorf("attaching primary filesystem backend: %w", ExplainDriveFormat(ownershipErr))
 		}
 		reader, err = packstore.NewMultiStore(
 			orderedResolver{
@@ -499,6 +510,10 @@ func validHash(hash string) bool {
 	return err == nil
 }
 
+// UsesObjects reports whether primary content is in an object store. Physical
+// maintenance of local files is then unavailable, and Maintainer returns nil.
+func (s *Store) UsesObjects() bool { return s.objects != nil }
+
 // Maintainer returns the shared physical lifecycle engine.
 func (s *Store) Maintainer() *packstore.Maintainer { return s.maintainer }
 
@@ -509,6 +524,9 @@ func (s *Store) Maintainer() *packstore.Maintainer { return s.maintainer }
 func (s *Store) RepackWithCatalog(
 	ctx context.Context, catalog packstore.Catalog, opts packstore.RepackOptions,
 ) (stats packstore.RepackStats, retErr error) {
+	if s.objects != nil {
+		return stats, ErrObjectStorageUnsupported
+	}
 	deferred := &deferredRetirementCatalog{Catalog: catalog}
 	maintainer, err := packstore.NewMaintainer(deferred, s.layout, packstore.MaintainerOptions{
 		Coordinator: s.coordinator,
@@ -619,6 +637,9 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	if err := ctx.Err(); err != nil {
 		return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 	}
+	if s.objects != nil {
+		return s.objects.write(ctx, s.tmpDir(), r)
+	}
 	opts := packstore.WriteOptions{
 		Durability:  packstore.DurablePublication,
 		Dedup:       packstore.VerifyTypeAndSize,
@@ -630,13 +651,20 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	const readAheadBytes = 64 << 10
 	buffered := bufio.NewReaderSize(contextReader{ctx: ctx, reader: r}, readAheadBytes)
 	head, err := buffered.Peek(readAheadBytes)
-	switch err {
-	case nil:
-		r = buffered
-	case io.EOF: //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
-		if int64(len(head)) < opts.Compression.MinBytes {
+	if err != nil && err != io.EOF { //nolint:errorlint // Match io.Copy: a wrapped EOF is a failure.
+		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
+	}
+	complete := len(head) < readAheadBytes
+	if complete && int64(len(head)) < opts.Compression.MinBytes {
+		opts.Compression.Enabled = false
+	} else if opts.Compression.Enabled {
+		// Avoid staging videos and ZIPs twice.
+		kind := mimetype.Detect(head)
+		if strings.HasPrefix(kind.String(), "video/") || kind.Is("application/zip") {
 			opts.Compression.Enabled = false
 		}
+	}
+	if complete {
 		result, err := s.loose.WriteBytes(ctx, head, opts)
 		if err != nil {
 			return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
@@ -644,12 +672,10 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 		receipt := writeReceipt(result)
 		receipt.MD5 = md5Bytes(head)
 		return receipt, nil
-	default:
-		return WriteReceipt{}, fmt.Errorf("reading blob prefix: %w", err)
 	}
 
 	auxiliary := NewMD5Digest()
-	result, err := s.loose.Write(ctx, io.TeeReader(r, auxiliary), opts)
+	result, err := s.loose.Write(ctx, io.TeeReader(buffered, auxiliary), opts)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 	}
@@ -709,6 +735,9 @@ func (s *Store) repairContext(
 	ctx context.Context, hash string, size int64, trusted io.Reader,
 	compression packstore.LooseCompressionOptions,
 ) (WriteReceipt, error) {
+	if s.objects != nil {
+		return WriteReceipt{}, ErrObjectStorageUnsupported
+	}
 	parsed, err := packstore.ParseHash(hash)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
@@ -759,6 +788,54 @@ func (s *Store) OpenSeekableContext(
 	return reader, size, nil
 }
 
+// VerifySeekableSource hashes the complete logical content before random access.
+func VerifySeekableSource(ctx context.Context, reader io.ReadSeeker, expectedSHA256 string, expectedSize int64) error {
+	if _, err := reader.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seeking to start: %w", err)
+	}
+	hasher := sha256.New()
+	buffer := make([]byte, 128<<10)
+	var read int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := reader.Read(buffer)
+		if n > 0 {
+			read += int64(n)
+			_, _ = hasher.Write(buffer[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrNoProgress
+		}
+	}
+	if read != expectedSize {
+		return fmt.Errorf("length changed: catalog=%d read=%d", expectedSize, read)
+	}
+	if actual := hex.EncodeToString(hasher.Sum(nil)); actual != expectedSHA256 {
+		return fmt.Errorf("SHA-256 changed: expected=%s actual=%s", expectedSHA256, actual)
+	}
+	return nil
+}
+
+// SeekReaderAt adapts a seekable source for sequential calls to ReadAt.
+type SeekReaderAt struct {
+	Seeker io.ReadSeeker
+}
+
+func (r *SeekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
+	if _, err := r.Seeker.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.ReadFull(r.Seeker, target)
+}
+
 // OpenStreamContext returns catalog-authorized loose or packed content without
 // buffering the complete object. The bytes become authoritative only after
 // terminal EOF or a successful Verify call; an early Close reports incomplete
@@ -796,6 +873,12 @@ func (s *Store) VerifyLocation(
 			"%w: store %s is not available",
 			packstore.ErrStoreUnavailable, location.StoreID,
 		)
+	}
+	if objects, ok := backend.(*objectPrimary); ok && location.Loose != nil {
+		// Reads stop at the recorded size, so they never see bytes after it.
+		if err := objects.check(ctx, parsed, location.Loose.LogicalSize); err != nil {
+			return 0, err
+		}
 	}
 	var stream packstore.VerifiedReadCloser
 	var logicalSize int64
@@ -842,12 +925,29 @@ func (s *Store) Exists(ctx context.Context, hash string) (bool, error) {
 	return false, err
 }
 
+// HasLoose reports, without syncing, whether bytes this process wrote are still
+// loose. Local maintenance can remove or pack them. Nothing removes content from
+// an object store, so there they always are.
+func (s *Store) HasLoose(hash string, size int64) (bool, error) {
+	if s.objects != nil {
+		return true, nil
+	}
+	_, found, err := s.loose.Verify(packstore.Hash(hash), size, packstore.VerifyTypeAndSize, packstore.AtomicPublication)
+	if err != nil {
+		return false, fmt.Errorf("checking loose blob %s: %w", hash, err)
+	}
+	return found, nil
+}
+
 // Remove deletes the canonical loose copy durably. Packed authority, if any,
 // remains until the application removes its catalog mapping transactionally.
 func (s *Store) Remove(hash string) error {
 	parsed, err := packstore.ParseHash(hash)
 	if err != nil {
 		return fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
+	}
+	if s.objects != nil {
+		return ErrObjectStorageUnsupported
 	}
 	if err := s.loose.Remove(parsed, packstore.DurableRemoval); err != nil {
 		return fmt.Errorf("removing blob %s: %w", hash, err)
@@ -861,6 +961,9 @@ func (s *Store) RemoveIfExists(hash string) (int, error) {
 	parsed, err := packstore.ParseHash(hash)
 	if err != nil {
 		return 0, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
+	}
+	if s.objects != nil {
+		return 0, ErrObjectStorageUnsupported
 	}
 	present := 0
 	for _, path := range []string{s.layout.LoosePath(parsed), s.layout.CompressedLoosePath(parsed)} {
@@ -893,6 +996,9 @@ type LooseInventory struct {
 func (s *Store) ListDetailed(ctx context.Context) (map[string]LooseInventory, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if s.objects != nil {
+		return s.objects.list(ctx)
 	}
 	shards, err := os.ReadDir(s.dir)
 	if err != nil {

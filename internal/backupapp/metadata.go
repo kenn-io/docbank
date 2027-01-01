@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/kit/backup"
 
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -66,7 +67,7 @@ func backupTableExists(ctx context.Context, q rowQuerier, postgres bool, name st
 
 func computeDerivativeAuthorityStats(ctx context.Context, q rowQuerier, postgres bool) (*DerivativeAuthorityStats, bool, error) {
 	classes := make(map[string]*derivativeClassAccumulator)
-	roleOrder := store.PersistedRenditionArtifactRoles()
+	roleOrder := processingstore.PersistedRenditionArtifactRoles()
 	get := func(classification, class string) *derivativeClassAccumulator {
 		item := classes[class]
 		if item != nil {

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestPhotoHiddenCookiesIsolateLoopbackDaemons(t *testing.T) {
@@ -37,7 +37,7 @@ func TestPhotoHiddenCookiesIsolateLoopbackDaemons(t *testing.T) {
 		request.Header.Set("X-Api-Key", testAPIKey)
 		response, err := client.Do(request)
 		require.NoError(t, err)
-		var state store.PhotoHiddenState
+		var state photostore.PhotoHiddenState
 		err = json.UnmarshalRead(response.Body, &state)
 		require.NoError(t, response.Body.Close())
 		require.NoError(t, err)
@@ -50,10 +50,7 @@ func TestPhotoHiddenHTTPAndClient(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic JPEG"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "private.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "private.jpg", "synthetic JPEG", "image/jpeg")
 	storedAsset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	connection := daemonconn.New(ts.URL, testAPIKey)
@@ -92,10 +89,7 @@ func TestPhotoHiddenPreviewChecksBeforeETag(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic source JPEG"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "hidden.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "hidden.jpg", "synthetic source JPEG", "image/jpeg")
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	generation, data, _ := publishTestPhotoPreview(t, s, node)
@@ -144,7 +138,7 @@ func TestPhotoHiddenBrowserAllowlistAndCookie(t *testing.T) {
 	require.True(t, cookies[0].HttpOnly)
 	require.Equal(t, http.SameSiteStrictMode, cookies[0].SameSite)
 	require.False(t, cookies[0].Secure)
-	unlocked := store.WithPhotoHiddenToken(t.Context(), cookies[0].Value)
+	unlocked := photostore.WithPhotoHiddenToken(t.Context(), cookies[0].Value)
 	state, err := s.PhotoHiddenState(unlocked)
 	require.NoError(t, err)
 	require.NotNil(t, state.ExpiresAt)
@@ -181,7 +175,7 @@ func TestPhotoHiddenLockDuringMaintenance(t *testing.T) {
 	require.ErrorIs(t, err, daemonconn.ErrMaintenanceBusy)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/hidden/lock", map[string]string{"Cookie": cookie}, map[string]string{})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	state, err := s.PhotoHiddenState(store.WithPhotoHiddenToken(ctx, strings.SplitN(cookie, "=", 2)[1]))
+	state, err := s.PhotoHiddenState(photostore.WithPhotoHiddenToken(ctx, strings.SplitN(cookie, "=", 2)[1]))
 	require.NoError(t, err)
 	require.Nil(t, state.ExpiresAt)
 }

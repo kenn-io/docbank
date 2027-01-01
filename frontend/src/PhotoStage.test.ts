@@ -22,14 +22,6 @@ it.each([
 ])(
   "refreshes a stale preview and checks whether the asset was removed: %j",
   async ({ removed, changed }) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-current");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     Object.defineProperty(HTMLImageElement.prototype, "decode", {
@@ -90,14 +82,6 @@ it.each([
 );
 
 it("keeps the large preview when a replaced row loads while zoomed to 1:1", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.spyOn(URL, "createObjectURL").mockImplementation(
     (blob) => `blob:${(blob as Blob & { id: string }).id}`,
   );

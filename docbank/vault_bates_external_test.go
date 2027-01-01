@@ -18,7 +18,8 @@ import (
 	"go.kenn.io/docbank/docbank"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/sqlite"
 )
 
@@ -26,9 +27,7 @@ func TestEmbeddedBatesPlanningAndReservationAPI(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		vaultRoot := t.TempDir()
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: vaultRoot})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: vaultRoot})
 
 		root := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "VOL001", "DATA"), 0o700))
@@ -89,7 +88,7 @@ func TestEmbeddedBatesPlanningAndReservationAPI(t *testing.T) {
 		require.NoError(t, err)
 		frameJSON, frameChecksum, err := document.MarshalPageFrameV1(frame)
 		require.NoError(t, err)
-		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(vaultRoot, "docbank.db"),
+		db, err := corestore.DefaultSQLiteDriver().Open(filepath.Join(vaultRoot, "docbank.db"),
 			sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 		require.NoError(t, err)
 		_, err = db.ExecContext(t.Context(), `INSERT INTO page_documents(version_id,canonical_json,checksum) VALUES(?,?,?)`,
@@ -103,7 +102,7 @@ func TestEmbeddedBatesPlanningAndReservationAPI(t *testing.T) {
 		var frozenJSON []byte
 		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT canonical_json FROM collection_snapshot_members
 			WHERE snapshot_id=? AND occurrence_id=?`, packages.Items[0].SnapshotID, members.Items[0].OccurrenceID).Scan(&frozenJSON))
-		frozen, err := canonical.Decode[store.CollectionSnapshotMember](frozenJSON)
+		frozen, err := canonical.Decode[querystore.CollectionSnapshotMember](frozenJSON)
 		require.NoError(t, err)
 		frozen.SelectedPDFSHA256, frozen.SourcePageCount, frozen.SelectedSourcePages = source.SHA256, 1, []int{1}
 		frozenJSON, err = canonical.Marshal(frozen)

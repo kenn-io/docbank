@@ -218,31 +218,37 @@
   ondblclickcapture={dropStrayDoubleClick}
   {@attach panZoom}
 >
-  {#if regionMode && (!minimumRegionDrag || ready)}<button
+  {#if regionMode && (!minimumRegionDrag || ready)}
+    <button
       type="button"
       class="region-keyboard"
       aria-label={regionLabel ?? `Position closeup on ${name}`}
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Escape"
       onkeydown={regionKey}
       onclick={confirmRegion}
-    ></button>{/if}
-  {#if keyboardRegion}<span
+    ></button>
+  {/if}
+  {#if keyboardRegion}
+    <span
       class="keyboard-region"
       aria-hidden="true"
       style:left={`${keyboardRegion.left}px`}
       style:top={`${keyboardRegion.top}px`}
       style:width={`${keyboardRegion.width}px`}
       style:height={`${keyboardRegion.height}px`}
-    ></span>{/if}
+    ></span>
+  {/if}
   <div
     class="pan"
     {@attach (element) =>
       observePhotoSize(element, (w, h) => {
         width = w;
         height = h;
-      })}
+      })
+    }
   >
-    {#if url}<img
+    {#if url}
+      <img
         src={url}
         alt={name}
         style={photoRotationStyle(rotation, width, height)}
@@ -253,7 +259,10 @@
           if (naturalWidth && naturalHeight) decodedURL = url;
         }}
         onerror={() => (decodedURL = "")}
-      />{:else}<span>{unavailable ? "No preview" : "Loading preview…"}</span>{/if}
+      />
+    {:else}
+      <span>{unavailable ? "No preview" : "Loading preview…"}</span>
+    {/if}
     {#if url && geometry}
       <div
         class="face-layer"

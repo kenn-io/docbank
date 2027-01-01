@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/emailmime"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // Separator layouts and explicit From-line dialect handling are narrowly
@@ -52,6 +52,7 @@ type Message struct {
 	RawSHA256 string                 `json:"raw_sha256"`
 	EMLSHA256 string                 `json:"eml_sha256"`
 	EMLSize   int64                  `json:"eml_size"`
+	Note      string                 `json:"-"`
 	Rejection string                 `json:"rejection,omitempty"`
 	EML       *emailmime.SourceSpool `json:"-"`
 }
@@ -79,7 +80,7 @@ func NewScanner(r io.Reader, dialect, spool string, limit int64) (*Scanner, erro
 		dialect = "mboxrd"
 	}
 	if (dialect != "mboxrd" && dialect != "mboxo") || limit <= 0 || limit > 128<<20 {
-		return nil, store.ErrMailboxInvalid
+		return nil, productionstore.ErrMailboxInvalid
 	}
 	return &Scanner{r: bufio.NewReaderSize(r, 64<<10), dialect: dialect, spool: spool, limit: limit}, nil
 }
@@ -97,17 +98,20 @@ func (s *Scanner) Next(ctx context.Context) (_ *Message, retErr error) {
 		if errors.Is(err, io.EOF) && len(line) == 0 {
 			s.eof = true
 			if s.sequence == 0 {
-				return nil, store.ErrMailboxInvalid
+				return nil, productionstore.ErrMailboxInvalid
 			}
 			return nil, io.EOF
 		}
 		if (err != nil && !errors.Is(err, io.EOF)) || !validSeparator(line) {
-			return nil, store.ErrMailboxInvalid
+			return nil, productionstore.ErrMailboxInvalid
 		}
 		sep = bytes.Clone(line)
 	}
 	s.sequence++
-	m := &Message{Sequence: s.sequence, Start: start, Separator: string(sep)}
+	m := &Message{Sequence: s.sequence, Start: start, Separator: strings.ToValidUTF8(string(sep), "?")}
+	if m.Separator != string(sep) {
+		m.Note = "the From line before this message has unreadable bytes, shown as ?"
+	}
 	var err error
 	m.EML, err = emailmime.NewSourceSpool(s.spool)
 	if err != nil {

@@ -5,8 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
 )
 
 func registerTimelineRoutes(api huma.API, d Deps, g *gate) {
@@ -18,11 +17,11 @@ func registerTimelineRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body TimelineRebuildRequest
 	}) (*buildOutput, error) {
-		var build store.DocumentEventBuild
+		var build peoplestore.DocumentEventBuild
 		err := g.MutateContext(ctx, func() error {
 			var err error
 			build, err = d.Store.StartDocumentEventRebuild(
-				ctx, in.Body.OperationID, store.DocumentEventRebuildRequestSHA256,
+				ctx, in.Body.OperationID, peoplestore.DocumentEventRebuildRequestSHA256,
 			)
 			return err
 		})
@@ -58,7 +57,7 @@ func registerTimelineRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func timelineBuildAPI(build store.DocumentEventBuild) TimelineBuild {
+func timelineBuildAPI(build peoplestore.DocumentEventBuild) TimelineBuild {
 	return TimelineBuild{
 		OperationID: build.OperationID, State: build.State,
 		DeriverFingerprint: build.DeriverFingerprint, TargetEpoch: build.TargetEpoch,
@@ -68,7 +67,7 @@ func timelineBuildAPI(build store.DocumentEventBuild) TimelineBuild {
 	}
 }
 
-func documentEventCoverageAPI(coverage store.DocumentEventCoverage) DocumentEventCoverage {
+func documentEventCoverageAPI(coverage peoplestore.DocumentEventCoverage) DocumentEventCoverage {
 	return DocumentEventCoverage{
 		Selected: coverage.Selected, Indexed: coverage.Indexed, Pending: coverage.Pending,
 		Failed: coverage.Failed, Unavailable: coverage.Unavailable,

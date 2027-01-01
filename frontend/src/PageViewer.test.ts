@@ -10,7 +10,6 @@ import type { SelectedSource } from "./selectedSource.js";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -36,7 +35,6 @@ const empty = {
   runtime_available: true,
   inventory: { source: binding.source, page_count: 0, frames: [], images: [], recipes: [] },
 };
-const response = (v: unknown) => new Response(JSON.stringify(v));
 function job(id: string, state = "queued") {
   const request = { ...binding, pages: [1], dpi: 144, runtime_fingerprint: "c".repeat(64) };
   const canonical = JSON.stringify(request, (_k, value) =>
@@ -63,16 +61,16 @@ it("reads missing inventory without rendering until the explicit action, and own
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     paths.push(path);
-    if (path.endsWith("inventory")) return response(empty);
+    if (path.endsWith("inventory")) return Response.json(empty);
     if (path.endsWith("/jobs")) {
       const body = JSON.parse(String(init?.body));
       operation = body.operation_id;
       expect(body.pages).toEqual([1]);
       expect(body.dpi).toBe(144);
-      return response(job(operation));
+      return Response.json(job(operation));
     }
-    if (path.endsWith("/cancel")) return response(job(operation, "canceled"));
-    return response(job(operation));
+    if (path.endsWith("/cancel")) return Response.json(job(operation, "canceled"));
+    return Response.json(job(operation));
   });
   const view = render(PageViewer, props);
   await screen.findByText(/No page inventory/);
@@ -99,10 +97,10 @@ for (const [state, failureCode] of [
   it(`uses a new operation to retry a ${state} render (${failureCode})`, async () => {
     const operations: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      if (String(input).endsWith("inventory")) return response(empty);
+      if (String(input).endsWith("inventory")) return Response.json(empty);
       const id = JSON.parse(String(init?.body)).operation_id;
       operations.push(id);
-      return response({ ...job(id, state), failure_code: failureCode });
+      return Response.json({ ...job(id, state), failure_code: failureCode });
     });
     render(PageViewer, props);
     await fireEvent.click(await screen.findByRole("button", { name: "Render page 1" }));
@@ -120,10 +118,10 @@ it("preserves the operation UUID after an ambiguous response and never owns a re
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     paths.push(path);
-    if (path.endsWith("inventory")) return response(empty);
+    if (path.endsWith("inventory")) return Response.json(empty);
     operations.push(JSON.parse(String(init?.body)).operation_id);
     if (operations.length === 1) throw new TypeError("connection lost");
-    return response(job("00000000-0000-4000-8000-000000000009"));
+    return Response.json(job("00000000-0000-4000-8000-000000000009"));
   });
   const view = render(PageViewer, props);
   await fireEvent.click(await screen.findByRole("button", { name: "Render page 1" }));
@@ -147,7 +145,7 @@ it("aborts and ignores late inventory after the source changes", async () => {
       });
     })
     .mockResolvedValue(
-      response({
+      Response.json({
         ...empty,
         runtime_available: false,
         inventory: { ...empty.inventory, source: { ...binding.source, size: 101 } },
@@ -157,7 +155,7 @@ it("aborts and ignores late inventory after the source changes", async () => {
   await waitFor(() => expect(release).toBeTruthy());
   await view.rerender({ ...props, source: { ...source, key: "new", size: 101 } });
   await waitFor(() => expect(screen.queryByRole("region", { name: /^Pages of/ })).toBeNull());
-  release(response(empty));
+  release(Response.json(empty));
   await waitFor(() => expect(signal?.aborted).toBe(true));
   expect(screen.queryByRole("button", { name: "Render page 1" })).toBeNull();
 });
@@ -174,7 +172,7 @@ it("shows the PDF itself when it has no page images and none can be made", async
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url.endsWith("inventory"))
-      return response({
+      return Response.json({
         runtime_available: false,
         inventory: {
           ...empty.inventory,
@@ -182,7 +180,7 @@ it("shows the PDF itself when it has no page images and none can be made", async
         },
       });
     if (!url.includes("?ticket="))
-      return response({
+      return Response.json({
         phase: "ready",
         received: pdf.size,
         total: pdf.size,
@@ -339,7 +337,7 @@ it("does not install an old page after late image bytes arrive", async () => {
   );
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
-    if (url.endsWith("inventory")) return response(fixture.inventory);
+    if (url.endsWith("inventory")) return Response.json(fixture.inventory);
     if (new URL(url, "http://localhost").searchParams.get("page") === "1")
       return new Promise((resolve) => {
         release = resolve;
@@ -385,18 +383,6 @@ it("keeps native PNG geometry and zoom across renames and releases its image", a
   const pngSource = { ...source, mimeType: "image/png", name: "native.png", path: "/native.png" };
   const revoke = vi.fn(),
     close = vi.fn();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
     value: vi.fn(() => "blob:retained"),
@@ -408,7 +394,7 @@ it("keeps native PNG geometry and zoom across renames and releases its image", a
   );
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
-    if (url.endsWith("inventory")) return response(fixture.inventory);
+    if (url.endsWith("inventory")) return Response.json(fixture.inventory);
     const query = new URL(url, "http://localhost").searchParams;
     const index = images.findIndex(
       (image) =>
@@ -441,8 +427,8 @@ it.each(["page_selection_stale", "page_limit", "page_unsupported"])(
   async (code) => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
       String(input).endsWith("inventory")
-        ? response(empty)
-        : new Response(JSON.stringify({ code, detail: "Rejected render" }), { status: 422 }),
+        ? Response.json(empty)
+        : Response.json({ code, detail: "Rejected render" }, { status: 422 }),
     );
     render(PageViewer, props);
     await fireEvent.click(await screen.findByRole("button", { name: "Render page 1" }));
@@ -460,13 +446,13 @@ it("bounds polling by elapsed client time and can resume its owned job after the
   let polls = 0;
   const operations: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    if (String(input).endsWith("inventory")) return response(empty);
+    if (String(input).endsWith("inventory")) return Response.json(empty);
     const operation = String(input).endsWith("/jobs")
       ? JSON.parse(String(init?.body)).operation_id
       : operations[0];
     if (String(input).endsWith("/jobs")) operations.push(operation);
     else polls++;
-    return response({
+    return Response.json({
       ...job(operation),
       created_at: new Date(start.getTime() - 700000).toISOString(),
     });
@@ -508,13 +494,13 @@ it("keeps cancellation available after losing a cancel response", async () => {
     cancellations = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path.endsWith("inventory")) return response(empty);
+    if (path.endsWith("inventory")) return Response.json(empty);
     if (path.endsWith("/cancel")) {
       if (++cancellations === 1) throw new TypeError("Cancellation response lost");
-      return response(job(operation, "canceled"));
+      return Response.json(job(operation, "canceled"));
     }
     if (path.endsWith("/jobs")) operation = JSON.parse(String(init?.body)).operation_id;
-    return response(job(operation));
+    return Response.json(job(operation));
   });
   render(PageViewer, props);
   await fireEvent.click(await screen.findByRole("button", { name: "Render page 1" }));
@@ -529,18 +515,6 @@ it("navigates mixed-size retained pages and revokes URLs on page changes and unm
   const fixture = renderedInventory(),
     revoke = vi.fn(),
     close = vi.fn();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   let sequence = 0,
     decode = 0;
   Object.defineProperty(URL, "createObjectURL", {
@@ -556,12 +530,12 @@ it("navigates mixed-size retained pages and revokes URLs on page changes and unm
   );
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
-    if (url.endsWith("inventory")) return response(fixture.inventory);
+    if (url.endsWith("inventory")) return Response.json(fixture.inventory);
     if (url.includes("/pages/image"))
       return fixture.imageResponse(
         Number(new URL(url, "http://localhost").searchParams.get("page")) - 1,
       );
-    return response({ items: [], truncated: false });
+    return Response.json({ items: [], truncated: false });
   });
   const view = render(VerifiedPreview, props);
   const first = await screen.findByRole("img", { name: "Verified page 1 of mixed.pdf" });
@@ -617,11 +591,11 @@ for (const { dpis, expectedDPI, runtime } of [
     );
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url.endsWith("inventory")) return response(fixture.inventory);
+      if (url.endsWith("inventory")) return Response.json(fixture.inventory);
       if (url.endsWith("/jobs")) {
         const request = JSON.parse(String(init?.body));
         requests.push(request);
-        return response(job(request.operation_id));
+        return Response.json(job(request.operation_id));
       }
       const query = new URL(url, "http://localhost").searchParams;
       const index = images.findIndex(

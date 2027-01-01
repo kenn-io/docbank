@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const daemonAcquisitionTimeout = 45 * time.Second
@@ -31,7 +33,13 @@ type daemonBoundaryError struct {
 	diagnostic string
 }
 
-func (e *daemonBoundaryError) Error() string        { return e.message.Error() }
+func (e *daemonBoundaryError) Error() string {
+	if message := daemonStartMessage(e.facts.MappedError); message != "" {
+		return message
+	}
+	return e.message.Error()
+}
+
 func (e *daemonBoundaryError) Unwrap() error        { return e.facts.MappedError }
 func (e *daemonBoundaryError) Is(target error) bool { return target == e.message }
 
@@ -322,7 +330,7 @@ func daemonProcessingStart[T any](
 }
 
 func daemonStartupAcquisitionError(err error) error {
-	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
+	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
 		return err
 	}
 	if _, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
@@ -343,11 +351,17 @@ func daemonAcquisitionError(err error) error {
 
 func sanitizedDaemonError(message, cause error) error {
 	facts, _ := daemonconn.ExtractProblemFacts(cause)
-	if errors.Is(cause, store.ErrInvalidSearchScope) {
-		facts = daemonconn.ProblemFacts{Code: "validation", MappedError: store.ErrInvalidSearchScope}
+	if errors.Is(cause, querystore.ErrInvalidSearchScope) {
+		facts = daemonconn.ProblemFacts{Code: "validation", MappedError: querystore.ErrInvalidSearchScope}
 	}
-	if errors.Is(cause, store.ErrProcessingSourceFenceStaleVersion) {
-		facts = daemonconn.ProblemFacts{Code: "stale_version", MappedError: store.ErrProcessingSourceFenceStaleVersion}
+	if errors.Is(cause, processingstore.ErrProcessingSourceFenceStaleVersion) {
+		facts = daemonconn.ProblemFacts{Code: "stale_version", MappedError: processingstore.ErrProcessingSourceFenceStaleVersion}
+	}
+	if errors.Is(cause, errOriginalSelectionStale) {
+		facts = daemonconn.ProblemFacts{Code: "download_selection_stale"}
+	}
+	if errors.Is(cause, errOriginalVersionNotFound) {
+		facts = daemonconn.ProblemFacts{Code: notFoundCode, MappedError: corestore.ErrNotFound}
 	}
 	// Answer profile selection can fail locally within a daemon read. Retain
 	// only its stable codes, never the native error or its provider details.
@@ -358,6 +372,12 @@ func sanitizedDaemonError(message, cause error) error {
 	}
 	if own, ok := errors.AsType[*hostedError](cause); ok {
 		facts = daemonconn.ProblemFacts{Code: own.code}
+	}
+	// Of the reasons a daemon fails to start, keep only these identities.
+	for _, known := range []error{daemonconn.ErrDaemonPortInUse, daemonconn.ErrDaemonDatabaseDamaged} {
+		if errors.Is(cause, known) {
+			facts = daemonconn.ProblemFacts{MappedError: known}
+		}
 	}
 	diagnostic := "daemon_request_failed"
 	switch {

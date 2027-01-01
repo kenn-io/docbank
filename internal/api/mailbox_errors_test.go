@@ -12,18 +12,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestMailboxMalformedTransferIsInputError(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	require.NoError(t, s.RegisterMailboxArchive(t.Context(), store.MailboxArchive{
+	require.NoError(t, s.RegisterMailboxArchive(t.Context(), productionstore.MailboxArchive{
 		ID: "synthetic-archive", Owner: "vault:" + s.VaultID(), Description: "Synthetic archive",
 	}))
 	raw := "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
 	digest := sha256.Sum256([]byte(raw))
-	declaration, err := json.Marshal(store.MailboxTransferRequest{
+	declaration, err := json.Marshal(productionstore.MailboxTransferRequest{
 		ArchiveID: "synthetic-archive", Reference: "message-1", SHA256: hex.EncodeToString(digest[:]),
 		Size: int64(len(raw)), Settings: "synthetic-settings", DestinationID: s.RootID(), Name: "message.eml",
 	})
@@ -62,11 +62,8 @@ func TestMailboxMutationPreservesMaintenanceResponse(t *testing.T) {
 		require.NoError(t, <-done)
 	}()
 	<-entered
-	response, body := do(t, ts, http.MethodPost, "/api/v1/mailbox/containers", nil,
-		api.MailboxContainerInput{ID: "synthetic-container", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
-	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/mailbox/containers", nil,
+		api.MailboxContainerInput{ID: "synthetic-container", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"}, http.StatusServiceUnavailable)
 	require.Equal(t, "maintenance_busy", problem.Code)
 }
 
@@ -75,7 +72,7 @@ func TestMailboxUnknownArchiveIsNotFound(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	raw := "Subject: Synthetic\r\n\r\nBody\r\n"
 	digest := sha256.Sum256([]byte(raw))
-	declaration, err := json.Marshal(store.MailboxTransferRequest{
+	declaration, err := json.Marshal(productionstore.MailboxTransferRequest{
 		ArchiveID: "unregistered-synthetic-archive", Reference: "message-1", SHA256: hex.EncodeToString(digest[:]),
 		Size: int64(len(raw)), Settings: "synthetic-settings", DestinationID: s.RootID(), Name: "message.eml",
 	})

@@ -1,6 +1,9 @@
+// Long enough for two replacement fonts to drift more than a letter apart.
+export const substitutedText =
+  "This made-up agreement for the harbour office and its annexes was signed in Berlin by Ms Ito";
 // Synthetic sources with literal text and crop positions, independent of the reader.
 export function textSelectionPDF(
-  kind: "small" | "fractional" | "duplicate" | "edge" | "tight" | "large" = "small",
+  kind: "small" | "fractional" | "duplicate" | "edge" | "tight" | "large" | "substituted" = "small",
 ): Buffer {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -11,7 +14,8 @@ export function textSelectionPDF(
   for (const angle of kind === "tight" ||
   kind === "edge" ||
   kind === "duplicate" ||
-  kind === "large"
+  kind === "large" ||
+  kind === "substituted"
     ? [0]
     : [0, 90, 180, 270]) {
     const id = objects.length + 1;
@@ -20,19 +24,23 @@ export function textSelectionPDF(
     const boxes =
       kind === "large"
         ? "/MediaBox [0 0 3500 144] /CropBox [0 0 3500 144]"
-        : kind === "edge"
-          ? "/MediaBox [0 0 324 144] /CropBox [24 24 300 120]"
-          : fractional
-            ? "/MediaBox [0 0 1296 1008] /CropBox [38.5512 25.1234 1190.5512 817.1234]"
-            : "/MediaBox [0 0 216 144] /CropBox [24 24 192 120]";
+        : kind === "substituted"
+          ? "/MediaBox [0 0 612 144] /CropBox [0 0 612 144]"
+          : kind === "edge"
+            ? "/MediaBox [0 0 324 144] /CropBox [24 24 300 120]"
+            : fractional
+              ? "/MediaBox [0 0 1296 1008] /CropBox [38.5512 25.1234 1190.5512 817.1234]"
+              : "/MediaBox [0 0 216 144] /CropBox [24 24 192 120]";
     const content =
       kind === "large"
         ? `BT /F1 4 Tf 12 96 Td (${"A".repeat(1025)}) Tj ET\n`
-        : kind === "edge"
-          ? "BT /F1 12 Tf 160 96 Td (KEEP FIRST KEEP FIRST SECRET) Tj -124 -24 Td (KEEP FIRST KEEP FIRST SECRET) Tj ET\n"
-          : kind === "tight"
-            ? "BT /F1 12 Tf 36 96 Td [(SECRET ) 350 (KEEP)] TJ ET\n"
-            : `BT /F1 12 Tf ${fractional ? "72.5512 781.1234" : "36 96"} Td (KEEP FIRST SECRET) Tj 0 -24 Td (SECRET KEEP SECOND) Tj ${kind === "duplicate" ? "0 -24 Td (KEEP FIRST SECRET) Tj" : ""} ET\n`;
+        : kind === "substituted"
+          ? `BT /F1 12 Tf 40 96 Td (${substitutedText}) Tj ET\n`
+          : kind === "edge"
+            ? "BT /F1 12 Tf 160 96 Td (KEEP FIRST KEEP FIRST SECRET) Tj -124 -24 Td (KEEP FIRST KEEP FIRST SECRET) Tj ET\n"
+            : kind === "tight"
+              ? "BT /F1 12 Tf 36 96 Td [(SECRET ) 350 (KEEP)] TJ ET\n"
+              : `BT /F1 12 Tf ${fractional ? "72.5512 781.1234" : "36 96"} Td (KEEP FIRST SECRET) Tj 0 -24 Td (SECRET KEEP SECOND) Tj ${kind === "duplicate" ? "0 -24 Td (KEEP FIRST SECRET) Tj" : ""} ET\n`;
     objects.push(
       `<< /Type /Page /Parent 2 0 R ${boxes} /Rotate ${angle} /Resources << /Font << /F1 3 0 R >> >> /Contents ${id + 1} 0 R >>`,
       `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`,

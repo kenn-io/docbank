@@ -6,6 +6,9 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,22 +19,21 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/pdfstamp"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
 
-func seedBatesSnapshot(t *testing.T, s *testStore) (store.CollectionSnapshot, []api.BatesPageInput) {
+func seedBatesSnapshot(t *testing.T, s *testStore) (productionstore.CollectionSnapshot, []api.BatesPageInput) {
 	t.Helper()
-	return seedBatesSnapshotWith(t, s, batesTestPDF)
+	return seedBatesSnapshotWith(t, s, batesTestPDF, [2]string{"A.pdf", "B.pdf"})
 }
 
-func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testing.T, int) []byte,
-) (store.CollectionSnapshot, []api.BatesPageInput) {
+func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testing.T, int) []byte, paths [2]string,
+) (productionstore.CollectionSnapshot, []api.BatesPageInput) {
 	t.Helper()
-	db, err := store.DefaultSQLiteDriver().Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
+	db, err := corestore.DefaultSQLiteDriver().Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	var members []store.CollectionSnapshotMember
+	var members []querystore.CollectionSnapshotMember
 	var pages []api.BatesPageInput
 	for i, count := range []int{2, 1} {
 		name := []string{"A.pdf", "B.pdf"}[i]
@@ -58,9 +60,9 @@ func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testin
 				source.VersionID, frame.Page, frameJSON, frameChecksum)
 			require.NoError(t, err)
 		}
-		member := store.CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: strings.Repeat([]string{"c", "d"}[i], 32),
+		member := querystore.CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: strings.Repeat([]string{"c", "d"}[i], 32),
 			NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: size,
-			FamilyID: strings.Repeat("c", 32), FamilyOrder: i + 1, DisplayName: name,
+			FamilyID: strings.Repeat("c", 32), FamilyOrder: i + 1, DisplayName: paths[i],
 			FrozenFieldsJSON: "{}", DocumentKind: "other", SourcePageCount: count, SelectedPDFSHA256: node.BlobHash}
 		if i == 1 {
 			member.ParentOccurrenceID = members[0].OccurrenceID
@@ -70,7 +72,7 @@ func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testin
 			pages = append(pages, api.BatesPageInput{OccurrenceID: member.OccurrenceID, UnstampedSHA256: node.BlobHash, SourcePage: p, VerifiedPageCount: count})
 		}
 	}
-	snapshot, err := s.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: members})
+	snapshot, err := s.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: members})
 	require.NoError(t, err)
 	return snapshot, pages
 }
@@ -82,18 +84,14 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	nsBody, err := json.Marshal(api.BatesNamespaceRequest{Prefix: "OUR", Padding: 6})
 	require.NoError(t, err)
 	created := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", string(nsBody), nil)
-	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	var ns api.BatesNamespace
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &ns))
+	ns := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, created)
 	request := api.BatesPlanRequest{NamespaceID: ns.NamespaceID, SnapshotID: snapshot.SnapshotID,
 		Prefix: "OUR", Padding: 6, StartAt: 41, Pages: pages}
 	body, err := json.Marshal(request)
 	require.NoError(t, err)
 	before := tableCounts(t, s)
 	first := srv.call(t, http.MethodPost, "/api/v1/bates/preview", string(body), nil)
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	var plan api.BatesPlan
-	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &plan))
+	plan := decodeRecorded[api.BatesPlan](t, http.StatusOK, first)
 	require.True(t, plan.StampedNothing)
 	require.Empty(t, plan.AllocationID)
 	require.NotContains(t, first.Body.String(), "allocation_id")
@@ -115,9 +113,7 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	reserveBody, err := json.Marshal(reserve)
 	require.NoError(t, err)
 	reserved := srv.call(t, http.MethodPost, "/api/v1/bates/allocations", string(reserveBody), nil)
-	require.Equal(t, http.StatusCreated, reserved.Code, reserved.Body.String())
-	var allocation api.BatesAllocation
-	require.NoError(t, json.Unmarshal(reserved.Body.Bytes(), &allocation))
+	allocation := decodeRecorded[api.BatesAllocation](t, http.StatusCreated, reserved)
 	require.Equal(t, "OUR000041", allocation.Labels[0].Label)
 	digest, err := recipe.SHA256()
 	require.NoError(t, err)
@@ -160,9 +156,7 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	shortNamespace, err := json.Marshal(api.BatesNamespaceRequest{Prefix: "OVR", Padding: 1})
 	require.NoError(t, err)
 	shortCreated := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", string(shortNamespace), nil)
-	require.Equal(t, http.StatusCreated, shortCreated.Code, shortCreated.Body.String())
-	var short api.BatesNamespace
-	require.NoError(t, json.Unmarshal(shortCreated.Body.Bytes(), &short))
+	short := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, shortCreated)
 	overflowBody, err := json.Marshal(api.BatesReserveRequest{OperationID: uuid.NewString(),
 		SnapshotID: snapshot.SnapshotID, Recipe: batesTestRecipe(short, 9), Pages: pages})
 	require.NoError(t, err)
@@ -170,9 +164,7 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, overflow.Code, overflow.Body.String())
 	require.Contains(t, overflow.Body.String(), "bates_overflow")
 	list := srv.get(t, "/api/v1/bates/namespaces?limit=1")
-	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
-	var page api.BatesNamespacePage
-	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &page))
+	page := decodeRecorded[api.BatesNamespacePage](t, http.StatusOK, list)
 	require.Equal(t, 2, page.Total)
 	require.Len(t, page.Items, 1)
 	require.NotEmpty(t, page.NextCursor)
@@ -210,11 +202,9 @@ func batesAnnotatedPDF(t *testing.T, pages int) []byte {
 func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 	t.Parallel()
 	srv, s := newPackageTestServer(t)
-	snapshot, pages := seedBatesSnapshotWith(t, s, batesAnnotatedPDF)
+	snapshot, pages := seedBatesSnapshotWith(t, s, batesAnnotatedPDF, [2]string{"first/A.pdf", "second/A.pdf"})
 	created := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", `{"prefix":"ANN","padding":6}`, nil)
-	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	var ns api.BatesNamespace
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &ns))
+	ns := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, created)
 	body, err := json.Marshal(api.BatesReserveRequest{OperationID: uuid.NewString(), SnapshotID: snapshot.SnapshotID,
 		Recipe: batesTestRecipe(ns, 1), Pages: pages})
 	require.NoError(t, err)
@@ -223,12 +213,14 @@ func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 
 	require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, rejected.Body.String())
 	require.Contains(t, rejected.Body.String(), "bates_source_unstampable")
-	require.Contains(t, rejected.Body.String(), "flatten annotations")
+	require.Contains(t, rejected.Body.String(), "first/A.pdf")
+	require.Contains(t, rejected.Body.String(), "page 1")
+	require.Contains(t, rejected.Body.String(), "clickable links")
+	require.NotContains(t, rejected.Body.String(), pages[0].UnstampedSHA256)
+	require.NotContains(t, rejected.Body.String(), "stamp_engine_failure")
 	preview := srv.call(t, http.MethodPost, "/api/v1/bates/preview",
 		`{"namespace_id":"`+ns.NamespaceID+`","snapshot_id":"`+snapshot.SnapshotID+`","start_at":0}`, nil)
-	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
-	var plan api.BatesPlan
-	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &plan))
+	plan := decodeRecorded[api.BatesPlan](t, http.StatusOK, preview)
 	require.Equal(t, int64(1), plan.StartSequence, "a refused reservation must not consume numbers")
 }
 
@@ -295,10 +287,12 @@ func TestBatesInputErrorsAreValidationFailures(t *testing.T) {
 func TestBatesCandidateRouteAcceptsTheLongestPossibleLabel(t *testing.T) {
 	t.Parallel()
 	srv, _ := newPackageTestServer(t)
-	longest := srv.get(t, "/api/v1/bates/exports/candidates?limit=10&bates_label="+strings.Repeat("A", pdfstamp.MaxLabelChars))
-	require.Equal(t, http.StatusOK, longest.Code, longest.Body.String())
-	tooLong := srv.get(t, "/api/v1/bates/exports/candidates?limit=10&bates_label="+strings.Repeat("A", pdfstamp.MaxLabelChars+1))
-	require.Equal(t, http.StatusUnprocessableEntity, tooLong.Code, tooLong.Body.String())
+	for _, path := range []string{"/api/v1/bates/exports/candidates?limit=10&bates_label=", "/api/v1/packages/label-candidates?limit=10&label="} {
+		longest := srv.get(t, path+strings.Repeat("A", pdfstamp.MaxLabelChars))
+		require.Equal(t, http.StatusOK, longest.Code, longest.Body.String())
+		tooLong := srv.get(t, path+strings.Repeat("A", pdfstamp.MaxLabelChars+1))
+		require.Equal(t, http.StatusUnprocessableEntity, tooLong.Code, tooLong.Body.String())
+	}
 }
 
 func TestBatesCandidateRouteRequiresOneSelectorAndReturnsBoundedCandidates(t *testing.T) {
@@ -309,9 +303,7 @@ func TestBatesCandidateRouteRequiresOneSelectorAndReturnsBoundedCandidates(t *te
 	multiple := srv.get(t, "/api/v1/bates/exports/candidates?bates_label=A&custodian_label=B&limit=10")
 	require.Equal(t, http.StatusUnprocessableEntity, multiple.Code, multiple.Body.String())
 	found := srv.get(t, "/api/v1/bates/exports/candidates?bates_label=NONE000001&limit=10")
-	require.Equal(t, http.StatusOK, found.Code, found.Body.String())
-	var page api.BatesCandidatePage
-	require.NoError(t, json.Unmarshal(found.Body.Bytes(), &page))
+	page := decodeRecorded[api.BatesCandidatePage](t, http.StatusOK, found)
 	require.Empty(t, page.Items)
 }
 
@@ -327,10 +319,10 @@ func TestBatesReadRecordedStampEngine(t *testing.T) {
 	recipe.EngineIdentity.Version = "v0.15.0"
 	encoded, err := canonical.Marshal(recipe)
 	require.NoError(t, err)
-	request := store.BatesPlanRequest{NamespaceID: ns.NamespaceID, SnapshotID: snapshot.SnapshotID,
+	request := productionstore.BatesPlanRequest{NamespaceID: ns.NamespaceID, SnapshotID: snapshot.SnapshotID,
 		OperationID: uuid.NewString(), StartAt: 1, RecipeSHA256: fmt.Sprintf("%x", sha256.Sum256(encoded))}
 	for _, p := range inputs {
-		request.Pages = append(request.Pages, store.BatesPageInput{
+		request.Pages = append(request.Pages, productionstore.BatesPageInput{
 			OccurrenceID: p.OccurrenceID, UnstampedSHA256: p.UnstampedSHA256, SourcePage: p.SourcePage, VerifiedPageCount: p.VerifiedPageCount})
 	}
 	allocation, err := s.ReserveBatesRange(t.Context(), request)
@@ -342,15 +334,13 @@ func TestBatesReadRecordedStampEngine(t *testing.T) {
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	_, err = s.PublishBatesArtifact(t.Context(), store.BatesArtifactPublication{
+	_, err = s.PublishBatesArtifact(t.Context(), productionstore.BatesArtifactPublication{
 		ArtifactID: allocation.AllocationID, AllocationID: allocation.AllocationID, BlobSHA256: written.Hash, Size: written.Size,
-		PageCount: len(pages), RecipeJSON: encoded, Pages: pages}, store.BlobPhysical{Encoding: encoding,
+		PageCount: len(pages), RecipeJSON: encoded, Pages: pages}, corestore.BlobPhysical{Encoding: encoding,
 		StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created})
 	require.NoError(t, err)
 	response := srv.get(t, "/api/v1/bates/exports/"+allocation.AllocationID)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var receipt api.BatesExport
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &receipt))
+	receipt := decodeRecorded[api.BatesExport](t, http.StatusOK, response)
 	require.JSONEq(t, string(encoded), string(receipt.Recipe))
 	response = srv.get(t, "/api/v1/bates/exports/"+allocation.AllocationID+"/content")
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())

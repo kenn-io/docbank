@@ -6,20 +6,20 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 // Bates errors let embedded callers distinguish ledger outcomes with errors.Is.
 var (
-	ErrBatesReservationConflict = store.ErrBatesReservationConflict
-	ErrBatesOverflow            = store.ErrBatesOverflow
-	ErrBatesPageCountMismatch   = store.ErrBatesPageCountMismatch
-	ErrBatesPageLimit           = store.ErrBatesPageLimit
-	ErrBatesSourceTooLarge      = store.ErrBatesSourceTooLarge
-	ErrBatesSourceUnstampable   = store.ErrBatesSourceUnstampable
-	ErrBatesLabelCollision      = store.ErrBatesLabelCollision
-	ErrInvalidBatesRequest      = store.ErrInvalidBatesRequest
-	ErrInvalidBatesCursor       = store.ErrInvalidBatesCursor
+	ErrBatesReservationConflict = productionstore.ErrBatesReservationConflict
+	ErrBatesOverflow            = productionstore.ErrBatesOverflow
+	ErrBatesPageCountMismatch   = productionstore.ErrBatesPageCountMismatch
+	ErrBatesPageLimit           = productionstore.ErrBatesPageLimit
+	ErrBatesSourceTooLarge      = productionstore.ErrBatesSourceTooLarge
+	ErrBatesSourceUnstampable   = productionstore.ErrBatesSourceUnstampable
+	ErrBatesLabelCollision      = productionstore.ErrBatesLabelCollision
+	ErrInvalidBatesRequest      = productionstore.ErrInvalidBatesRequest
+	ErrInvalidBatesCursor       = productionstore.ErrInvalidBatesCursor
 )
 
 type BatesNamespaceRequest = api.BatesNamespaceRequest
@@ -49,14 +49,11 @@ type BatesNamespaceListRequest struct {
 // EnsureBatesNamespace creates or returns one namespace with an immutable
 // prefix, suffix, and padding contract.
 func (v *Vault) EnsureBatesNamespace(ctx context.Context, request BatesNamespaceRequest) (BatesNamespace, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesNamespace{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesNamespace{}, ErrClosed
-	}
-	var namespace store.BatesNamespace
+	var namespace productionstore.BatesNamespace
 	err := embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
 		var err error
 		namespace, err = v.metadata.EnsureBatesNamespace(ctx, request.Prefix, request.Suffix, request.Padding)
@@ -67,13 +64,10 @@ func (v *Vault) EnsureBatesNamespace(ctx context.Context, request BatesNamespace
 
 // BatesNamespaces returns one stable bounded page of label namespaces.
 func (v *Vault) BatesNamespaces(ctx context.Context, request BatesNamespaceListRequest) (BatesNamespacePage, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesNamespacePage{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesNamespacePage{}, ErrClosed
-	}
 	limit := request.Limit
 	if limit == 0 {
 		limit = 100
@@ -92,13 +86,10 @@ func (v *Vault) BatesNamespaces(ctx context.Context, request BatesNamespaceListR
 // PlanBatesStamp previews exact labels for a sealed snapshot without reserving
 // a range or changing the namespace cursor.
 func (v *Vault) PlanBatesStamp(ctx context.Context, request BatesPlanRequest) (BatesPlan, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesPlan{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesPlan{}, ErrClosed
-	}
 	bound, err := api.BindBatesPlan(ctx, v.metadata, request)
 	if err != nil {
 		return BatesPlan{}, err
@@ -116,21 +107,18 @@ func (v *Vault) PlanBatesStamp(ctx context.Context, request BatesPlanRequest) (B
 // chooses the namespace and first number, so the reservation always matches
 // what PublishBatesExport will stamp.
 func (v *Vault) ReserveBatesRange(ctx context.Context, request BatesReserveRequest) (BatesAllocation, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesAllocation{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesAllocation{}, ErrClosed
-	}
 	bound, err := api.BindBatesReservation(ctx, v.metadata, request)
 	if err != nil {
 		return BatesAllocation{}, err
 	}
-	if err := internalprocessing.CheckBatesSources(ctx, v.blobs, bound.Pages); err != nil {
+	if err := internalprocessing.CheckBatesSources(ctx, v.blobs, v.metadata, bound); err != nil {
 		return BatesAllocation{}, err
 	}
-	var allocation store.BatesAllocation
+	var allocation productionstore.BatesAllocation
 	err = embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
 		var err error
 		allocation, err = v.metadata.ReserveBatesRange(ctx, bound)
@@ -141,13 +129,10 @@ func (v *Vault) ReserveBatesRange(ctx context.Context, request BatesReserveReque
 
 // BatesAllocation reads one retained allocation and its page labels.
 func (v *Vault) BatesAllocation(ctx context.Context, allocationID string) (BatesAllocation, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesAllocation{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesAllocation{}, ErrClosed
-	}
 	allocation, err := v.metadata.BatesAllocation(ctx, allocationID)
 	return batesAllocationFromStore(allocation), err
 }
@@ -156,14 +141,11 @@ func (v *Vault) BatesAllocation(ctx context.Context, allocationID string) (Bates
 // verifies the PDF, and retains it. Retrying the same allocation and recipe
 // returns the existing export.
 func (v *Vault) PublishBatesExport(ctx context.Context, allocationID string, recipe BatesRecipe) (BatesExport, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesExport{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesExport{}, ErrClosed
-	}
-	var artifact store.BatesArtifact
+	var artifact productionstore.BatesArtifact
 	err := embeddedMutationGate{vault: v}.MutateContext(ctx, func() error {
 		var err error
 		artifact, err = internalprocessing.PublishBatesExport(ctx, v.metadata, v.blobs, allocationID, recipe)
@@ -177,13 +159,10 @@ func (v *Vault) PublishBatesExport(ctx context.Context, allocationID string, rec
 
 // BatesExport reads one verified export by its allocation ID.
 func (v *Vault) BatesExport(ctx context.Context, allocationID string) (BatesExport, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesExport{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesExport{}, ErrClosed
-	}
 	artifact, err := v.metadata.BatesArtifact(ctx, allocationID)
 	if err != nil {
 		return BatesExport{}, err
@@ -194,13 +173,10 @@ func (v *Vault) BatesExport(ctx context.Context, allocationID string) (BatesExpo
 // BatesExports lists verified export history oldest first. Pass the last
 // returned artifact ID as after to read the next page.
 func (v *Vault) BatesExports(ctx context.Context, after string, limit int) (BatesExportPage, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return BatesExportPage{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return BatesExportPage{}, ErrClosed
-	}
 	if limit == 0 {
 		limit = 100
 	}
@@ -225,13 +201,10 @@ func (v *Vault) BatesExports(ctx context.Context, after string, limit int) (Bate
 // ReadBatesExport returns the retained PDF bytes after checking them against
 // the catalog's content hash.
 func (v *Vault) ReadBatesExport(ctx context.Context, allocationID string) ([]byte, BatesExport, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return nil, BatesExport{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return nil, BatesExport{}, ErrClosed
-	}
 	data, artifact, err := internalprocessing.ReadBatesExport(ctx, v.metadata, v.blobs, allocationID)
 	if err != nil {
 		return nil, BatesExport{}, err
@@ -239,12 +212,12 @@ func (v *Vault) ReadBatesExport(ctx context.Context, allocationID string) ([]byt
 	return data, batesExportFromStore(artifact), nil
 }
 
-func batesNamespaceFromStore(value store.BatesNamespace) BatesNamespace {
+func batesNamespaceFromStore(value productionstore.BatesNamespace) BatesNamespace {
 	return BatesNamespace{NamespaceID: value.NamespaceID, Prefix: value.Prefix, Suffix: value.Suffix,
 		Padding: value.Padding, CreatedAt: value.CreatedAt}
 }
 
-func batesLabelsFromStore(values []store.BatesPageLabel) []BatesPageLabel {
+func batesLabelsFromStore(values []productionstore.BatesPageLabel) []BatesPageLabel {
 	result := make([]BatesPageLabel, len(values))
 	for index, value := range values {
 		result[index] = BatesPageLabel{Ordinal: value.Ordinal, OccurrenceID: value.OccurrenceID,
@@ -253,14 +226,14 @@ func batesLabelsFromStore(values []store.BatesPageLabel) []BatesPageLabel {
 	return result
 }
 
-func batesAllocationFromStore(value store.BatesAllocation) BatesAllocation {
+func batesAllocationFromStore(value productionstore.BatesAllocation) BatesAllocation {
 	return BatesAllocation{AllocationID: value.AllocationID, NamespaceID: value.NamespaceID,
 		SnapshotID: value.SnapshotID, RecipeSHA256: value.RecipeSHA256, State: value.State,
 		StartSequence: value.StartSequence, EndSequence: value.EndSequence,
 		Labels: batesLabelsFromStore(value.Labels), CreatedAt: value.CreatedAt, CommittedAt: value.CommittedAt}
 }
 
-func batesExportFromStore(value store.BatesArtifact) BatesExport {
+func batesExportFromStore(value productionstore.BatesArtifact) BatesExport {
 	pages := make([]BatesArtifactPage, len(value.Pages))
 	copy(pages, value.Pages)
 	return BatesExport{ArtifactID: value.ArtifactID, AllocationID: value.AllocationID,

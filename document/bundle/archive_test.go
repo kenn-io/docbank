@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"io"
 	"os"
@@ -68,4 +69,22 @@ func TestArchiveDeterministicReadbackAndTamperRefusal(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, second.Close())
 	require.Equal(t, receipt, again)
+}
+
+func TestCSVDocumentCounterReuse(t *testing.T) {
+	counter := NewCSVDocumentCounter()
+	documents := []Document{
+		{NodeID: 1, Name: "=formula,\"\n", Path: "/one", Roles: []Role{{Role: "original", Path: "a"}}},
+		{NodeID: 2, Name: "second", Path: "/two", Roles: []Role{{Role: "original", ReuseOf: "a"}, {Role: "text", Path: "b"}}},
+	}
+	for _, d := range documents {
+		var out bytes.Buffer
+		writer := csv.NewWriter(&out)
+		require.NoError(t, writeCSVDocument(writer, d))
+		writer.Flush()
+		require.NoError(t, writer.Error())
+		n, err := counter.DocumentBytes(d)
+		require.NoError(t, err)
+		require.Equal(t, int64(out.Len()), n)
+	}
 }

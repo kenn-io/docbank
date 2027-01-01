@@ -30,6 +30,8 @@
   import { localFilePath, type PickerKind } from "./localFiles.js";
   import { uploadParent } from "./uploadFolders.js";
   import { formatBytes } from "./format.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
+  import { holdTransfer, transferCloser } from "./runningTransfer.js";
 
   type UploadState =
     | "ready"
@@ -85,9 +87,13 @@
     oncomplete,
     onauthfailure,
   }: Props = $props();
-  const directories = new Map<string, number>();
+  const directories = new Map<string, Promise<number>>();
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
+  let remaining = $state(0);
+  let confirmation = $state<PhotoCullConfirmation>();
+  let run: Promise<void> | undefined;
+  let destroyed = false;
   let hostedPause = $state<HostedUploadPause | null>(null);
   let cancelingApproval = $state(false);
   let cancelError = $state("");
@@ -95,16 +101,35 @@
   let controller: AbortController | null = null;
   let nextID = 1;
 
-  const pending = $derived(
-    items.filter((item) => ["ready", "failed", "unconfirmed", "cancelled"].includes(item.state))
-      .length,
+  const pendingItems = $derived(
+    items.filter((item) => ["ready", "failed", "unconfirmed", "cancelled"].includes(item.state)),
   );
+  const pending = $derived(pendingItems.length);
   const completed = $derived(
     items.filter((item) => item.state === "added" || item.state === "skipped").length,
   );
   const failures = $derived(items.filter((item) => item.state === "failed").length);
 
-  onDestroy(() => controller?.abort());
+  onDestroy(() => {
+    destroyed = true;
+    controller?.abort();
+  });
+  const close = transferCloser({
+    words: ["file", "upload", "uploading", "uploaded"],
+    remaining: () => remaining,
+    confirm: (...question) => confirmation?.confirm(...question),
+    stop: async () => {
+      controller?.abort();
+      await run;
+    },
+    outcome: () => {
+      const unconfirmed = items.filter((item) => item.state === "unconfirmed").length;
+      return { missed: items.length - completed - unconfirmed, unconfirmed };
+    },
+    destroyed: () => destroyed,
+    onclose: () => onclose(),
+  });
+  $effect(() => (remaining ? holdTransfer(() => void close()) : undefined));
 
   function addFiles(selected: File[]): void {
     items = [
@@ -130,11 +155,41 @@
     updateItem(id, { progress });
   }
 
+  function launch(): void {
+    if (!running) run = start();
+  }
+
+  async function uploadSmallFiles(
+    main: UploadTransport,
+    count: number,
+    signal: AbortSignal,
+    work: (channel: UploadTransport) => Promise<void>,
+  ): Promise<void> {
+    const workers = [work(main)];
+    for (let i = 1; i < Math.min(4, count) && main.openAnother; i++) {
+      workers.push(
+        main.openAnother(signal).then(
+          async (extra) => {
+            try {
+              await work(extra);
+            } finally {
+              extra.close();
+            }
+          },
+          // The main connection can finish the queue on its own.
+          () => {},
+        ),
+      );
+    }
+    await Promise.all(workers);
+  }
+
   async function start(): Promise<void> {
-    if (running || pending === 0 || disabledReason || !channel) return;
+    if (pending === 0 || disabledReason || !channel) return;
     const active = new AbortController();
     controller = active;
     running = true;
+    remaining = pending;
     hostedPause = null;
     cancelError = "";
     refreshWarning = "";
@@ -143,9 +198,34 @@
     let failedCause: unknown;
     let authFailed = false;
 
-    for (const queued of items) {
-      if (!["ready", "failed", "unconfirmed", "cancelled"].includes(queued.state)) continue;
-      if (active.signal.aborted) break;
+    const main = channel;
+    const small: UploadItem[] = [];
+    const serial: UploadItem[] = [];
+    for (const item of pendingItems) {
+      if (!hosted && item.file.size <= 256 * 1024) small.push(item);
+      else serial.push(item);
+    }
+    const queue = small.concat(serial);
+    const opening = new AbortController();
+    const signal = AbortSignal.any([active.signal, opening.signal]);
+    let next = 0;
+
+    function stop(): void {
+      remaining -= queue.length - next;
+      next = queue.length;
+      opening.abort();
+    }
+
+    async function work(channel: UploadTransport, end = small.length): Promise<void> {
+      while (!active.signal.aborted && next < end) {
+        const queued = queue[next++]!;
+        if (next === small.length) opening.abort();
+        await uploadOne(channel, queued);
+        remaining--;
+      }
+    }
+
+    async function uploadOne(channel: UploadTransport, queued: UploadItem): Promise<void> {
       const wasUnconfirmed = queued.state === "unconfirmed";
       let transmissionStarted = false;
       try {
@@ -232,7 +312,7 @@
               error: "Cancelled before upload began.",
             });
           }
-          break;
+          return stop();
         }
         if (cause instanceof APIError && cause.status === 401) {
           updateItem(queued.id, {
@@ -241,7 +321,7 @@
           });
           authFailed = true;
           onauthfailure(cause);
-          break;
+          return stop();
         }
         if (hosted && cause instanceof APIError && cause.code === "upload_undecided") {
           updateItem(queued.id, {
@@ -251,7 +331,7 @@
               "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (hosted && isHostedVaultWideUploadRefusal(cause) && cause instanceof APIError) {
           updateItem(queued.id, {
@@ -268,7 +348,7 @@
                 : null,
           };
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (
           hosted &&
@@ -283,7 +363,7 @@
               "Upload outcome could not be confirmed. Retry this file to verify whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         if (wasUnconfirmed || (transmissionStarted && !(cause instanceof APIError))) {
           updateItem(queued.id, {
@@ -294,22 +374,26 @@
                 : "Upload could not be confirmed. Retry this file to check whether it was added.",
           });
           failedCause ??= cause;
-          break;
+          return stop();
         }
         updateItem(queued.id, {
           state: "failed",
           error: cause instanceof Error ? cause.message : String(cause),
         });
         failedCause ??= cause;
-        if (cause instanceof UploadChannelError) break;
+        if (cause instanceof UploadChannelError) return stop();
       }
     }
+
+    if (small.length) await uploadSmallFiles(main, small.length, signal, work);
+    if (serial.length) await work(main, queue.length);
 
     if (added) reportAction(session, "document_added");
     if (failedCause) reportFailure(session, "add", failedCause);
     if (controller === active) {
-      controller = null;
-      running = false;
+      remaining = 0;
+      // A question about stopping has nothing left to stop.
+      confirmation?.dismiss();
       if (refreshNeeded && !authFailed) {
         try {
           await oncomplete();
@@ -320,6 +404,9 @@
               : "Files uploaded, but the folder view could not refresh.";
         }
       }
+      // The queue stays fixed until the folder has refreshed, so a stop reports what it left.
+      controller = null;
+      running = false;
     }
   }
 
@@ -344,11 +431,6 @@
 
   function cancel(): void {
     controller?.abort();
-  }
-
-  function close(): void {
-    controller?.abort();
-    onclose();
   }
 
   function percentage(item: UploadItem): number {
@@ -383,7 +465,13 @@
     <UploadChannelNotice state={connectionState} message={disabledReason} size="md" {onreconnect} />
   {/if}
   {#if running}
-    <Button tone="danger" surface="soft" label="Cancel current upload" onclick={cancel}>
+    <Button
+      tone="danger"
+      surface="soft"
+      label="Cancel upload"
+      disabled={!remaining}
+      onclick={cancel}
+    >
       <XIcon size="14" aria-hidden="true" />
     </Button>
   {:else if items.length}
@@ -392,7 +480,7 @@
       surface="solid"
       disabled={pending === 0 || Boolean(disabledReason) || !channel}
       label={pending > 0 ? `Upload ${pending} file${pending === 1 ? "" : "s"}` : "Upload"}
-      onclick={() => void start()}
+      onclick={launch}
     >
       <FileUpIcon size="14" aria-hidden="true" />
     </Button>
@@ -403,15 +491,12 @@
   title={`Upload to ${directory.path ?? directory.name}`}
   ariaLabel="Upload documents"
   closeLabel="Close upload documents"
-  onclose={close}
+  onclose={() => void close()}
   footer={items.length || disabledReason ? uploadFooter : undefined}
 >
   <div class="tool-body">
     {#if hosted}
-      <p class="hosted-upload-note">
-        Uploading to <strong>{hosted.name}</strong> may ask you to approve upload access at
-        <strong>{hosted.provider}</strong>, which refreshes this computer's approval for this vault.
-      </p>
+      <p class="hosted-upload-note"><strong>{hosted.name}</strong> on {hosted.service}</p>
     {/if}
     {#if hostedPause}
       <div class="hosted-upload-pause" role="alert">
@@ -422,8 +507,10 @@
               class="hosted-approval-link"
               href={hostedPause.approvalURL}
               target="_blank"
-              rel="noopener noreferrer">Open approval page</a
+              rel="noopener noreferrer"
             >
+              Open approval page
+            </a>
           {/if}
           {#if hostedPause.code === "provider_reconfigured" && onrefreshvaults}
             <Button size="sm" surface="soft" onclick={onrefreshvaults}>Refresh vault list</Button>
@@ -432,17 +519,20 @@
               size="sm"
               tone="info"
               disabled={running || Boolean(disabledReason) || !channel}
-              onclick={() => void start()}
-              >{hostedPause.code === "approval_required" ? "Check approval" : "Try again"}</Button
+              onclick={launch}
             >
+              {hostedPause.code === "approval_required" ? "Check approval" : "Try again"}
+            </Button>
           {/if}
           {#if hostedPause.code === "approval_required"}
             <Button
               size="sm"
               surface="soft"
               disabled={cancelingApproval}
-              onclick={() => void cancelApprovalRequest()}>Cancel upload request</Button
+              onclick={() => void cancelApprovalRequest()}
             >
+              Cancel upload request
+            </Button>
           {/if}
         </div>
       </div>
@@ -455,13 +545,14 @@
     {/if}
     <div class="picker" class:picker-empty={items.length === 0}>
       {#if items.length > 0}
-        <span
-          >{items.length} file{items.length === 1 ? "" : "s"}
-          <span class="tool-muted"
-            >· {completed} complete{#if failures > 0}
-              · {failures} failed{/if}</span
-          ></span
-        >
+        <span>
+          {items.length} file{items.length === 1 ? "" : "s"}
+          <span class="tool-muted">
+            · {completed} complete{#if failures > 0}
+              · {failures} failed
+            {/if}
+          </span>
+        </span>
       {/if}
       <div class="tool-row-actions">
         <LocalFilePicker
@@ -481,11 +572,9 @@
                 <div class="tool-row-main">
                   <strong title={localFilePath(item.file)}>{localFilePath(item.file)}</strong>
                   {#if item.state === "hashing" || item.state === "uploading"}
-                    <span
-                      >{formatBytes(item.progress.processed)} of {formatBytes(
-                        item.progress.total,
-                      )}</span
-                    >
+                    <span>
+                      {formatBytes(item.progress.processed)} of {formatBytes(item.progress.total)}
+                    </span>
                   {:else}
                     <span>{formatBytes(item.file.size)}</span>
                   {/if}
@@ -493,13 +582,15 @@
                 <div class="tool-row-actions">
                   <Chip
                     size="xs"
-                    tone={item.state === "failed"
-                      ? "danger"
-                      : item.state === "added" || item.state === "skipped"
-                        ? "success"
-                        : item.state === "cancelled" || item.state === "unconfirmed"
-                          ? "warning"
-                          : "neutral"}
+                    tone={
+                      item.state === "failed"
+                        ? "danger"
+                        : item.state === "added" || item.state === "skipped"
+                          ? "success"
+                          : item.state === "cancelled" || item.state === "unconfirmed"
+                            ? "warning"
+                            : "neutral"
+                    }
                     uppercase={false}
                   >
                     {#if item.state === "hashing" || item.state === "uploading"}
@@ -510,7 +601,7 @@
                   {#if !running && item.state !== "added" && item.state !== "skipped"}
                     <IconButton
                       size="sm"
-                      ariaLabel={`Remove ${item.file.name} from upload`}
+                      ariaLabel={`Remove ${localFilePath(item.file)} from upload`}
                       title="Remove"
                       onclick={() => removeItem(item.id)}
                     >
@@ -541,6 +632,8 @@
     {/if}
   </div>
 </DrawerShell>
+
+<PhotoCullConfirmation bind:this={confirmation} />
 
 <style>
   .picker {

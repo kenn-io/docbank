@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"fmt"
@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 // BenchmarkBatchMove measures complete transactions with unrelated vault nodes.
@@ -23,27 +25,25 @@ func BenchmarkBatchMove(b *testing.B) {
 							continue
 						}
 						b.Run(fmt.Sprintf("depth=%d/moves=%d/vault=%d/audited=%t/noop=%t", depth, count, vault, audited, noop), func(b *testing.B) {
-							s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
+							s, err := store.Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 							require.NoError(b, err)
 							b.Cleanup(func() { require.NoError(b, s.Close()) })
 							ctx := b.Context()
 							parentID, parentPath := s.RootID(), ""
 							for level := range depth {
 								name := fmt.Sprintf("level-%02d", level)
-								node, err := s.Mkdir(ctx, parentID, name)
-								require.NoError(b, err)
+								node := storetest.MustDir(b, s, parentID, name)
 								parentID, parentPath = node.ID, parentPath+"/"+name
 							}
-							requests := make([]BatchMoveRequest, count)
+							requests := make([]store.BatchMoveRequest, count)
 							ids := make([]int64, count)
 							for i := range 1000 {
 								name := fmt.Sprintf("file-%04d.txt", i)
-								node, err := s.CreateFile(ctx, parentID, name,
+								node := storetest.MustFile(b, s, parentID, name,
 									fmt.Sprintf("%064x", i+1), 128, "text/plain")
-								require.NoError(b, err)
 								if i < count {
 									ids[i] = node.ID
-									requests[i] = BatchMoveRequest{
+									requests[i] = store.BatchMoveRequest{
 										SourcePath:      parentPath + "/" + name,
 										DestinationPath: parentPath + "/renamed-" + name,
 									}
@@ -53,7 +53,7 @@ func BenchmarkBatchMove(b *testing.B) {
 								}
 							}
 							if vault > 0 {
-								seedBenchmarkDirectories(b, s, vault)
+								storetest.SeedBenchmarkDirectories(b, s, vault)
 							}
 							if audited {
 								plan, err := s.PreviewInitialAudit(ctx, parentID, "cli", nil)

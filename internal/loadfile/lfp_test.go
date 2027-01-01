@@ -11,8 +11,7 @@ import (
 )
 
 func TestLFPBoundaryFlagIsTheSecondIMParameter(t *testing.T) {
-	p, err := ReadProfile("lfp-ipro-v1")
-	require.NoError(t, err)
+	p := mustReadProfile(t, "lfp-ipro-v1")
 	raw, err := os.ReadFile("testdata/ab-package.lfp")
 	require.NoError(t, err)
 	var images []ImageRef
@@ -32,21 +31,19 @@ func TestLFPBoundaryFlagIsTheSecondIMParameter(t *testing.T) {
 }
 
 func TestLFPRejectsUnsupportedCommandsOffsetsAndOversizeFields(t *testing.T) {
-	p, err := ReadProfile("lfp-ipro-v1")
-	require.NoError(t, err)
+	p := mustReadProfile(t, "lfp-ipro-v1")
 	for _, command := range []string{"OF", "VF", "VN", "BF", "BR", "ZZ"} {
 		err := ScanLFP(t.Context(), strings.NewReader(command+",VOL001\n"), p, func(ImageRef) error { t.Fatal("unexpected image"); return nil })
 		require.ErrorIs(t, err, ErrUnrepresentable, command)
 	}
-	err = ScanLFP(t.Context(), strings.NewReader("IM,EXT000001,D,1,@VOL001;IMAGES;EXT000001.tif;2,0\n"), p, nil)
+	err := ScanLFP(t.Context(), strings.NewReader("IM,EXT000001,D,1,@VOL001;IMAGES;EXT000001.tif;2,0\n"), p, nil)
 	require.ErrorIs(t, err, ErrUnrepresentable)
 	tooLong := "IM," + strings.Repeat("x", MaxFieldValueBytes+1) + ",D,0,@VOL001;IMAGES;a.tif;2,0\n"
 	require.ErrorIs(t, ScanLFP(t.Context(), strings.NewReader(tooLong), p, nil), ErrMalformedInput)
 }
 
 func TestLFPCancelsCommentOnlyInput(t *testing.T) {
-	profile, err := ReadProfile("lfp-ipro-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "lfp-ipro-v1")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, ScanLFP(ctx, strings.NewReader("## synthetic comment\n"), profile, nil), context.Canceled)

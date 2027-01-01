@@ -97,12 +97,7 @@
       const message = result.evidence.inventory!.messages.find(
         (m) => m.path === result.evidence.inventory!.root_path,
       );
-      selected =
-        message?.alternatives.find((a) => a.kind === "html" && a.display_state === "available")
-          ?.part_path ??
-        message?.selected_body_path ??
-        message?.alternatives[0]?.part_path ??
-        "";
+      selected = message?.selected_body_path ?? message?.alternatives[0]?.part_path ?? "";
     })()
       .catch((cause: unknown) => {
         if (current) error = report(cause);
@@ -179,28 +174,37 @@
     Remote resources and sender scripts are blocked. HTML is a safe reading copy; the original EML
     remains available below.
   </p>
-  {#if loading}<p role="status">Loading and verifying the email…</p>
-  {:else if error}<p role="status">{error}</p>
+  {#if loading}
+    <p role="status">Loading and verifying the email…</p>
+  {:else if error}
+    <p role="status">{error}</p>
   {:else if message && metadata}
     <dl aria-label="Decoded email headers">
       {#each Object.entries(message.fields) as [name, fields]}
         {#if fields.length}
           <dt>{name.replaceAll("_", " ")}</dt>
           <dd>
-            {#each fields as field}<div>
+            {#each fields as field}
+              <div>
                 {field.text ?? `(${field.state})`}{#if field.state !== "decoded"}
-                  · {field.state}{/if}
-              </div>{/each}
+                  · {field.state}
+                {/if}
+              </div>
+            {/each}
           </dd>
-        {:else if ["subject", "from", "to"].includes(name)}<dt>{name}</dt>
-          <dd>(missing)</dd>{/if}
+        {:else if ["subject", "from", "to"].includes(name)}
+          <dt>{name}</dt>
+          <dd>(missing)</dd>
+        {/if}
       {/each}
       <dt>Date</dt>
       <dd>
         {message.date.civil ?? message.date.state}
-        {message.date.timezone_text ?? ""} · {message.date
-          .state}{#if message.date.timezone_state === "unknown_named"}
-          (unknown timezone){/if}
+        {message.date.timezone_text ?? ""} · {message.date.state}{#if
+          message.date.timezone_state === "unknown_named"
+        }
+          (unknown timezone)
+        {/if}
       </dd>
     </dl>
     <Button
@@ -208,22 +212,30 @@
       surface="soft"
       onclick={() => {
         showRaw = !showRaw;
-      }}>{showRaw ? "Hide raw headers" : "Show raw headers"}</Button
+      }}
     >
-    {#if showRaw}<div class="pre-frame" bind:this={rawHeadersFrame}>
+      {showRaw ? "Hide raw headers" : "Show raw headers"}
+    </Button>
+    {#if showRaw}
+      <div class="pre-frame" bind:this={rawHeadersFrame}>
         <pre
           aria-label="Raw email headers"
-          {@attach overlayScrollbars({ axis: "both", host: rawHeadersFrame })}>{raw}</pre>
-      </div>{/if}
+          {@attach overlayScrollbars({ axis: "both", host: rawHeadersFrame })}
+          >{raw}</pre>
+      </div>
+    {/if}
     <p role="status">
       MIME inventory: {inventory?.state}. Body and inline bytes are SHA-256 verified before display.
     </p>
     {#if diagnostics.length}
       <Disclosure variant="plain" title={`MIME warnings (${diagnostics.length})`}>
         <ul>
-          {#each diagnostics as diagnostic}<li>
-              {diagnostic.path ? `Part ${diagnostic.path} · ` : ""}{diagnostic.code}: {diagnostic.detail}
-            </li>{/each}
+          {#each diagnostics as diagnostic}
+            <li>
+              {diagnostic.path ? `Part ${diagnostic.path} · ` : ""}{diagnostic.code}:
+              {diagnostic.detail}
+            </li>
+          {/each}
         </ul>
       </Disclosure>
     {/if}
@@ -239,20 +251,21 @@
           selected = value;
         }}
       />
-    {:else}<p role="status">No displayable body. Original MIME remains available.</p>{/if}
+    {:else}
+      <p role="status">No displayable body. Original MIME remains available.</p>
+    {/if}
     {#if bodyError}<p role="status">{bodyError}</p>{/if}
-    {#if warnings.length}<Disclosure
-        variant="plain"
-        title={`Reading-copy changes (${warnings.length})`}
-      >
+    {#if warnings.length}
+      <Disclosure variant="plain" title={`Reading-copy changes (${warnings.length})`}>
         <ul>
           {#each warnings as warning}<li>{warning}</li>{/each}
         </ul>
-      </Disclosure>{/if}
+      </Disclosure>
+    {/if}
     {#if frame}
-      <button class="escape" bind:this={escapeButton} type="button" onclick={() => iframe?.focus()}
-        >Enter email body · Escape returns here</button
-      >
+      <button class="escape" bind:this={escapeButton} type="button" onclick={() => iframe?.focus()}>
+        Enter email body · Escape returns here
+      </button>
       {#key frame.nonce}
         <iframe
           bind:this={iframe}
@@ -273,26 +286,28 @@
           class="plain-body"
           aria-label="Plain text email body"
           tabindex="0"
-          {@attach overlayScrollbars({ axis: "both", host: plainBodyFrame })}>{text}</pre>
+          {@attach overlayScrollbars({ axis: "both", host: plainBodyFrame })}
+          >{text}</pre>
       </div>
     {/if}
-    {#if inlineParts.length}<Disclosure
-        variant="plain"
-        title={`Inline MIME resources (${inlineParts.length})`}
-      >
+    {#if inlineParts.length}
+      <Disclosure variant="plain" title={`Inline MIME resources (${inlineParts.length})`}>
         <ul>
-          {#each inlineParts as part}<li>
-              Part {part.path}: {part.filename.safe_name ||
-                part.content_id.value ||
-                "Unnamed inline part"} · {part.decode_state}
-            </li>{/each}
+          {#each inlineParts as part}
+            <li>
+              Part {part.path}:
+              {part.filename.safe_name || part.content_id.value || "Unnamed inline part"} ·
+              {part.decode_state}
+            </li>
+          {/each}
         </ul>
         <p>
           Inline display supports PNG and JPEG, up to 5 MiB and 8 million pixels each, 128
           occurrences, 16 MiB and 32 million pixels total. Other resources retain placeholders and
           their original MIME bytes.
         </p>
-      </Disclosure>{/if}
+      </Disclosure>
+    {/if}
     <Button size="sm" surface="soft" onclick={onattachments}>Inspect attachment documents</Button>
     {#if node}<EmailPDFButton {session} {node} version={metadata.version} {onauthfailure} />{/if}
   {/if}

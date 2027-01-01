@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"text/tabwriter"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const maxVersionsLimit = 1000
@@ -78,18 +79,15 @@ var versionsListCmd = &cobra.Command{
 		if versionsJSON {
 			return writeVersionJSON(cmd.OutOrStdout(), page)
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "VERSION\tNODE REV\tSIZE\tRECORDED\tKIND\tCURRENT")
+		rows := [][]string{{"VERSION", "NODE REV", "SIZE", "RECORDED", "KIND", "CURRENT"}}
 		for _, version := range page.Items {
 			current := ""
 			if version.ID == node.CurrentVersionID {
 				current = "yes"
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\t%s\n",
-				version.ID, version.NodeRevision, version.Size, version.RecordedAt,
-				version.TransitionKind, current)
+			rows = append(rows, []string{version.ID, strconv.FormatInt(version.NodeRevision, 10), strconv.FormatInt(version.Size, 10), version.RecordedAt, version.TransitionKind, current})
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 			return fmt.Errorf("writing content versions: %w", err)
 		}
 		if versionsOffset+len(page.Items) < page.Total {
@@ -122,24 +120,25 @@ var versionsShowCmd = &cobra.Command{
 		if versionJSON {
 			return writeVersionJSON(cmd.OutOrStdout(), version)
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintf(w, "Version:\t%s\n", version.ID)
-		_, _ = fmt.Fprintf(w, "Node:\t%d\n", version.NodeID)
-		_, _ = fmt.Fprintf(w, "Node revision:\t%d\n", version.NodeRevision)
-		_, _ = fmt.Fprintf(w, "Recorded:\t%s\n", version.RecordedAt)
-		_, _ = fmt.Fprintf(w, "Kind:\t%s\n", version.TransitionKind)
-		_, _ = fmt.Fprintf(w, "Blob:\t%s\n", version.BlobHash)
-		if version.MD5 != "" {
-			_, _ = fmt.Fprintf(w, "MD5:\t%s\n", version.MD5)
+		rows := [][]string{
+			{"Version:", version.ID},
+			{"Node:", strconv.FormatInt(version.NodeID, 10)},
+			{"Node revision:", strconv.FormatInt(version.NodeRevision, 10)},
+			{"Recorded:", version.RecordedAt},
+			{"Kind:", version.TransitionKind},
+			{"Blob:", version.BlobHash},
 		}
-		_, _ = fmt.Fprintf(w, "Size:\t%d\n", version.Size)
+		if version.MD5 != "" {
+			rows = append(rows, []string{"MD5:", version.MD5})
+		}
+		rows = append(rows, []string{"Size:", strconv.FormatInt(version.Size, 10)})
 		if version.MimeType != "" {
-			_, _ = fmt.Fprintf(w, "Media type:\t%s\n", version.MimeType)
+			rows = append(rows, []string{"Media type:", version.MimeType})
 		}
 		if version.SourceVersionID != nil {
-			_, _ = fmt.Fprintf(w, "Source version:\t%s\n", *version.SourceVersionID)
+			rows = append(rows, []string{"Source version:", *version.SourceVersionID})
 		}
-		return w.Flush()
+		return termtext.WriteTable(cmd.OutOrStdout(), rows)
 	},
 }
 
@@ -180,7 +179,10 @@ storage repack for dead packed space. The default is a dry run.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		request := api.VersionPruneRequest{
 			VersionIDs: pruneVersionIDs, KeepNewest: pruneKeepNewest,
-			OlderThan: pruneOlderThan, AllPrior: pruneAllPrior, Run: pruneRun,
+			AllPrior: pruneAllPrior, Run: pruneRun,
+		}
+		if cmd.Flags().Changed("older-than") {
+			request.OlderThan = new(pruneOlderThan)
 		}
 		if cmd.Flags().Changed("keep-newest") && pruneKeepNewest < 1 {
 			return usageError(errors.New("--keep-newest must be at least 1"))
@@ -213,6 +215,8 @@ storage repack for dead packed space. The default is a dry run.`,
 		return nil
 	},
 }
+
+const prunePreviewIDLimit = 100
 
 func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
@@ -250,6 +254,13 @@ func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) 
 	}
 	if !report.Run {
 		if len(report.Candidates) > 0 {
+			shown := report.Candidates[:min(len(report.Candidates), prunePreviewIDLimit)]
+			for _, version := range shown {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "version: %s\n", version.ID)
+			}
+			if omitted := len(report.Candidates) - len(shown); omitted > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d more; use --json for every version ID\n", omitted)
+			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dry run — pass --run to prune")
 		}
 		return
@@ -257,6 +268,7 @@ func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) 
 	if report.Changed {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "pruned %d version(s); node revision is now %d\n",
 			report.DeletedVersions, report.Node.Revision)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "pruning leaves files on disk; run 'docbank vault gc --run' to remove unused loose files")
 		return
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "pruned 0 version(s); nothing to do")

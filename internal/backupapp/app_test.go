@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"go.kenn.io/kit/pack"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,16 +20,23 @@ import (
 	"testing"
 	"uuid"
 
+	"go.kenn.io/kit/pack"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/auditstore"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -140,8 +146,7 @@ func (zeroReader) Read(p []byte) (int, error) {
 func newArchiveFixture(t *testing.T) *archiveFixture {
 	t.Helper()
 	root := t.TempDir()
-	metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(root, "docbank.db"))
 	return archiveFixtureWithStore(t, root, metadata)
 }
 
@@ -149,8 +154,7 @@ func archiveFixtureWithStore(t *testing.T, root string, metadata *store.Store) *
 	t.Helper()
 	blobsDir := filepath.Join(root, "blobs")
 	require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
-	blobs, err := blob.New(store.NewPackCatalog(metadata), blobsDir)
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobsDir)
 	t.Cleanup(func() {
 		require.NoError(t, blobs.Close())
 		require.NoError(t, metadata.Close())
@@ -183,12 +187,8 @@ func archiveFixtureWithStore(t *testing.T, root string, metadata *store.Store) *
 func seedOwnedVault(t *testing.T, target string) packstore.Ownership {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Join(target, "blobs", "tmp"), 0o700))
-	metadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
-	blobs, err := blob.New(
-		store.NewPackCatalog(metadata), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), filepath.Join(target, "blobs"))
 	ownership := store.NewPackCatalog(metadata).PrimaryOwnership()
 	require.NoError(t, blobs.Close())
 	require.NoError(t, metadata.Close())
@@ -218,9 +218,8 @@ func exportBackupMetadata(t *testing.T, metadata *store.Store) []byte {
 func markRestoreTarget(t *testing.T, target string) string {
 	t.Helper()
 	seedOwnedVault(t, target)
-	metadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
-	_, err = metadata.Mkdir(t.Context(), metadata.RootID(), "preexisting-restore-marker")
+	metadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
+	_, err := metadata.Mkdir(t.Context(), metadata.RootID(), "preexisting-restore-marker")
 	require.NoError(t, err)
 	require.NoError(t, metadata.Close())
 	data, err := os.ReadFile(filepath.Join(target, "docbank.db"))
@@ -235,8 +234,7 @@ func assertRestoreTargetUnchanged(t *testing.T, target, wantDigest string) {
 	require.NoError(t, err)
 	digest := sha256.Sum256(data)
 	assert.Equal(t, wantDigest, hex.EncodeToString(digest[:]))
-	metadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	defer func() { require.NoError(t, metadata.Close()) }()
 	_, err = metadata.NodeByPath(t.Context(), "/preexisting-restore-marker")
 	assert.NoError(t, err)
@@ -247,14 +245,13 @@ func TestJSONLBackupRestoresPeopleAndRebuildsAttribution(t *testing.T) {
 	ctx := t.Context()
 	person, err := fixture.metadata.CreatePerson(ctx, "Example Person", "operator")
 	require.NoError(t, err)
-	file, err := fixture.metadata.NodeByPath(ctx, "/alpha.txt")
-	require.NoError(t, err)
-	_, err = fixture.metadata.SetCustodian(ctx, store.CustodianRequest{
-		Scope:    store.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
+	file := mustNodeAt(t, fixture.metadata, "/alpha.txt")
+	_, err = fixture.metadata.SetCustodian(ctx, peoplestore.CustodianRequest{
+		Scope:    peoplestore.CustodianScope{Kind: "document", NodeID: file.ID, ContentVersionID: file.CurrentVersionID},
 		PersonID: person.PersonID, RawLabel: person.DisplayName, Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
 	})
 	require.NoError(t, err)
-	_, err = fixture.metadata.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{
+	_, err = fixture.metadata.AssertDocumentPerson(ctx, photostore.PersonDocumentAssertion{
 		ContentVersionID: file.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1,
 	})
 	require.NoError(t, err)
@@ -265,18 +262,14 @@ func TestJSONLBackupRestoresPeopleAndRebuildsAttribution(t *testing.T) {
 	worker := processing.NewDocumentPeopleBackfill(fixture.metadata, nil, nil)
 	worker.DrainOnce = true
 	require.NoError(t, worker.Run(ctx))
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(ctx, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(ctx, repo, "test-version", backup.RestoreOptions{TargetDir: target})
-	require.NoError(t, err)
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	_, err = restored.DocumentPeopleBuild(ctx, operationID)
-	require.ErrorIs(t, err, store.ErrNotFound, "restore rebuilds attribution without copying rebuild receipts")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "restore rebuilds attribution without copying rebuild receipts")
 	restoredPerson, _, err := restored.PersonByID(ctx, person.PersonID)
 	require.NoError(t, err)
 	require.Equal(t, person, restoredPerson)
@@ -306,14 +299,14 @@ func checkPhotoBackupRoundTrip(t *testing.T, fixture *archiveFixture) {
 	require.NoError(t, err)
 	asset, err := fixture.metadata.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
-	_, err = fixture.metadata.SetPhotoSettings(ctx, 1, store.PhotoSettingsUpdate{Preference: new("image")})
+	_, err = fixture.metadata.SetPhotoSettings(ctx, 1, photostore.PhotoSettingsUpdate{Preference: new("image")})
 	require.NoError(t, err)
 
 	album, err := fixture.metadata.CreatePhotoSet(ctx, "Recovered album")
 	require.NoError(t, err)
-	_, err = fixture.metadata.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	_, err = fixture.metadata.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	checkout, _, _, err := fixture.metadata.CreatePhotoCheckout(ctx, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, filepath.Join(t.TempDir(), "checkout"), "synthetic-destination", 0)
+	checkout, _, _, err := fixture.metadata.CreatePhotoCheckout(ctx, photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, filepath.Join(t.TempDir(), "checkout"), "synthetic-destination", 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, checkout.ID)
 	asset, err = fixture.metadata.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
@@ -321,14 +314,13 @@ func checkPhotoBackupRoundTrip(t *testing.T, fixture *archiveFixture) {
 	require.NoError(t, fixture.metadata.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	token, _, err := fixture.metadata.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	ctx = store.WithPhotoHiddenToken(ctx, token)
+	ctx = photostore.WithPhotoHiddenToken(ctx, token)
 	asset, err = fixture.metadata.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 	_, err = fixture.metadata.TrashPhotoAsset(ctx, asset.ID, asset.Revision)
 	require.NoError(t, err)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	_, err = backupapp.Create(ctx, repo, "photo-round-trip", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{})
 	require.NoError(t, err)
@@ -337,14 +329,13 @@ func checkPhotoBackupRoundTrip(t *testing.T, fixture *archiveFixture) {
 	target := filepath.Join(t.TempDir(), "restored")
 	_, err = backupapp.Restore(ctx, repo, "photo-round-trip", backup.RestoreOptions{TargetDir: target})
 	require.NoError(t, err)
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	_, err = restored.PhotoAssetByID(ctx, asset.ID)
-	require.ErrorIs(t, err, store.ErrHiddenLocked, "the source unlock token must not unlock the restored asset")
+	require.ErrorIs(t, err, photostore.ErrHiddenLocked, "the source unlock token must not unlock the restored asset")
 	token, _, err = restored.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	ctx = store.WithPhotoHiddenToken(ctx, token)
+	ctx = photostore.WithPhotoHiddenToken(ctx, token)
 	restoredAsset, err := restored.PhotoAssetByID(ctx, asset.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, restoredAsset.ExcludedAt)
@@ -395,14 +386,11 @@ func checkJSONLLooseSnapshotVerifyAndRestore(t *testing.T, fixture *archiveFixtu
 	require.NoError(t, err)
 	require.NoError(t, fixture.metadata.RegisterBlobStore(t.Context(), archiveStore))
 	app := backupapp.New("test-version")
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{
-			Jobs: 2,
-		})
-	require.NoError(t, err)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{
+		Jobs: 2,
+	})
 	require.NotNil(t, manifest.Metadata)
 	require.Len(t, manifest.Auxiliary, 1)
 	assert.Equal(t, "placement", manifest.Auxiliary[0].Name)
@@ -435,16 +423,15 @@ func checkJSONLLooseSnapshotVerifyAndRestore(t *testing.T, fixture *archiveFixtu
 	})
 	require.ErrorContains(t, err, "requires a MetadataRestorer")
 
-	restored, err := backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{
+	restored := mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{
 		TargetDir: target, Jobs: 2,
 	})
-	require.NoError(t, err)
 	assert.Equal(t, int64(2), restored.AttachmentBlobs)
 	assert.Equal(t, int64(2), restored.PackedAttachmentBlobs)
 	assert.Zero(t, restored.LooseAttachmentBlobs)
 
 	restoredStore, err := store.OpenForRestore(
-		t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver(),
+		t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver(),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, string(wantMetadata), string(exportMetadata(t, restoredStore)))
@@ -454,8 +441,7 @@ func checkJSONLLooseSnapshotVerifyAndRestore(t *testing.T, fixture *archiveFixtu
 	assert.Equal(t, "primary", restoredStores[0].Role)
 	assert.NotEqual(t, sourceStore.ID, restoredStores[0].ID)
 	assert.NotEqual(t, sourceStore.OwnershipEpoch, restoredStores[0].OwnershipEpoch)
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
 	for name, want := range fixture.content {
 		node, nodeErr := restoredStore.NodeByPath(t.Context(), "/"+name)
 		require.NoError(t, nodeErr)
@@ -476,8 +462,7 @@ func checkJSONLLooseSnapshotVerifyAndRestore(t *testing.T, fixture *archiveFixtu
 
 func TestJSONLRestoreRebuildsTimelineFromBoundProvenance(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	source, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	source := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 	run, err := fixture.metadata.BeginIngest(t.Context(), "filesystem", "Synthetic timeline source")
 	require.NoError(t, err)
 	const originalMtime = "2024-01-02T03:04:05Z"
@@ -488,20 +473,12 @@ func TestJSONLRestoreRebuildsTimelineFromBoundProvenance(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, added)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{},
-	)
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target},
-	)
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
 
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	view, err := restored.DocumentEventsForVersion(t.Context(), observed.CurrentVersionID)
 	require.NoError(t, err)
@@ -525,7 +502,7 @@ func TestJSONLRestorePreservesAuthorityWhenAggregateTimelineOutputExceedsBound(t
 	original := []byte("From: Sender <sender@example.test>\r\nTo: " + recipientHeader +
 		"\r\nCc: " + recipientHeader + "\r\nBcc: " + recipientHeader +
 		"\r\nDate: Tue, 2 Jan 2024 03:04:05 -0700\r\nSubject: Synthetic restore\r\n\r\nbody")
-	var source store.Node
+	var source corestore.Node
 	require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 		hash, size, err := fixture.blobs.WriteContext(t.Context(), bytes.NewReader(original))
 		if err != nil {
@@ -566,25 +543,16 @@ func TestJSONLRestorePreservesAuthorityWhenAggregateTimelineOutputExceedsBound(t
 	require.Zero(t, sourceCoverage.Failed)
 	require.Equal(t, int64(1), sourceCoverage.Unavailable)
 	_, err = fixture.metadata.DocumentEventsForVersion(t.Context(), source.CurrentVersionID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{},
-	)
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target},
-	)
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
 
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	restoredNode, err := restored.NodeByPath(t.Context(), "/over-limit.eml")
-	require.NoError(t, err)
+	restoredNode := mustNodeAt(t, restored, "/over-limit.eml")
 	require.Equal(t, source.CurrentVersionID, restoredNode.CurrentVersionID)
 	restoredMetadata, restoredF10, err := restored.ActiveSourceMetadata(t.Context(), source.BlobHash)
 	require.NoError(t, err)
@@ -593,8 +561,7 @@ func TestJSONLRestorePreservesAuthorityWhenAggregateTimelineOutputExceedsBound(t
 	require.NoError(t, err)
 	require.Equal(t, canonical, restoredCanonical)
 
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, restoredBlobs.Close()) })
 	reader, err := restoredBlobs.OpenContext(t.Context(), restoredNode.BlobHash)
 	require.NoError(t, err)
@@ -609,16 +576,14 @@ func TestJSONLRestorePreservesAuthorityWhenAggregateTimelineOutputExceedsBound(t
 	require.Zero(t, coverage.Failed)
 	require.Equal(t, int64(1), coverage.Unavailable)
 	_, err = restored.DocumentEventsForVersion(t.Context(), source.CurrentVersionID)
-	require.ErrorIs(t, err, store.ErrNotFound, "restore must not fabricate a timeline head")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "restore must not fabricate a timeline head")
 }
 
 func TestJSONLSnapshotRestoresRenditionBytesBeforeVerifyingHeads(t *testing.T) {
 	checkBackupRestoresRenditionBytesAndSearch(t, func(t *testing.T, repo *backup.Repo, target string) *store.Store {
 		t.Helper()
-		_, err := backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target})
-		require.NoError(t, err)
-		restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-		require.NoError(t, err)
+		mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
+		restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 		return restored
 	})
 }
@@ -626,8 +591,7 @@ func TestJSONLSnapshotRestoresRenditionBytesBeforeVerifyingHeads(t *testing.T) {
 func checkBackupRestoresRenditionBytesAndSearch(t *testing.T, restore func(*testing.T, *backup.Repo, string) *store.Store) {
 	t.Helper()
 	fixture := newArchiveFixture(t)
-	source, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	source := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 
 	artifactContents := []struct {
 		name    string
@@ -682,7 +646,7 @@ func checkBackupRestoresRenditionBytesAndSearch(t *testing.T, restore func(*test
 	}
 	canonical, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(t, err)
-	profileRecord := store.ProcessingProfileRecord{
+	profileRecord := processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -695,7 +659,7 @@ func checkBackupRestoresRenditionBytesAndSearch(t *testing.T, restore func(*test
 	capturedPolicy := jsontext.Value(
 		`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`,
 	)
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID: strings.Repeat("7", 64), VaultID: fixture.metadata.VaultID(), SourceSHA256: source.BlobHash,
 		RenditionRequestFingerprint:       fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:        fingerprints.EvidenceLexical,
@@ -706,47 +670,42 @@ func checkBackupRestoresRenditionBytesAndSearch(t *testing.T, restore func(*test
 		MarkdownChecksum: artifactHashes[1], Completeness: document.EvidenceComplete,
 		Warnings: []string{}, CompletedAt: "2026-08-25T12:00:00.000000000Z",
 		DeclaredArtifactCount: 2,
-		Units: []store.RenditionUnitRecord{{
+		Units: []processingstore.RenditionUnitRecord{{
 			ID: "unit", EvidenceUnitID: "retained-unit", Order: 0, Checksum: backupHash("restore unit"),
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
 				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
 		}},
-		LexicalSegments: []store.RenditionLexicalSegmentRecord{{
+		LexicalSegments: []processingstore.RenditionLexicalSegmentRecord{{
 			ID: "segment", UnitID: "unit", Order: 0, CharStart: 0, CharEnd: len("retained searchable phrase"),
 			Checksum: backupHash("restore segment"), Text: "retained searchable phrase",
 		}},
-		Artifacts: []store.RenditionArtifactRecord{
+		Artifacts: []processingstore.RenditionArtifactRecord{
 			{ID: "evidence", Role: "normalized_evidence", BlobHash: artifactHashes[0],
-				Size: int64(len(artifactContents[0].content)), Checksum: artifactHashes[0], State: store.RenditionArtifactVerified},
+				Size: int64(len(artifactContents[0].content)), Checksum: artifactHashes[0], State: processingstore.RenditionArtifactVerified},
 			{ID: "markdown", Role: "sanitized_markdown", BlobHash: artifactHashes[1],
-				Size: int64(len(artifactContents[1].content)), Checksum: artifactHashes[1], State: store.RenditionArtifactVerified},
+				Size: int64(len(artifactContents[1].content)), Checksum: artifactHashes[1], State: processingstore.RenditionArtifactVerified},
 		},
 	}
 	require.NoError(t, fixture.metadata.StageRenditionBuild(t.Context(), build))
 	generation, err := fixture.metadata.StageLexicalGeneration(t.Context(), strings.Repeat("f", 64))
 	require.NoError(t, err)
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: strings.Repeat("9", 64), VaultID: fixture.metadata.VaultID(),
 		ContentVersionID: source.CurrentVersionID, BuildID: build.ID,
 		Profile: profileRecord, AttachedAt: "2026-08-25T12:01:00.000000000Z",
 	}
-	require.NoError(t, fixture.metadata.PublishRenditionAndLexicalHeads(t.Context(), attachment, store.RenditionHeadRecord{
+	require.NoError(t, fixture.metadata.PublishRenditionAndLexicalHeads(t.Context(), attachment, corestore.RenditionHeadRecord{
 		ContentVersionID:             source.CurrentVersionID,
 		ProcessingProfileFingerprint: profileRecord.Fingerprint,
 		AttachmentID:                 attachment.ID, PublishedAt: "2026-08-25T12:02:00.000000000Z",
 	}, generation.ID))
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{},
-	)
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	target := filepath.Join(t.TempDir(), "restored")
 	restoredMetadata := restore(t, repo, target)
 	t.Cleanup(func() { require.NoError(t, restoredMetadata.Close()) })
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, restoredBlobs.Close()) })
 	view, err := restoredMetadata.ActiveRendition(
 		t.Context(), source.CurrentVersionID, profileRecord.Fingerprint,
@@ -769,32 +728,23 @@ func checkBackupRestoresRenditionBytesAndSearch(t *testing.T, restore func(*test
 
 func TestOverwriteRestorePublishesMatchingPrimaryOwnership(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 1},
 	)
-	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "existing-vault")
 	priorOwnership := seedOwnedVault(t, target)
 
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version",
+	mustRestoreBackup(t, repo, "test-version",
 		backup.RestoreOptions{TargetDir: target, Overwrite: true, Jobs: 1},
 	)
-	require.NoError(t, err)
 
-	restoredMetadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restoredMetadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	defer func() { require.NoError(t, restoredMetadata.Close()) }()
 	restoredOwnership := store.NewPackCatalog(restoredMetadata).PrimaryOwnership()
 	assert.NotEqual(t, priorOwnership, restoredOwnership)
-	restoredBlobs, err := blob.New(
-		store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"))
 	require.NoError(t, restoredBlobs.Close())
 }
 
@@ -802,21 +752,37 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 	fixture := newArchiveFixture(t)
 	sourcePrimary, err := fixture.metadata.PrimaryBlobStore(t.Context())
 	require.NoError(t, err)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 1},
 	)
-	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "existing-vault")
 	priorOwnership := seedOwnedVault(t, target)
-	seeded, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	seeded := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	_, err = seeded.SetLaneControl(t.Context(),
-		store.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
+		processingstore.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
+	ctx := t.Context()
+	blobs := mustBlobs(t, store.NewPackCatalog(seeded), filepath.Join(target, "blobs"))
+	hash, size, err := blobs.WriteContext(ctx, strings.NewReader("photo bytes"))
+	require.NoError(t, err)
+	node, err := seeded.CreateFile(ctx, seeded.RootID(), "photo.cr2", hash, size, "image/x-canon-cr2")
+	require.NoError(t, err)
+	output, n, err := blobs.WriteContext(ctx, strings.NewReader("preview bytes"))
+	require.NoError(t, err)
+	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
+	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
+		ContractVersion: document.VisualPreviewContractV1, SourceSHA256: hash,
+		Recipe: recipe, State: document.VisualPreviewReady,
+		Output: &document.VisualPreviewOutputV1{BlobSHA256: output, Size: n, MediaType: "image/jpeg", Width: 320, Height: 240},
+	})
+	require.NoError(t, err)
+	preview, err := seeded.PublishVisualPreview(ctx, node.CurrentVersionID, canonical, &corestore.BlobPhysical{Encoding: "raw", StoredBytes: n})
+	require.NoError(t, err)
+
+	require.NoError(t, blobs.Close())
 	require.NoError(t, seeded.Close())
 	claimedPath := filepath.Join(t.TempDir(), "claimed-store")
 	claimedBinding := config.StoreBindingConfig{Kind: "filesystem", Path: claimedPath}
@@ -839,7 +805,7 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 		}},
 	}
 	_, err = backupapp.RestoreWithPlacement(
-		t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: target, Overwrite: true, Jobs: 1},
 		backupapp.RestorePlacementOptions{
 			Map: &mapping,
@@ -850,43 +816,33 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 	)
 	require.ErrorContains(t, err, "explicit takeover is required")
 
-	priorMetadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
+	priorMetadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
+	got, err := priorMetadata.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, preview.RecipeFingerprint)
 	require.NoError(t, err)
+	require.Equal(t, preview.GenerationID, got.GenerationID)
 	assert.Equal(t, priorOwnership, store.NewPackCatalog(priorMetadata).PrimaryOwnership())
-	priorBlobs, err := blob.New(
-		store.NewPackCatalog(priorMetadata), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	priorBlobs := mustBlobs(t, store.NewPackCatalog(priorMetadata), filepath.Join(target, "blobs"))
 	require.NoError(t, priorBlobs.Close())
 	require.NoError(t, priorMetadata.Close())
 
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version",
+	mustRestoreBackup(t, repo, "test-version",
 		backup.RestoreOptions{TargetDir: target, Overwrite: true, Jobs: 1},
 	)
-	require.NoError(t, err)
-	restoredMetadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restoredMetadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	reset, err := restoredMetadata.LaneControl(t.Context(), "place")
 	require.NoError(t, err)
-	assert.Equal(t, store.LaneControl{Lane: "place", Concurrency: 1, Revision: 1}, reset)
-	restoredBlobs, err := blob.New(
-		store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	assert.Equal(t, processingstore.LaneControl{Lane: "place", Concurrency: 1, Revision: 1}, reset)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"))
 	require.NoError(t, restoredBlobs.Close())
 	require.NoError(t, restoredMetadata.Close())
 }
 
 func TestOverwriteRestoreRecoversInterruptedHandoffOverOpaqueDatabase(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 1},
 	)
-	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "opaque-target")
 	require.NoError(t, os.MkdirAll(target, 0o700))
@@ -907,17 +863,11 @@ func TestOverwriteRestoreRecoversInterruptedHandoffOverOpaqueDatabase(t *testing
 	require.NoError(t, err)
 	require.NoError(t, handoff.Prepare(t.Context()))
 
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version",
+	mustRestoreBackup(t, repo, "test-version",
 		backup.RestoreOptions{TargetDir: target, Overwrite: true, Jobs: 1},
 	)
-	require.NoError(t, err)
-	restoredMetadata, err := store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
-	restoredBlobs, err := blob.New(
-		store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	restoredMetadata := mustOpenStore(t, databasePath)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredMetadata), filepath.Join(target, "blobs"))
 	require.NoError(t, restoredBlobs.Close())
 	require.NoError(t, restoredMetadata.Close())
 }
@@ -979,13 +929,10 @@ func TestRestoreStoreMapRebuildsRemoteOnlyPlacementWithFreshIdentity(t *testing.
 	fixture := newArchiveFixture(t)
 	sourcePrimary, err := fixture.metadata.PrimaryBlobStore(t.Context())
 	require.NoError(t, err)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 1},
 	)
-	require.NoError(t, err)
 
 	archivePath := filepath.Join(t.TempDir(), "archive-store")
 	binding := config.StoreBindingConfig{Kind: "filesystem", Path: archivePath}
@@ -1037,7 +984,7 @@ func TestRestoreStoreMapRebuildsRemoteOnlyPlacementWithFreshIdentity(t *testing.
 		}},
 	}
 	result, err := backupapp.RestoreWithPlacement(
-		t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: target, Jobs: 1},
 		backupapp.RestorePlacementOptions{
 			Map: &mapping,
@@ -1050,8 +997,7 @@ func TestRestoreStoreMapRebuildsRemoteOnlyPlacementWithFreshIdentity(t *testing.
 	assert.Equal(t, int64(2), result.LooseAttachmentBlobs)
 	assert.Zero(t, result.PackedAttachmentBlobs)
 
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	defer func() { require.NoError(t, restored.Close()) }()
 	stores, err := restored.BlobStores(t.Context())
 	require.NoError(t, err)
@@ -1099,13 +1045,10 @@ func TestRestoreStoreMapFailureLeavesTargetDatabaseUnpublished(t *testing.T) {
 	fixture := newArchiveFixture(t)
 	sourcePrimary, err := fixture.metadata.PrimaryBlobStore(t.Context())
 	require.NoError(t, err)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 1},
 	)
-	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "restored")
 	mapping := backupapp.RestoreStoreMap{
@@ -1115,7 +1058,7 @@ func TestRestoreStoreMapFailureLeavesTargetDatabaseUnpublished(t *testing.T) {
 		}},
 	}
 	_, err = backupapp.RestoreWithPlacement(
-		t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: target, Jobs: 1},
 		backupapp.RestorePlacementOptions{Map: &mapping},
 	)
@@ -1155,13 +1098,10 @@ func TestRestoreStoreMapKeepsAuditedBytesOnPrimaryWithoutAcknowledgment(t *testi
 	require.NoError(t, err)
 	sourcePrimary, err := fixture.metadata.PrimaryBlobStore(t.Context())
 	require.NoError(t, err)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 1},
 	)
-	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "restored")
 	mapping := backupapp.RestoreStoreMap{
@@ -1172,7 +1112,7 @@ func TestRestoreStoreMapKeepsAuditedBytesOnPrimaryWithoutAcknowledgment(t *testi
 		}},
 	}
 	_, err = backupapp.RestoreWithPlacement(
-		t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: target, Jobs: 1},
 		backupapp.RestorePlacementOptions{
 			Map: &mapping,
@@ -1182,8 +1122,7 @@ func TestRestoreStoreMapKeepsAuditedBytesOnPrimaryWithoutAcknowledgment(t *testi
 		},
 	)
 	require.NoError(t, err)
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	defer func() { require.NoError(t, restored.Close()) }()
 	for _, content := range fixture.content {
 		hash, parseErr := packstore.ParseHash(
@@ -1205,7 +1144,7 @@ func TestRestoreStoreMapKeepsAuditedBytesOnPrimaryWithoutAcknowledgment(t *testi
 		}},
 	}
 	_, err = backupapp.RestoreWithPlacement(
-		t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: acknowledgedTarget, Jobs: 1},
 		backupapp.RestorePlacementOptions{
 			Map: &acknowledged,
@@ -1217,8 +1156,7 @@ func TestRestoreStoreMapKeepsAuditedBytesOnPrimaryWithoutAcknowledgment(t *testi
 		},
 	)
 	require.NoError(t, err)
-	acknowledgedStore, err := store.Open(t.Context(), filepath.Join(acknowledgedTarget, "docbank.db"))
-	require.NoError(t, err)
+	acknowledgedStore := mustOpenStore(t, filepath.Join(acknowledgedTarget, "docbank.db"))
 	defer func() { require.NoError(t, acknowledgedStore.Close()) }()
 	for _, content := range fixture.content {
 		hash, parseErr := packstore.ParseHash(
@@ -1233,8 +1171,7 @@ func TestRestoreStoreMapKeepsAuditedBytesOnPrimaryWithoutAcknowledgment(t *testi
 
 func TestCompressedLooseSnapshotRestoresIndexedAuthority(t *testing.T) {
 	root := t.TempDir()
-	metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(root, "docbank.db"))
 	blobsDir := filepath.Join(root, "blobs")
 	require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
 	blobs, err := blob.NewWithOptions(store.NewPackCatalog(metadata), blobsDir, blob.Options{
@@ -1257,23 +1194,19 @@ func TestCompressedLooseSnapshotRestoresIndexedAuthority(t *testing.T) {
 			return writeErr
 		}
 		_, writeErr = metadata.CreateFile(t.Context(), metadata.RootID(), "compressed.txt",
-			written.Hash, written.Size, "text/plain", store.BlobPhysical{
+			written.Hash, written.Size, "text/plain", corestore.BlobPhysical{
 				Encoding: "zstd", StoredBytes: written.StoredSize, PackEligible: written.PackEligible,
 			})
 		return writeErr
 	}))
 	require.Equal(t, packstore.LooseEncodingZstd, written.Encoding)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(t.Context(), repo, "test-version", metadata, blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", metadata, blobs, backup.CreateOptions{})
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target})
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
 
-	restoredStore, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restoredStore := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restoredStore.Close()) })
 	physical, err := restoredStore.PhysicalContent(t.Context(), written.Hash)
 	require.NoError(t, err)
@@ -1284,10 +1217,9 @@ func TestCompressedLooseSnapshotRestoresIndexedAuthority(t *testing.T) {
 	assert.True(t, physical.PackEligible)
 	backlog, err := restoredStore.LooseBacklog(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, store.LooseBacklog{}, backlog)
+	assert.Equal(t, corestore.LooseBacklog{}, backlog)
 
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, restoredBlobs.Close()) })
 	reader, size, err := restoredBlobs.OpenStreamContext(t.Context(), written.Hash)
 	require.NoError(t, err)
@@ -1302,8 +1234,7 @@ func TestCompressedLooseSnapshotRestoresIndexedAuthority(t *testing.T) {
 func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 	root := t.TempDir()
 	databasePath := filepath.Join(root, "docbank.db")
-	metadata, err := store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, databasePath)
 	blobsDir := filepath.Join(root, "blobs")
 	require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
 	blobs, err := blob.NewWithOptions(store.NewPackCatalog(metadata), blobsDir, blob.Options{
@@ -1327,7 +1258,7 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 		node, createErr := metadata.CreateFile(
 			t.Context(), metadata.RootID(), "staged.txt",
 			receipt.Hash, receipt.Size, "text/plain",
-			store.BlobPhysical{
+			corestore.BlobPhysical{
 				Encoding: "zstd", StoredBytes: receipt.StoredSize,
 				PackEligible: receipt.PackEligible, Created: receipt.Created,
 			},
@@ -1335,24 +1266,24 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 		if createErr != nil {
 			return createErr
 		}
-		return metadata.RecordExtraction(t.Context(), store.ExtractionResult{
+		return metadata.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 			BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-			Status: store.ExtractionOK, Text: "synthetic extracted text",
+			Status: processingstore.ExtractionOK, Text: "synthetic extracted text",
 		})
 	}))
-	report, err := metadata.MigrateLegacyPlainText(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, report.MigratedBuilds)
 	require.NoError(t, blobs.Close())
 	require.NoError(t, metadata.Close())
 
-	driver := store.DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	raw, err := driver.Open(databasePath, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	_, err = raw.ExecContext(t.Context(), `DELETE FROM rendition_heads`)
+	deleted, err := raw.ExecContext(t.Context(), `DELETE FROM rendition_heads`)
 	require.NoError(t, err)
+	count, err := deleted.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
 	_, err = raw.ExecContext(t.Context(), `DELETE FROM rendition_attachments`)
 	require.NoError(t, err)
 	_, err = raw.ExecContext(t.Context(), `UPDATE blobs SET size=size-1 WHERE hash=?`, sourceHash)
@@ -1362,8 +1293,7 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 	restored, err := store.OpenForRestore(t.Context(), databasePath, driver)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restored.Close()) }()
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restored), blobsDir)
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restored), blobsDir)
 	defer func() { require.NoError(t, restoredBlobs.Close()) }()
 	require.NoError(t, restored.VerifyRenditionBlobAuthority(t.Context()),
 		"the catalog-only check cannot derive decoded zstd length")
@@ -1377,9 +1307,9 @@ func TestAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.T
 
 func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.T, fixture *archiveFixture) {
 	t.Helper()
-	writeFile := func(parentID int64, name, content string) store.Node {
+	writeFile := func(parentID int64, name, content string) corestore.Node {
 		t.Helper()
-		var node store.Node
+		var node corestore.Node
 		require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 			hash, size, err := fixture.blobs.WriteContext(
 				t.Context(), strings.NewReader(content),
@@ -1414,13 +1344,10 @@ func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.
 	require.Equal(t, 3, packed.BlobsPacked)
 	require.Equal(t, 1, packed.PacksSealed)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	baseline, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	baseline := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 2},
 	)
-	require.NoError(t, err)
 	assert.Empty(t, baseline.ParentID)
 	secondPlan, err := fixture.metadata.PreviewInitialAudit(
 		t.Context(), contracts.ID, "cli", nil,
@@ -1433,7 +1360,7 @@ func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.
 	contractVersionID := contract.CurrentVersionID
 
 	const replacementContent = "corrected tax return"
-	var replacement store.ContentVersion
+	var replacement corestore.ContentVersion
 	require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 		hash, size, writeErr := fixture.blobs.WriteContext(
 			t.Context(), strings.NewReader(replacementContent),
@@ -1481,11 +1408,9 @@ func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.
 	)
 	require.Len(t, sourceAudit.ProtectedBlobs, 4)
 
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 2},
 	)
-	require.NoError(t, err)
 	assert.Equal(t, baseline.SnapshotID, manifest.ParentID)
 	assert.Equal(t, int64(6), manifest.Attachments.Blobs)
 	verified, err := backup.Verify(
@@ -1497,17 +1422,11 @@ func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.
 	assert.ElementsMatch(t, []string{baseline.SnapshotID, manifest.SnapshotID}, verified.Snapshots)
 
 	target := filepath.Join(t.TempDir(), "restored")
-	result, err := backupapp.Restore(
-		t.Context(), repo, "test-version",
+	result := mustRestoreBackup(t, repo, "test-version",
 		backup.RestoreOptions{TargetDir: target, Jobs: 2},
 	)
-	require.NoError(t, err)
 	assert.Equal(t, manifest.Attachments.Blobs, result.AttachmentBlobs)
-	restoredStore, err := store.OpenForRestore(
-		t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver(),
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restoredStore.Close()) })
+	restoredStore := openRestored(t, target)
 	assert.Equal(t, wantMetadata, exportMetadata(t, restoredStore))
 
 	restoredAudit, err := restoredStore.VerifyAudit(t.Context(), &sourceAudit.Evidence)
@@ -1519,10 +1438,7 @@ func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.
 	assert.Equal(t, sourceAudit.ProtectedBlobs, restoredAudit.ProtectedBlobs)
 	assert.Equal(t, sourceAudit.ProtectedBytes, restoredAudit.ProtectedBytes)
 
-	restoredBlobs, err := blob.New(
-		store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, restoredBlobs.Close()) })
 	for versionID, want := range map[string]string{
 		initialVersionID:  "original tax return",
@@ -1563,9 +1479,9 @@ func checkAuditedIncrementalSnapshotRestoresCompleteProtectedHistory(t *testing.
 		t.Context(), document.ID, document.Revision,
 		store.VersionPruneSelector{AllPrior: true}, true,
 	)
-	require.ErrorIs(t, err, store.ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 	_, err = restoredStore.TrashEmpty(t.Context(), 0, true)
-	require.ErrorIs(t, err, store.ErrAuditMutationUnsupported)
+	require.ErrorIs(t, err, corestore.ErrAuditMutationUnsupported)
 }
 
 func TestTruncatedAuditJSONLRestoreLeavesNoPublishedDatabase(t *testing.T) {
@@ -1585,8 +1501,7 @@ func TestTruncatedAuditJSONLRestoreLeavesNoPublishedDatabase(t *testing.T) {
 	require.Contains(t, string(metadata[lastBreak+1:]), `"type":"audit_record"`)
 	truncated := bytes.Clone(metadata[:lastBreak+1])
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	_, err = backup.Create(t.Context(), repo, backupapp.New("test-version"), backup.CreateOptions{
 		MetadataSource: rawMetadataSource{metadata: truncated},
 	})
@@ -1600,10 +1515,9 @@ func TestTruncatedAuditJSONLRestoreLeavesNoPublishedDatabase(t *testing.T) {
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
-func TestRestoreSupportsLegacySQLitePageSnapshots(t *testing.T) {
+func TestRestoreRejectsLegacySQLitePageSnapshots(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	app := backupapp.New("legacy-version")
 	manifest, err := backup.Create(t.Context(), repo, app, backup.CreateOptions{
 		DBPath:        filepath.Join(fixture.root, "docbank.db"),
@@ -1616,58 +1530,29 @@ func TestRestoreSupportsLegacySQLitePageSnapshots(t *testing.T) {
 	assert.NotEmpty(t, manifest.DB.Engine)
 
 	target := filepath.Join(t.TempDir(), "restored")
-	result, err := backupapp.Restore(t.Context(), repo, "current-version", backup.RestoreOptions{
-		TargetDir: target,
-		Jobs:      2,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), result.AttachmentBlobs)
-
-	restoredStore, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
-	for name, want := range fixture.content {
-		node, nodeErr := restoredStore.NodeByPath(t.Context(), "/"+name)
-		require.NoError(t, nodeErr)
-		reader, openErr := restoredBlobs.OpenContext(t.Context(), node.BlobHash)
-		require.NoError(t, openErr)
-		got, readErr := io.ReadAll(reader)
-		require.NoError(t, readErr)
-		require.NoError(t, reader.Close())
-		assert.Equal(t, want, string(got))
-		_, versionErr := restoredStore.ContentVersionByID(t.Context(), node.CurrentVersionID)
-		require.NoError(t, versionErr)
-	}
-	require.NoError(t, restoredBlobs.Close())
-	require.NoError(t, restoredStore.Close())
+	_, err = backupapp.Restore(t.Context(), repo, "current-version", backup.RestoreOptions{TargetDir: target})
+	require.ErrorContains(t, err, "page")
+	require.NoDirExists(t, target)
 }
 
 func TestJSONLSnapshotRemainsStableAfterFreezeEnds(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	freezer := freezeCoordinator{end: func(ctx context.Context) error {
 		_, mkdirErr := fixture.metadata.Mkdir(ctx, fixture.metadata.RootID(), "created-after-snapshot")
 		return mkdirErr
 	}}
 
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Freezer: freezer, Jobs: 2})
-	require.NoError(t, err)
 	stats, err := backupapp.ParseStats(manifest.Stats)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), stats.Nodes)
-	_, err = fixture.metadata.NodeByPath(t.Context(), "/created-after-snapshot")
-	require.NoError(t, err)
+	mustNodeAt(t, fixture.metadata, "/created-after-snapshot")
 
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target, Jobs: 2})
-	require.NoError(t, err)
-	restoredStore, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target, Jobs: 2})
+	restoredStore := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	_, err = restoredStore.NodeByPath(t.Context(), "/created-after-snapshot")
 	require.Error(t, err)
 	require.NoError(t, restoredStore.Close())
@@ -1706,8 +1591,7 @@ func TestJSONLSnapshotRejectsMalformedLiveMetadata(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, rawDB.Close())
 
-			repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-			require.NoError(t, err)
+			repo := newBackupRepo(t)
 			manifest, err := backupapp.Create(
 				t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 			require.ErrorContains(t, err, tt.want)
@@ -1720,9 +1604,8 @@ func TestJSONLSnapshotRejectsMalformedLiveMetadata(t *testing.T) {
 }
 
 func TestMalformedJSONLRestoreLeavesNoPublishedDatabase(t *testing.T) {
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backup.Create(t.Context(), repo, backupapp.New("test-version"), backup.CreateOptions{
+	repo := newBackupRepo(t)
+	_, err := backup.Create(t.Context(), repo, backupapp.New("test-version"), backup.CreateOptions{
 		MetadataSource: rawMetadataSource{metadata: []byte("{malformed\n")},
 	})
 	require.NoError(t, err)
@@ -1757,25 +1640,18 @@ func TestLooseAbovePackingLimitSnapshotVerifyAndRestore(t *testing.T) {
 	}))
 
 	app := backupapp.New("test-version")
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	assert.Equal(t, int64(3), manifest.Attachments.Blobs)
 	verified, err := backup.Verify(t.Context(), repo, app, backup.VerifyOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, verified.Problems)
 
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(
-		t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target})
-	require.NoError(t, err)
-	restoredStore, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
+	restoredStore := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restoredStore.Close()) })
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, restoredBlobs.Close()) })
 	stream, restoredSize, err := restoredBlobs.OpenStreamContext(t.Context(), hash)
 	require.NoError(t, err)
@@ -1798,7 +1674,7 @@ func TestLooseAbovePackingLimitSnapshotVerifyAndRestore(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(target, "blobs", hash[:2], hash))
 	backlog, err := restoredStore.LooseBacklog(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, store.LooseBacklog{}, backlog)
+	assert.Equal(t, corestore.LooseBacklog{}, backlog)
 }
 
 func TestPackedSnapshotRequiresAndUsesPackedRestoreTarget(t *testing.T) {
@@ -1812,8 +1688,7 @@ func checkPackedSnapshotRequiresAndUsesPackedRestoreTarget(t *testing.T, fixture
 	require.Equal(t, 2, packed.BlobsPacked)
 	require.Equal(t, 1, packed.PacksSealed)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	app := backupapp.New("test-version")
 	manifest, err := backupapp.Create(
 		context.Background(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{
@@ -1838,16 +1713,14 @@ func checkPackedSnapshotRequiresAndUsesPackedRestoreTarget(t *testing.T, fixture
 	require.ErrorContains(t, err, "requires a MetadataRestorer")
 
 	target := filepath.Join(t.TempDir(), "restored")
-	restored, err := backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{
+	restored := mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{
 		TargetDir: target, Jobs: 2,
 	})
-	require.NoError(t, err)
 	assert.Zero(t, restored.LooseAttachmentBlobs)
 	assert.Equal(t, int64(2), restored.PackedAttachmentBlobs)
 	assert.Positive(t, restored.AttachmentPacks)
 
-	restoredStore, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restoredStore := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	restoredCatalog := store.NewPackCatalog(restoredStore)
 	records, err := restoredCatalog.ListPackRecords(t.Context())
 	require.NoError(t, err)
@@ -1855,8 +1728,7 @@ func checkPackedSnapshotRequiresAndUsesPackedRestoreTarget(t *testing.T, fixture
 	entries, err := restoredCatalog.ListIndexed(t.Context())
 	require.NoError(t, err)
 	assert.Len(t, entries, 2)
-	restoredBlobs, err := blob.New(restoredCatalog, filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, restoredCatalog, filepath.Join(target, "blobs"))
 	for name, want := range fixture.content {
 		node, nodeErr := restoredStore.NodeByPath(t.Context(), "/"+name)
 		require.NoError(t, nodeErr)
@@ -1876,15 +1748,14 @@ func checkPackedSnapshotRequiresAndUsesPackedRestoreTarget(t *testing.T, fixture
 
 func TestVersionedEditingRoundTripsPackedRevertSource(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	alpha, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 	priorVersionID := alpha.CurrentVersionID
 	packed, err := fixture.blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 2, packed.BlobsPacked)
 
 	const replacement = "alpha replacement"
-	var replaced store.Node
+	var replaced corestore.Node
 	require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 		hash, size, writeErr := fixture.blobs.WriteContext(t.Context(), strings.NewReader(replacement))
 		if writeErr != nil {
@@ -1901,12 +1772,9 @@ func TestVersionedEditingRoundTripsPackedRevertSource(t *testing.T) {
 	require.NoError(t, err)
 	wantMetadata := exportMetadata(t, fixture.metadata)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 2})
-	require.NoError(t, err)
 	assert.Equal(t, int64(3), manifest.Attachments.Blobs,
 		"backup must include both heads plus the other file")
 	stats, err := backupapp.ParseStats(manifest.Stats)
@@ -1914,18 +1782,16 @@ func TestVersionedEditingRoundTripsPackedRevertSource(t *testing.T) {
 	assert.Equal(t, int64(4), stats.ContentVersions)
 
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{
 		TargetDir: target, Jobs: 2,
 	})
-	require.NoError(t, err)
 	restoredStore, err := store.OpenForRestore(
-		t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver(),
+		t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver(),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, string(wantMetadata), string(exportMetadata(t, restoredStore)),
 		"JSONL restore must preserve the complete replacement history byte-for-byte")
-	restoredBlobs, err := blob.New(store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
 
 	restoredNode, err := restoredStore.NodeByID(t.Context(), alpha.ID)
 	require.NoError(t, err)
@@ -1954,14 +1820,30 @@ func TestVersionedEditingRoundTripsPackedRevertSource(t *testing.T) {
 	require.NoError(t, restoredStore.Close())
 }
 
+// Seed cache-only snapshots from before RecordExtraction published renditions.
+// A rendition would give the source blob independent backup authority.
+func seedLegacyCachedText(t *testing.T, fixture *archiveFixture, hash, text string) {
+	t.Helper()
+	raw, err := fixture.metadata.SQLiteDriver().Open(filepath.Join(fixture.root, "docbank.db"), docsqlite.OpenOptions{
+		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, raw.Close()) }()
+	_, err = raw.ExecContext(t.Context(), `
+		INSERT INTO extracted_text(blob_hash, extractor, extractor_version, status, attempts, text, extracted_at)
+		VALUES (?, 'plain-text', 1, 'ok', 1, ?, '2026-08-22T12:00:00.000000000Z')`, hash, text)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `DELETE FROM text_extraction_queue WHERE blob_hash = ?`, hash)
+	require.NoError(t, err)
+}
+
 func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	alpha, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 	prunedVersionID := alpha.CurrentVersionID
 	prunedBlobHash := alpha.BlobHash
 	const replacement = "retained replacement"
-	var replaced store.Node
+	var replaced corestore.Node
 	require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 		hash, size, writeErr := fixture.blobs.WriteContext(t.Context(), strings.NewReader(replacement))
 		if writeErr != nil {
@@ -1974,14 +1856,8 @@ func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	}))
 	currentVersion, err := fixture.metadata.ContentVersionByID(t.Context(), replaced.CurrentVersionID)
 	require.NoError(t, err)
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: prunedBlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "stale pruned extraction",
-	}))
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: currentVersion.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "live retained extraction",
-	}))
+	seedLegacyCachedText(t, fixture, prunedBlobHash, "stale pruned extraction")
+	seedLegacyCachedText(t, fixture, currentVersion.BlobHash, "live retained extraction")
 	pruned, err := fixture.metadata.PruneContentVersions(t.Context(), alpha.ID, replaced.Revision,
 		store.VersionPruneSelector{AllPrior: true}, true)
 	require.NoError(t, err)
@@ -1998,12 +1874,9 @@ func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	assert.Contains(t, string(wantMetadata), "live retained extraction",
 		"backup metadata retains cache rows for current blob authority")
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 2})
-	require.NoError(t, err)
 	stats, err := backupapp.ParseStats(manifest.Stats)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), stats.ContentVersions,
@@ -2012,12 +1885,11 @@ func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 		"backup stats count only cache rows carried by the scoped metadata stream")
 
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{
 		TargetDir: target, Jobs: 2,
 	})
-	require.NoError(t, err)
 	restoredStore, err := store.OpenForRestore(
-		t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver(),
+		t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver(),
 	)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restoredStore.Close()) }()
@@ -2027,10 +1899,9 @@ func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	assert.NotContains(t, string(restoredMetadata), "stale pruned extraction")
 	assert.Contains(t, string(restoredMetadata), "live retained extraction")
 	_, err = restoredStore.ContentVersionByID(t.Context(), prunedVersionID)
-	require.ErrorIs(t, err, store.ErrNotFound,
+	require.ErrorIs(t, err, corestore.ErrNotFound,
 		"backup and restore must not resurrect released history")
-	restoredAlpha, err := restoredStore.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	restoredAlpha := mustNodeAt(t, restoredStore, "/alpha.txt")
 	versions, total, err := restoredStore.ContentVersions(t.Context(), restoredAlpha.ID, 10, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
@@ -2046,7 +1917,7 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 		sourceData = "watched source before a manual edit"
 		manualData = "manual replacement retained as authority"
 	)
-	var watched store.Node
+	var watched corestore.Node
 	var sourceHash string
 	require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 		var sourceSize int64
@@ -2068,7 +1939,7 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 		return err
 	}))
 	prunedVersionID := watched.CurrentVersionID
-	var replaced store.Node
+	var replaced corestore.Node
 	require.NoError(t, fixture.blobs.WithMutation(t.Context(), func() error {
 		manualHash, manualSize, err := fixture.blobs.WriteContext(
 			t.Context(), strings.NewReader(manualData),
@@ -2090,7 +1961,7 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 	require.Equal(t, 1, pruned.DeletedVersions)
 	unreachable, err := fixture.metadata.UnreachableBlobs(t.Context())
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, store.BlobInfo{Hash: sourceHash, Size: int64(len(sourceData))},
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: sourceHash, Size: int64(len(sourceData))},
 		"the operational cursor must not defeat explicit version pruning")
 
 	ordinaryMetadata := string(exportMetadata(t, fixture.metadata))
@@ -2104,23 +1975,19 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 		"backup must preserve the operational cursor across daemon restarts")
 	assert.Contains(t, wantMetadata, `"blob_hash":"`+sourceHash+`"`)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 2},
 	)
-	require.NoError(t, err)
 	assert.Equal(t, int64(3), manifest.Attachments.Blobs,
 		"backup carries the two fixture heads and the manual replacement, not pruned source bytes")
 
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{
 		TargetDir: target, Jobs: 2,
 	})
-	require.NoError(t, err)
 	restoredStore, err := store.OpenForRestore(
-		t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver(),
+		t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver(),
 	)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restoredStore.Close()) }()
@@ -2129,17 +1996,14 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 		`{"type":"watch_source","watch_name":"`+watchName+`","source_ref":"`+sourceRef+`"`)
 	assert.NotContains(t, restoredMetadata, `{"type":"blob","hash":"`+sourceHash+`"`)
 	_, err = restoredStore.ContentVersionByID(t.Context(), prunedVersionID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	restoredNode, err := restoredStore.NodeByID(t.Context(), watched.ID)
 	require.NoError(t, err)
 	assert.Equal(t, replaced.CurrentVersionID, restoredNode.CurrentVersionID)
-	restoredBlobs, err := blob.New(
-		store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restoredStore), filepath.Join(target, "blobs"))
 	defer func() { require.NoError(t, restoredBlobs.Close()) }()
-	var unchanged store.Node
-	var noVersion store.ContentVersion
+	var unchanged corestore.Node
+	var noVersion corestore.ContentVersion
 	var changed bool
 	require.NoError(t, restoredBlobs.WithMutation(t.Context(), func() error {
 		incomingHash, incomingSize, writeErr := restoredBlobs.WriteContext(
@@ -2153,7 +2017,7 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 		}
 		unchanged, noVersion, changed, writeErr = restoredStore.SyncWatchedContent(
 			t.Context(), watchName, sourceRef,
-			incomingHash, incomingSize, "text/plain",
+			incomingHash, incomingSize, "text/plain", false,
 		)
 		return writeErr
 	}))
@@ -2171,20 +2035,20 @@ func TestPushCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T)
 		acceptedData = "synthetic push source accepted version"
 		manualData   = "synthetic manual content retained after pruning"
 	)
-	source := store.PushSource{Name: "synthetic-laptop", Ref: "inbox/pushed.txt"}
-	var pushed, replaced store.Node
+	source := photostore.PushSource{Name: "synthetic-laptop", Ref: "inbox/pushed.txt"}
+	var pushed, replaced corestore.Node
 	var acceptedVersion, acceptedHash string
 	var acceptedSize int64
-	write := func(data string) (blob.WriteReceipt, store.BlobPhysical, error) {
+	write := func(data string) (blob.WriteReceipt, corestore.BlobPhysical, error) {
 		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), strings.NewReader(data))
 		if err != nil {
-			return blob.WriteReceipt{}, store.BlobPhysical{}, err
+			return blob.WriteReceipt{}, corestore.BlobPhysical{}, err
 		}
 		encoding, err := receipt.EncodingName()
 		if err != nil {
-			return blob.WriteReceipt{}, store.BlobPhysical{}, err
+			return blob.WriteReceipt{}, corestore.BlobPhysical{}, err
 		}
-		physical := store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
+		physical := corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
 			PackEligible: receipt.PackEligible, MD5: receipt.MD5, Created: receipt.Created}
 		return receipt, physical, nil
 	}
@@ -2221,7 +2085,7 @@ func TestPushCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T)
 	require.Equal(t, 1, pruned.DeletedVersions)
 	unreachable, err := fixture.metadata.UnreachableBlobs(t.Context())
 	require.NoError(t, err)
-	assert.Contains(t, unreachable, store.BlobInfo{Hash: acceptedHash, Size: acceptedSize},
+	assert.Contains(t, unreachable, auditstore.BlobInfo{Hash: acceptedHash, Size: acceptedSize},
 		"the digest cursor must not retain pruned source bytes")
 
 	ordinaryMetadata := string(exportMetadata(t, fixture.metadata))
@@ -2232,24 +2096,21 @@ func TestPushCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T)
 		`{"type":"push_source","push_name":"`+source.Name+`","source_ref":"`+source.Ref+`"`)
 	assert.Contains(t, backupMetadata, `"blob_hash":"`+acceptedHash+`"`)
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(t.Context(), repo, "test-version", fixture.metadata, fixture.blobs,
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs,
 		backup.CreateOptions{Jobs: 2})
-	require.NoError(t, err)
 	assert.Equal(t, int64(4), manifest.Attachments.Blobs,
 		"backup carries fixture heads, the retained first push version, and the manual head")
 
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err = backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{
+	mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{
 		TargetDir: target, Jobs: 2,
 	})
-	require.NoError(t, err)
-	restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+	restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restored.Close()) }()
 	_, err = restored.ContentVersionByID(t.Context(), acceptedVersion)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	cursors, err := restored.PushCursors(t.Context(), source.Name, "", store.MaxPushCursorPage)
 	require.NoError(t, err)
 	require.Len(t, cursors, 1)
@@ -2266,8 +2127,7 @@ func TestPushCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T)
 
 func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjection(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	source, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	source := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 	var providerCalls atomic.Int64
 	providerSentinel := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		providerCalls.Add(1)
@@ -2292,7 +2152,7 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 		}
 		orphanHash = orphanReceipt.Hash
 		if err := fixture.metadata.RecordRenditionBlob(t.Context(), orphanReceipt.Hash, orphanReceipt.Size,
-			store.BlobPhysical{Encoding: orphanEncoding, StoredBytes: orphanReceipt.StoredSize,
+			corestore.BlobPhysical{Encoding: orphanEncoding, StoredBytes: orphanReceipt.StoredSize,
 				PackEligible: orphanReceipt.PackEligible, Created: orphanReceipt.Created}); err != nil {
 			return err
 		}
@@ -2310,7 +2170,7 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 		stagedSourceHash = stagedSourceReceipt.Hash
 		if err := fixture.metadata.RecordRenditionBlob(
 			t.Context(), stagedSourceReceipt.Hash, stagedSourceReceipt.Size,
-			store.BlobPhysical{Encoding: stagedSourceEncoding, StoredBytes: stagedSourceReceipt.StoredSize,
+			corestore.BlobPhysical{Encoding: stagedSourceEncoding, StoredBytes: stagedSourceReceipt.StoredSize,
 				PackEligible: stagedSourceReceipt.PackEligible, Created: stagedSourceReceipt.Created},
 		); err != nil {
 			return err
@@ -2326,7 +2186,7 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 		}
 		evidenceHash = evidenceReceipt.Hash
 		if err := fixture.metadata.RecordRenditionBlob(t.Context(), evidenceReceipt.Hash, evidenceReceipt.Size,
-			store.BlobPhysical{Encoding: evidenceEncoding, StoredBytes: evidenceReceipt.StoredSize,
+			corestore.BlobPhysical{Encoding: evidenceEncoding, StoredBytes: evidenceReceipt.StoredSize,
 				PackEligible: evidenceReceipt.PackEligible, Created: evidenceReceipt.Created}); err != nil {
 			return err
 		}
@@ -2340,12 +2200,12 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 		}
 		markdownHash = markdownReceipt.Hash
 		return fixture.metadata.RecordRenditionBlob(t.Context(), markdownReceipt.Hash, markdownReceipt.Size,
-			store.BlobPhysical{Encoding: markdownEncoding, StoredBytes: markdownReceipt.StoredSize,
+			corestore.BlobPhysical{Encoding: markdownEncoding, StoredBytes: markdownReceipt.StoredSize,
 				PackEligible: markdownReceipt.PackEligible, Created: markdownReceipt.Created})
 	}))
 
 	profile := backupProcessingProfile(t)
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID:                                backupHash("build"),
 		VaultID:                           fixture.metadata.VaultID(),
 		SourceSHA256:                      source.BlobHash,
@@ -2365,19 +2225,19 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 		Warnings:              []string{},
 		CompletedAt:           "2026-08-23T00:00:00.000000000Z",
 		DeclaredArtifactCount: 2,
-		Artifacts: []store.RenditionArtifactRecord{
+		Artifacts: []processingstore.RenditionArtifactRecord{
 			{ID: "evidence", Role: "normalized_evidence", BlobHash: evidenceHash,
-				Size: int64(len(evidence)), Checksum: evidenceHash, State: store.RenditionArtifactVerified},
+				Size: int64(len(evidence)), Checksum: evidenceHash, State: processingstore.RenditionArtifactVerified},
 			{ID: "markdown", Role: "sanitized_markdown", BlobHash: markdownHash,
-				Size: int64(len(markdown)), Checksum: markdownHash, State: store.RenditionArtifactVerified},
+				Size: int64(len(markdown)), Checksum: markdownHash, State: processingstore.RenditionArtifactVerified},
 		},
-		Units: []store.RenditionUnitRecord{{
+		Units: []processingstore.RenditionUnitRecord{{
 			ID: "unit", EvidenceUnitID: "evidence-unit", Order: 0, Checksum: backupHash("unit"),
 			HeadingPath: []string{"Synthetic backup rendition"},
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
 				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
 		}},
-		LexicalSegments: []store.RenditionLexicalSegmentRecord{{
+		LexicalSegments: []processingstore.RenditionLexicalSegmentRecord{{
 			ID: "segment", UnitID: "unit", Order: 0, CharStart: 0, CharEnd: len("Synthetic backup rendition"),
 			Checksum: backupHash("segment"), Text: "Synthetic backup rendition",
 		}},
@@ -2392,13 +2252,13 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 		t.Context(), backupHash("restored-lexical-generation"),
 	)
 	require.NoError(t, err)
-	attachment := store.RenditionAttachmentRecord{
+	attachment := processingstore.RenditionAttachmentRecord{
 		ID: backupHash("attachment"), VaultID: fixture.metadata.VaultID(),
 		ContentVersionID: source.CurrentVersionID, BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-08-23T00:01:00.000000000Z",
 	}
 	require.NoError(t, fixture.metadata.PublishRenditionAndLexicalHeads(
-		t.Context(), attachment, store.RenditionHeadRecord{
+		t.Context(), attachment, corestore.RenditionHeadRecord{
 			ContentVersionID: source.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
 			AttachmentID: attachment.ID, PublishedAt: "2026-08-23T00:02:00.000000000Z",
 		}, generation.ID))
@@ -2410,12 +2270,8 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 	assert.Contains(t, string(backupMetadata), stagedSourceHash,
 		"backup metadata exports every retained staged rendition build source")
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(
-		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{},
-	)
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	assert.Equal(t, int64(5), manifest.Attachments.Rows,
 		"two original versions, two derivative artifacts, and one staged build source are the complete authority")
 	assert.Equal(t, int64(5), manifest.Attachments.Blobs)
@@ -2469,16 +2325,14 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 	assert.NotEmpty(t, authority.Classes[2].Checksum)
 
 	target := filepath.Join(t.TempDir(), "restored")
-	result, err := backupapp.Restore(t.Context(), repo, "test-version", backup.RestoreOptions{TargetDir: target})
-	require.NoError(t, err)
+	result := mustRestoreBackup(t, repo, "test-version", backup.RestoreOptions{TargetDir: target})
 	assert.Equal(t, int64(5), result.AttachmentBlobs)
 	assert.Equal(t, int64(5), result.PackedAttachmentBlobs)
 	assert.Zero(t, result.LooseAttachmentBlobs)
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	_, err = restored.BlobInfo(t.Context(), orphanHash)
-	require.ErrorIs(t, err, store.ErrNotFound,
+	require.ErrorIs(t, err, corestore.ErrNotFound,
 		"restore must not publish an unreferenced provider-output blob row")
 	orphanID, err := packstore.ParseHash(orphanHash)
 	require.NoError(t, err)
@@ -2510,13 +2364,10 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 
 	looseRepo, err := backup.Init(filepath.Join(t.TempDir(), "loose-repo"))
 	require.NoError(t, err)
-	_, err = backupapp.Create(
-		t.Context(), looseRepo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{},
-	)
-	require.NoError(t, err)
+	mustBackup(t, looseRepo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	looseTarget := filepath.Join(t.TempDir(), "loose-restored")
 	looseResult, err := backupapp.RestoreWithPlacement(
-		t.Context(), looseRepo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), looseRepo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: looseTarget},
 		backupapp.RestorePlacementOptions{Map: &backupapp.RestoreStoreMap{
 			Version: backupapp.RestoreStoreMapVersion,
@@ -2526,8 +2377,7 @@ func TestDerivativeAuthoritySnapshotRestoresCatalogBlobsAndRebuildsLexicalProjec
 	assert.Equal(t, int64(5), looseResult.AttachmentBlobs)
 	assert.Zero(t, looseResult.PackedAttachmentBlobs)
 	assert.Equal(t, int64(5), looseResult.LooseAttachmentBlobs)
-	looseStore, err := store.Open(t.Context(), filepath.Join(looseTarget, "docbank.db"))
-	require.NoError(t, err)
+	looseStore := mustOpenStore(t, filepath.Join(looseTarget, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, looseStore.Close()) })
 	_, err = looseStore.ActiveRendition(t.Context(), source.CurrentVersionID, profile.Fingerprint)
 	require.NoError(t, err)
@@ -2663,10 +2513,9 @@ func corruptArchiveBlob(t *testing.T, repo *backup.Repo, hash string) {
 	require.NoError(t, file.Close())
 }
 
-func activeDerivative(t *testing.T, target, versionID, profileID string) store.RenditionView {
+func activeDerivative(t *testing.T, target, versionID, profileID string) processingstore.RenditionView {
 	t.Helper()
-	metadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	defer func() { require.NoError(t, metadata.Close()) }()
 	view, err := metadata.ActiveRendition(t.Context(), versionID, profileID)
 	require.NoError(t, err)
@@ -2680,7 +2529,7 @@ func backupHash(value string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func backupProcessingProfile(t *testing.T) store.ProcessingProfileRecord {
+func backupProcessingProfile(t *testing.T) processingstore.ProcessingProfileRecord {
 	t.Helper()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
@@ -2708,7 +2557,7 @@ func backupProcessingProfile(t *testing.T) store.ProcessingProfileRecord {
 	}
 	canonical, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(t, err)
-	return store.ProcessingProfileRecord{
+	return processingstore.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
@@ -2846,12 +2695,8 @@ func TestPlacementRestoreDoesNotMigrateLegacySnapshotBeforePublication(t *testin
 	// That released schema had extracted_text but no rendition catalog, so its
 	// manifest cannot contain derivative_authority.
 	fixture := newArchiveFixture(t)
-	alpha, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: alpha.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "synthetic legacy searchable text",
-	}))
+	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
+	seedLegacyCachedText(t, fixture, alpha.BlobHash, "synthetic legacy searchable text")
 	wantMetadata := exportMetadata(t, fixture.metadata)
 
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "legacy-placement-repo"))
@@ -2868,7 +2713,7 @@ func TestPlacementRestoreDoesNotMigrateLegacySnapshotBeforePublication(t *testin
 
 	target := filepath.Join(t.TempDir(), "restored")
 	_, err = backupapp.RestoreWithPlacement(
-		t.Context(), repo, "legacy-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "legacy-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: target},
 		backupapp.RestorePlacementOptions{Map: &backupapp.RestoreStoreMap{
 			Version: backupapp.RestoreStoreMapVersion,
@@ -2876,7 +2721,7 @@ func TestPlacementRestoreDoesNotMigrateLegacySnapshotBeforePublication(t *testin
 	)
 	require.NoError(t, err)
 	restored, err := store.OpenForRestore(
-		t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver(),
+		t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver(),
 	)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restored.Close()) }()
@@ -2901,13 +2746,13 @@ func TestLegacyUnscopedSnapshotWithUnreachableBlobRestoresFaithfully(t *testing.
 		}
 		orphanHash = receipt.Hash
 		if err := fixture.metadata.RecordRenditionBlob(t.Context(), receipt.Hash, receipt.Size,
-			store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
+			corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
 				PackEligible: receipt.PackEligible, Created: receipt.Created}); err != nil {
 			return err
 		}
-		return fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
+		return fixture.metadata.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 			BlobHash: orphanHash, Extractor: "synthetic-legacy-extractor", ExtractorVersion: 1,
-			Status: store.ExtractionOK, Text: "synthetic legacy extraction",
+			Status: processingstore.ExtractionOK, Text: "synthetic legacy extraction",
 		})
 	}))
 
@@ -2934,16 +2779,12 @@ func TestLegacyUnscopedSnapshotWithUnreachableBlobRestoresFaithfully(t *testing.
 		"a pre-scope v1 snapshot containing an unreachable blob must restore faithfully")
 	assert.Equal(t, int64(3), result.AttachmentBlobs)
 
-	restored, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	info, err := restored.BlobInfo(t.Context(), orphanHash)
 	require.NoError(t, err, "the legacy snapshot's unreachable blob row must be restored")
 	assert.Equal(t, int64(len(orphanPayload)), info.Size)
-	restoredBlobs, err := blob.New(
-		store.NewPackCatalog(restored), filepath.Join(target, "blobs"),
-	)
-	require.NoError(t, err)
+	restoredBlobs := mustBlobs(t, store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
 	reader, err := restoredBlobs.OpenContext(t.Context(), orphanHash)
 	require.NoError(t, err)
 	got, err := io.ReadAll(reader)
@@ -2985,7 +2826,7 @@ func TestDerivativeAuthorityCoversEveryProviderArtifactRole(t *testing.T) {
 			}
 			hashes[key] = receipt.Hash
 			return fixture.metadata.RecordRenditionBlob(t.Context(), receipt.Hash, receipt.Size,
-				store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
+				corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
 					PackEligible: receipt.PackEligible, Created: receipt.Created})
 		}
 		if err := write("normalized_evidence", evidence); err != nil {
@@ -3002,8 +2843,7 @@ func TestDerivativeAuthorityCoversEveryProviderArtifactRole(t *testing.T) {
 		return nil
 	}))
 
-	source, err := fixture.metadata.NodeByPath(t.Context(), "/alpha.txt")
-	require.NoError(t, err)
+	source := mustNodeAt(t, fixture.metadata, "/alpha.txt")
 	policy := `{"roles":[` +
 		`{"max_count":1,"min_count":1,"role":"email_pdf"},` +
 		`{"max_count":1,"min_count":1,"role":"normalized_evidence"},` +
@@ -3013,23 +2853,23 @@ func TestDerivativeAuthorityCoversEveryProviderArtifactRole(t *testing.T) {
 		`{"max_count":1,"min_count":1,"role":"sanitized_markdown"},` +
 		`{"max_count":1,"min_count":1,"role":"structured_evidence"}` +
 		`],"version":1}`
-	artifacts := []store.RenditionArtifactRecord{
+	artifacts := []processingstore.RenditionArtifactRecord{
 		{ID: "artifact_evidence", Role: "normalized_evidence", BlobHash: hashes["normalized_evidence"],
 			Size: int64(len(evidence)), Checksum: hashes["normalized_evidence"],
-			State: store.RenditionArtifactVerified},
+			State: processingstore.RenditionArtifactVerified},
 		{ID: "artifact_markdown", Role: "sanitized_markdown", BlobHash: hashes["sanitized_markdown"],
 			Size: int64(len(markdown)), Checksum: hashes["sanitized_markdown"],
-			State: store.RenditionArtifactVerified},
+			State: processingstore.RenditionArtifactVerified},
 	}
 	for _, entry := range rolePayloads {
-		artifacts = append(artifacts, store.RenditionArtifactRecord{
+		artifacts = append(artifacts, processingstore.RenditionArtifactRecord{
 			ID: "artifact_" + strings.ToLower(string(entry.role)), Role: string(entry.role),
 			BlobHash: hashes[string(entry.role)], Size: int64(len(entry.payload)),
-			Checksum: hashes[string(entry.role)], State: store.RenditionArtifactVerified,
+			Checksum: hashes[string(entry.role)], State: processingstore.RenditionArtifactVerified,
 		})
 	}
 	profile := backupProcessingProfile(t)
-	build := store.RenditionBuildRecord{
+	build := processingstore.RenditionBuildRecord{
 		ID:                                backupHash("provider-role-build"),
 		VaultID:                           fixture.metadata.VaultID(),
 		SourceSHA256:                      source.BlobHash,
@@ -3048,13 +2888,13 @@ func TestDerivativeAuthorityCoversEveryProviderArtifactRole(t *testing.T) {
 		CompletedAt:                       "2026-08-23T00:00:00.000000000Z",
 		DeclaredArtifactCount:             len(artifacts),
 		Artifacts:                         artifacts,
-		Units: []store.RenditionUnitRecord{{
+		Units: []processingstore.RenditionUnitRecord{{
 			ID: "unit", EvidenceUnitID: "evidence-unit", Order: 0, Checksum: backupHash("unit"),
 			HeadingPath: []string{"Synthetic provider-role rendition"},
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
 				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
 		}},
-		LexicalSegments: []store.RenditionLexicalSegmentRecord{{
+		LexicalSegments: []processingstore.RenditionLexicalSegmentRecord{{
 			ID: "segment", UnitID: "unit", Order: 0, CharStart: 0,
 			CharEnd: len("Synthetic provider-role rendition"), Checksum: backupHash("segment"),
 			Text: "Synthetic provider-role rendition",
@@ -3062,8 +2902,7 @@ func TestDerivativeAuthorityCoversEveryProviderArtifactRole(t *testing.T) {
 	}
 	require.NoError(t, fixture.metadata.StageRenditionBuild(t.Context(), build))
 
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
 	manifest, err := backupapp.Create(
 		t.Context(), repo, "test-version", fixture.metadata, fixture.blobs, backup.CreateOptions{},
 	)
@@ -3082,7 +2921,7 @@ func TestDerivativeAuthorityCoversEveryProviderArtifactRole(t *testing.T) {
 		assert.Equal(t, want, class.Classification)
 		assert.Equal(t, int64(1), class.Count)
 	}
-	assert.Equal(t, append(store.PersistedRenditionArtifactRoles(), "lexical_projection"), classes)
+	assert.Equal(t, append(processingstore.PersistedRenditionArtifactRoles(), "lexical_projection"), classes)
 }
 
 func TestOverwriteCleanupFailurePreservesPublishedOwnership(t *testing.T) {
@@ -3099,11 +2938,9 @@ func TestOverwriteCleanupFailurePreservesPublishedOwnership(t *testing.T) {
 			"compressed.txt", hash, int64(len(content)), "text/plain")
 		return err
 	}))
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(t.Context(), repo, "test-version", fixture.metadata,
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test-version", fixture.metadata,
 		fixture.blobs, backup.CreateOptions{Jobs: 1})
-	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "existing-vault")
 	priorOwnership := seedOwnedVault(t, target)
@@ -3125,7 +2962,7 @@ func TestOverwriteCleanupFailurePreservesPublishedOwnership(t *testing.T) {
 
 	// An empty store map keeps this small file loose so restore reaches alternate cleanup.
 	result, err := backupapp.RestoreWithPlacement(
-		t.Context(), repo, "test-version", store.DefaultSQLiteDriver(),
+		t.Context(), repo, "test-version", corestore.DefaultSQLiteDriver(),
 		backup.RestoreOptions{TargetDir: target, Overwrite: true, Jobs: 1},
 		backupapp.RestorePlacementOptions{Map: &backupapp.RestoreStoreMap{
 			Version: backupapp.RestoreStoreMapVersion,
@@ -3133,8 +2970,7 @@ func TestOverwriteCleanupFailurePreservesPublishedOwnership(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "database published but removing alternate loose content")
 	require.NotNil(t, result)
-	metadata, err := store.Open(t.Context(), filepath.Join(target, "docbank.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
 	defer func() { require.NoError(t, metadata.Close()) }()
 	assert.NotEqual(t, priorOwnership, store.NewPackCatalog(metadata).PrimaryOwnership())
 	blobs, err := blob.New(store.NewPackCatalog(metadata), filepath.Join(target, "blobs"))
@@ -3150,10 +2986,8 @@ func TestOverwriteCleanupFailurePreservesPublishedOwnership(t *testing.T) {
 
 func TestSnapshotCoverageRestoreProofAndHistoricalManifest(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(t.Context(), repo, "coverage", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "coverage", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	stats, err := backupapp.ParseStats(manifest.Stats)
 	require.NoError(t, err)
 	require.NotNil(t, stats.Coverage)
@@ -3162,8 +2996,7 @@ func TestSnapshotCoverageRestoreProofAndHistoricalManifest(t *testing.T) {
 	require.NoError(t, err)
 	recordedID, err := repo.WriteManifest(manifest)
 	require.NoError(t, err)
-	recorded, err := backupapp.Restore(t.Context(), repo, "coverage", backup.RestoreOptions{SnapshotID: recordedID, TargetDir: filepath.Join(t.TempDir(), "recorded")})
-	require.NoError(t, err)
+	recorded := mustRestoreBackup(t, repo, "coverage", backup.RestoreOptions{SnapshotID: recordedID, TargetDir: filepath.Join(t.TempDir(), "recorded")})
 	assert.FileExists(t, recorded.DBPath)
 	stats.Coverage.Version = 2
 	manifest.Stats, err = json.Marshal(stats)
@@ -3190,8 +3023,7 @@ func TestSnapshotCoverageRestoreProofAndHistoricalManifest(t *testing.T) {
 	require.NoError(t, err)
 	historicalID, err := repo.WriteManifest(manifest)
 	require.NoError(t, err)
-	restored, err := backupapp.Restore(t.Context(), repo, "coverage", backup.RestoreOptions{SnapshotID: historicalID, TargetDir: filepath.Join(t.TempDir(), "historical")})
-	require.NoError(t, err)
+	restored := mustRestoreBackup(t, repo, "coverage", backup.RestoreOptions{SnapshotID: historicalID, TargetDir: filepath.Join(t.TempDir(), "historical")})
 	assert.FileExists(t, restored.DBPath)
 }
 
@@ -3207,16 +3039,16 @@ func TestBackupCoverageCountsPartiallyTrashedPhotoAsset(t *testing.T) {
 	require.NoError(t, err)
 	asset, err := fixture.metadata.PhotoAssetForNode(t.Context(), image.ID)
 	require.NoError(t, err)
-	_, err = fixture.metadata.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, raw.ID, store.PhotoRoleRAW, nil)
+	_, err = fixture.metadata.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, raw.ID, photostore.PhotoRoleRAW, nil)
 	require.NoError(t, err)
 	album, err := fixture.metadata.CreatePhotoSet(t.Context(), "Covered album")
 	require.NoError(t, err)
-	_, err = fixture.metadata.ChangePhotoSetMembers(t.Context(), album.ID, album.Revision, true, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	_, err = fixture.metadata.ChangePhotoSetMembers(t.Context(), album.ID, album.Revision, true, photostore.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	checkout, _, _, err := fixture.metadata.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, filepath.Join(t.TempDir(), "checkout"), "synthetic-destination", 0)
+	checkout, _, _, err := fixture.metadata.CreatePhotoCheckout(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, filepath.Join(t.TempDir(), "checkout"), "synthetic-destination", 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, checkout.ID)
-	_, _, err = fixture.metadata.Trash(t.Context(), raw.ID, store.UnconditionalRev)
+	_, _, err = fixture.metadata.Trash(t.Context(), raw.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	raw, err = fixture.metadata.NodeByID(t.Context(), raw.ID)
 	require.NoError(t, err)
@@ -3229,15 +3061,13 @@ func TestBackupCoverageCountsPartiallyTrashedPhotoAsset(t *testing.T) {
 	require.NoError(t, fixture.metadata.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
 	token, _, err := fixture.metadata.UnlockPhotoHidden(t.Context(), "synthetic-passcode")
 	require.NoError(t, err)
-	ctx := store.WithPhotoHiddenToken(t.Context(), token)
+	ctx := photostore.WithPhotoHiddenToken(t.Context(), token)
 	asset, err = fixture.metadata.PhotoAssetForNode(ctx, image.ID)
 	require.NoError(t, err)
 	_, err = fixture.metadata.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(t.Context(), repo, "partial-trash", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "partial-trash", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	stats, err := backupapp.ParseStats(manifest.Stats)
 	require.NoError(t, err)
 	require.NotNil(t, stats.Coverage)
@@ -3286,14 +3116,13 @@ func TestStatsCoverageV1EncodingGolden(t *testing.T) {
 
 func TestVerifyReportsUnsupportedCoverage(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(t.Context(), repo, "coverage", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "coverage", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	supportedID := manifest.SnapshotID
 	var futureStats map[string]any
 	require.NoError(t, json.Unmarshal(manifest.Stats, &futureStats))
 	futureStats["coverage"] = map[string]any{"version": 2, "included": []string{"future"}}
+	var err error
 	manifest.Stats, err = json.Marshal(futureStats)
 	require.NoError(t, err)
 	futureID, err := repo.WriteManifest(manifest)

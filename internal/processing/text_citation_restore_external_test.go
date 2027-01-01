@@ -10,6 +10,8 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
@@ -26,9 +28,9 @@ func TestResolveTextCitationPhysicalRestore(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, original.Text, "aé界🙂z")
 		f.ReplaceSource(t)
-		_, err = processing.GarbageCollect(t.Context(), f.Catalog, f.Blobs, processing.GCOptions{})
+		_, err = maintenance.GarbageCollect(t.Context(), f.Catalog, f.Blobs, maintenance.GCOptions{})
 		require.NoError(t, err)
-		_, err = processing.Pack(t.Context(), f.Catalog, f.Blobs, 1<<20)
+		_, err = maintenance.Pack(t.Context(), f.Catalog, f.Blobs, 1<<20)
 		require.NoError(t, err)
 		physical, err := f.Catalog.PhysicalContent(t.Context(), f.Citation.RenditionSHA256)
 		require.NoError(t, err)
@@ -49,7 +51,7 @@ func TestResolveTextCitationPhysicalRestore(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "restored")
 		_, err = backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target, Jobs: 2})
 		require.NoError(t, err)
-		catalog, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+		catalog, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(target, "blobs"))

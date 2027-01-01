@@ -15,8 +15,7 @@ func TestPolicyAuthorizesOnlyProbeTestedBounds(t *testing.T) {
 	policy := testPolicy(t, 1<<20, 500)
 	manifest := syntheticManifest(t, policy, true)
 
-	authorization, err := policy.Authorize(manifest, "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, manifest, "pdf")
 	assert.Equal(t, "pdf", authorization.Format().ID)
 	fingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(t, err)
@@ -39,8 +38,7 @@ func TestDOCXRouteAuthority(t *testing.T) {
 	renderPolicy := testRenderPDFPolicy(t, testMultipagePDF(1), nil)
 	configured := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 11)
 	configuredManifest := syntheticManifest(t, configured, true)
-	authorization, err := configured.Authorize(configuredManifest, "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, configured, configuredManifest, "docx")
 	assert.Equal(t, "docx", authorization.Format().ID)
 	assert.Equal(t, UnitBoundLocalExact, authorization.method)
 
@@ -96,8 +94,7 @@ func TestDOCXPolicyIdentity(t *testing.T) {
 	assert.Empty(t, base.Values().RenderPDFFingerprint)
 	assert.Equal(t, renderPolicy.Fingerprint(), configured.Values().RenderPDFFingerprint)
 
-	authorization, err := configured.Authorize(configuredManifest, "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, configured, configuredManifest, "docx")
 	_, err = baseClientForTest(t, base).Process(t.Context(),
 		prepareTestDOCX(t, configured, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorContains(t, err, "different policy")
@@ -311,8 +308,7 @@ func TestTextManifestRequiresProviderResponseEvidence(t *testing.T) {
 		}
 	}
 	require.NoError(t, manifest.ValidateComplete())
-	_, err = policy.Authorize(manifest, "json")
-	require.NoError(t, err)
+	mustAuthorize(t, policy, manifest, "json")
 
 	stale := manifest
 	stale.Results = append([]CapabilityResult(nil), manifest.Results...)

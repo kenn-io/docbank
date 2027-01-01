@@ -183,9 +183,16 @@ with `ErrAuditMutationUnsupported`. Remove declarations before enrolling.
 ## Released upgrades
 
 v0.9.0 is the first storage compatibility boundary. Every newer database stores
-an explicit, monotonically increasing storage-schema version. When you open a
-supported older vault with a newer incompatible schema, Docbank runs a logical
-cutover instead of applying in-place SQL migrations:
+an explicit, monotonically increasing storage-schema version. When every step
+from your version supports updating a copy, Docbank checkpoints the database
+and updates a copy in one transaction. For example, upgrading from v0.22.0
+adds a column and rebuilds search indexes from text already in the database.
+Docbank checks the new layout, checkpoints the copy, and publishes it.
+It keeps the original for recovery and preserves computed results such as
+the vector search index.
+
+If any step requires a full database rebuild, Docbank upgrades directly to
+the current layout:
 
 1. Checkpoint and read the released database without modifying its schema.
 2. Export and validate deterministic metadata-v1 JSONL.
@@ -230,9 +237,11 @@ startup query, so an unversioned v0.9 binary fails closed rather than silently
 writing with obsolete storage rules.
 
 The recovery copy is named `<database>.v0.9.0.bak` for a v0.9.0 source and
-`<database>.schema-v28.bak` for a v0.15.0 source. If v0.15.1 refused your vault
-with `schema version 28 has no supported JSONL cutover`, open it with v0.15.2
-or later to complete the upgrade.
+`<database>.schema-v<N>.bak` for later released schemas (for example,
+`<database>.schema-v28.bak` for v0.15.0 or `<database>.schema-v50.bak` for
+v0.20.0–v0.21.0). If v0.15.1 refused your vault with
+`schema version 28 has no supported JSONL cutover`, open it with v0.15.2 or
+later to complete the upgrade.
 
 The recovery copy holds private vault metadata and inherits the vault's
 owner-private boundary. Keep it until you verify both the upgraded vault and a

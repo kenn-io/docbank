@@ -87,34 +87,46 @@
 <section aria-label="Collection quality" class="quality-panel">
   <div class="heading">
     <h3>Collection quality</h3>
-    <Button size="sm" onclick={() => revision++}
-      >{error && !result ? "Try again" : "Refresh quality"}</Button
-    >
+    <Button size="sm" onclick={() => revision++}>
+      {error && !result ? "Try again" : "Refresh quality"}
+    </Button>
   </div>
-  {#if loading}<span role="status"><Spinner size={14} /> Loading quality…</span>{/if}
+  {#if loading}
+    <span role="status"><Spinner size={14} /> Loading quality…</span>
+  {/if}
   {#if error}<p role="alert">{error}</p>{/if}
-  {#if profileOptions?.session === session && profileOptions.collectionID === collectionID && profileOptions.names.length > 0}
+  {#if
+    profileOptions?.session === session &&
+    profileOptions.collectionID === collectionID &&
+    profileOptions.names.length > 0
+  }
     <SelectDropdown
       title="Coverage profile"
       value={profile || profileOptions.selected}
-      options={profileOptions.names.map((value) => ({ value, label: value }))}
+      options={[
+        // The dropdown shows its first option when none matches, so name the empty choice.
+        ...(profile || profileOptions.selected
+          ? []
+          : [{ value: "", label: "Choose a profile", disabled: true }]),
+        ...profileOptions.names.map((value) => ({ value, label: value })),
+      ]}
       onchange={onprofile}
     />
   {/if}
   {#if result}
     {@const coverage = result.collection.coverage}
-    {#if coverage.configuration === "unconfigured"}<p>Processing is not configured.</p>
-    {:else if coverage.configuration === "profile_required"}<p>
-        Choose a processing profile to see text processing counts.
-      </p>
+    {#if coverage.configuration === "unconfigured"}
+      <p>Processing is not configured.</p>
+    {:else if coverage.configuration === "profile_required"}
+      <p>Choose a processing profile to see text processing counts.</p>
     {:else if coverage.counts}
       <div class="counts" aria-label="Text coverage">
-        <Chip>Complete: {coverage.counts.complete}</Chip><Chip
-          >Partial: {coverage.counts.partial}</Chip
-        >
-        <Chip>Failed: {coverage.counts.failed}</Chip><Chip
-          >Unprocessed: {coverage.counts.unprocessed}</Chip
-        ><Chip>No text: {coverage.counts.none}</Chip>
+        <Chip>Complete: {coverage.counts.complete}</Chip><Chip>
+          Partial: {coverage.counts.partial}
+        </Chip>
+        <Chip>Failed: {coverage.counts.failed}</Chip><Chip>
+          Unprocessed: {coverage.counts.unprocessed}
+        </Chip><Chip>No text: {coverage.counts.none}</Chip>
       </div>
       <p>A processing profile doesn't guarantee that Docbank can extract text from every file.</p>
     {/if}
@@ -132,23 +144,27 @@
                 checked={(selected[dimension.field] ?? []).includes(bucket.value)}
                 onchange={(checked) => toggle(dimension.field, bucket.value, checked)}
               />
-            {:else}<span>{bucket.value}</span>{/if}
+            {:else}
+              <span>{bucket.value}</span>
+            {/if}
             <span>{bucket.count}</span>
           </div>
         {/each}
         <p>Missing: {dimension.missing}. Other: {dimension.other}.</p>
-        {#if onnewquery && qualitySuggestionFields.has(dimension.field)}<Button
+        {#if onnewquery && qualitySuggestionFields.has(dimension.field)}
+          <Button
             size="sm"
             disabled={!selected[dimension.field]?.length}
             onclick={() => suggest(dimension.field)}
-            >New query for selected {dimension.field}</Button
-          >{/if}
+          >
+            New query for selected {dimension.field}
+          </Button>
+        {/if}
       </Disclosure>
     {/each}
-    {#each result.spikes as spike}<p>
-        Concentration: {spike.field}
-        {spike.value} ({spike.count} documents).
-      </p>{/each}
+    {#each result.spikes as spike}
+      <p>Concentration: {spike.field} {spike.value} ({spike.count} documents).</p>
+    {/each}
     <p>Suggestions open a new query draft. They do not change live results or execute a search.</p>
   {/if}
 </section>

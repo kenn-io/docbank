@@ -32,7 +32,7 @@ concurrency:
 jobs:
   sibling-pins:
     name: Sibling pins on main
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-1cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - name: Check sibling pins

@@ -23,8 +23,11 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
 )
@@ -99,12 +102,12 @@ func TestRealPageAPIBackupRestoreAndGC(t *testing.T) { //nolint:paralleltest // 
 		httpClient := daemonconn.New("http://127.0.0.1:8080", cfg.Server.APIKey)
 		worker, err := processing.NewPageWorker(catalog, blobs, engine, gate)
 		require.NoError(t, err)
-		add := func(name, mediaType string, data []byte) store.PageBinding {
+		add := func(name, mediaType string, data []byte) processingstore.PageBinding {
 			hash, size, err := blobs.WriteContext(t.Context(), bytes.NewReader(data))
 			require.NoError(t, err)
 			node, err := catalog.CreateFile(t.Context(), catalog.RootID(), name, hash, size, mediaType)
 			require.NoError(t, err)
-			return store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}
+			return processingstore.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}
 		}
 		selection := add("geometry.pdf", "application/pdf", pageProofPDF())
 		for _, dpi := range []float64{0.5, 1201} {
@@ -120,7 +123,7 @@ func TestRealPageAPIBackupRestoreAndGC(t *testing.T) { //nolint:paralleltest // 
 		processed, err := worker.RunOne(t.Context())
 		require.NoError(t, err)
 		require.False(t, processed, "rejected DPI must not queue work")
-		run := func(selection store.PageBinding, pages []int, dpi float64) store.PageRenderJob {
+		run := func(selection processingstore.PageBinding, pages []int, dpi float64) processingstore.PageRenderJob {
 			request := api.PageRenderRequest{OperationID: uuid.New().String(), Selection: selection, Pages: pages, DPI: dpi}
 			job, err := httpClient.CreatePageRenderJob(t.Context(), request)
 			require.NoError(t, err)
@@ -150,7 +153,7 @@ func TestRealPageAPIBackupRestoreAndGC(t *testing.T) { //nolint:paralleltest // 
 		target := filepath.Join(t.TempDir(), "restored")
 		_, err = backupapp.Restore(t.Context(), repo, "synthetic-page-proof", backup.RestoreOptions{TargetDir: target, Jobs: 1})
 		require.NoError(t, err)
-		restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+		restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = restored.Close() })
 		restoredInventory, err := restored.PageInventory(t.Context(), selection)
@@ -191,7 +194,7 @@ func TestRealPageAPIBackupRestoreAndGC(t *testing.T) { //nolint:paralleltest // 
 		pngSelection := add("density.png", "image/png", pageProofPNG())
 		native := run(pngSelection, []int{1}, 0)
 		require.Equal(t, int64(254), native.Results[0].Width)
-		report, err := processing.GarbageCollect(t.Context(), catalog, blobs, processing.GCOptions{Budget: processing.MaintenanceBudget{MaxObjects: 1000}})
+		report, err := maintenance.GarbageCollect(t.Context(), catalog, blobs, maintenance.GCOptions{Budget: maintenance.MaintenanceBudget{MaxObjects: 1000}})
 		require.NoError(t, err)
 		require.Zero(t, report.RemovedBlobs)
 		require.NoError(t, catalog.VerifyPageImageBytes(t.Context(), blobs))

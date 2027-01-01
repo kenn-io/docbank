@@ -12,8 +12,7 @@ import (
 )
 
 func TestBuildTranscriptEvidenceV1(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100)
 
 	evidence, artifact, err := document.BuildTranscriptEvidenceV1(document.SuppliedTranscript{
 		Provider: "beeper",
@@ -45,8 +44,7 @@ func TestBuildTranscriptEvidenceV1(t *testing.T) {
 }
 
 func TestBuildTranscriptSourceEvidenceV1(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100)
 	transcript := document.SuppliedTranscript{Provider: "beeper", Text: "The shipment arrives at dock seven."}
 
 	source, artifact, err := document.BuildTranscriptSourceEvidenceV1(transcript, policy)
@@ -61,8 +59,7 @@ func TestBuildTranscriptSourceEvidenceV1(t *testing.T) {
 	assert.Equal(t, document.EvidenceArtifactTranscript, source.Artifacts[0].Role)
 	assert.Equal(t, artifact.SHA256, source.Artifacts[0].SHA256)
 
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	expected, expectedArtifact, err := document.BuildTranscriptEvidenceV1(transcript, policy)
 	require.NoError(t, err)
 	assert.Equal(t, expected, normalized)
@@ -70,8 +67,7 @@ func TestBuildTranscriptSourceEvidenceV1(t *testing.T) {
 }
 
 func TestSuppliedTranscriptPayloadRemainsStable(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(10_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 10_000)
 	source, artifact, err := document.BuildTranscriptSourceEvidenceV1(document.SuppliedTranscript{
 		Provider: "synthetic",
 		Text:     "telescope delivery arrives Friday at three",
@@ -82,16 +78,14 @@ func TestSuppliedTranscriptPayloadRemainsStable(t *testing.T) {
 		string(artifact.Payload),
 	)
 	require.Empty(t, source.Units[0].Speaker)
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	raw, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), `"speaker"`)
 }
 
 func TestBuildTranscriptSourceEvidenceV1RejectsInvalidInput(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(4)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 4)
 	for name, transcript := range map[string]document.SuppliedTranscript{
 		"astral rune over budget": {Provider: "beeper", Text: "😀😀😀😀😀"},
 		"one rune over budget":    {Provider: "beeper", Text: "12345"},
@@ -107,19 +101,16 @@ func TestBuildTranscriptSourceEvidenceV1RejectsInvalidInput(t *testing.T) {
 		})
 	}
 
-	validPolicy, err := document.NewEvidencePolicy(100)
-	require.NoError(t, err)
+	validPolicy := mustEvidencePolicy(t, 100)
 	transcript := document.SuppliedTranscript{Provider: "beeper", Text: "Cafe\u0301\r\narrival"}
 	source, _, err := document.BuildTranscriptSourceEvidenceV1(transcript, validPolicy)
 	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(source, validPolicy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, validPolicy)
 	assert.Equal(t, "Café\narrival", normalized.Units[0].Text)
 }
 
 func TestBuildTranscriptEvidenceV1UsesCanonicalPolicyBoundary(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(4)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 4)
 
 	evidence, artifact, err := document.BuildTranscriptEvidenceV1(document.SuppliedTranscript{
 		Provider: "beeper", Text: "Café",
@@ -142,8 +133,7 @@ func TestBuildTranscriptEvidenceV1RejectsInvalidInput(t *testing.T) {
 	assert.Empty(t, evidence)
 	assert.Empty(t, artifact)
 
-	policy, err := document.NewEvidencePolicy(4)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 4)
 
 	for name, input := range map[string]document.SuppliedTranscript{
 		"blank":            {Provider: "beeper", Text: " \n\t"},
@@ -162,8 +152,7 @@ func TestBuildTranscriptEvidenceV1RejectsInvalidInput(t *testing.T) {
 }
 
 func TestBuildTranscriptEvidenceV1KeepsArtifactIdentitySeparateFromNormalizedText(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100)
 
 	first, firstArtifact, err := document.BuildTranscriptEvidenceV1(document.SuppliedTranscript{
 		Provider: "beeper", Text: "Cafe\u0301\r\narrival",

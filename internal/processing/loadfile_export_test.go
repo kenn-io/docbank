@@ -17,7 +17,11 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
+
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/mailbox"
 	"go.kenn.io/docbank/internal/store"
@@ -53,11 +57,10 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 			}
 			var other bytes.Buffer
 			require.NoError(t, otherPDF.Output(&other))
-			written, err := env.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(other.Bytes()))
-			require.NoError(t, err)
+			written := mustWriteBlob(t, env.blobs, bytes.NewReader(other.Bytes()))
 			require.NoError(t, env.catalog.RecordBlob(t.Context(), written.Hash, written.Size, processingBlobPhysical(t, written)))
 			if !test.withoutReps {
-				member.Representations = []store.CollectionSnapshotRepresentation{
+				member.Representations = []querystore.CollectionSnapshotRepresentation{
 					{OccurrenceID: member.OccurrenceID, Role: "produced_pdf", Ordinal: 0, Status: "available", TextAuthority: "none",
 						ContentVersionID: member.ContentVersionID, BlobSHA256: written.Hash, Size: written.Size,
 						MediaType: "application/pdf", VerifiedPageCount: len(test.pages)},
@@ -68,8 +71,8 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 						ContentVersionID: member.ContentVersionID, BlobSHA256: written.Hash, Size: written.Size, MediaType: "application/pdf"},
 				}
 			}
-			snapshot, err := env.catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{
-				SnapshotID: uuid.NewString(), Members: []store.CollectionSnapshotMember{member}})
+			snapshot, err := env.catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+				SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{member}})
 			require.NoError(t, err)
 			if test.missingSource {
 				require.NoError(t, env.blobs.Remove(member.SelectedPDFSHA256))
@@ -120,6 +123,30 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 	}
 }
 
+func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
+	t.Parallel()
+	content := []byte("item,count\napples,3\n")
+	source := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "inventory.CSV", content)
+	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.csv", content)
+}
+
+func checkImportedNativeExport(t *testing.T, source *packageImportTestEnv, native string, content []byte) {
+	t.Helper()
+	ctx := t.Context()
+	worker, err := NewPackageImportWorker(source.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg := mustPackage(t, source)
+	var archive bytes.Buffer
+	_, err = WriteLoadFileExport(ctx, source.Catalog, source.Blobs, LoadFileExportRequest{
+		SnapshotID: pkg.SnapshotID, ProfileID: "export-csv-natives-v1",
+	}, &archive)
+	require.NoError(t, err)
+	require.Contains(t, string(readLoadFileZIPEntry(t, archive.Bytes(), "VOL001/DATA.CSV")), native)
+	require.Equal(t, content, readLoadFileZIPEntry(t, archive.Bytes(), native))
+}
+
 func TestLoadFileExportNativeRequiresWholeDocument(t *testing.T) {
 	t.Parallel()
 	for _, pages := range [][]int{{3, 6, 8}, {1, 2, 3, 4, 5, 6, 7, 8}} {
@@ -130,7 +157,7 @@ func TestLoadFileExportNativeRequiresWholeDocument(t *testing.T) {
 			members, err := env.catalog.SnapshotMembers(t.Context(), allocation.SnapshotID, 0, 10)
 			require.NoError(t, err)
 			members[0].SelectedSourcePages = pages
-			snapshot, err := env.catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{
+			snapshot, err := env.catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
 				SnapshotID: uuid.NewString(), Members: members})
 			require.NoError(t, err)
 			var archive bytes.Buffer
@@ -169,15 +196,15 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	sourceMembers, err := source.Catalog.SnapshotMembers(ctx, pkg.SnapshotID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, sourceMembers, 2)
-	assigned := store.PackageLabelRow{PackageID: pkg.PackageID, Provenance: "assigned", LabelSet: "CASE",
+	assigned := productionstore.PackageLabelRow{PackageID: pkg.PackageID, Provenance: "assigned", LabelSet: "CASE",
 		Label: "CASE000001", OccurrenceID: sourceMembers[0].OccurrenceID,
 		ContentVersionID: sourceMembers[0].ContentVersionID, PageState: "verified", Endpoint: "begin"}
 	require.NoError(t, source.Catalog.AssignPackageLabels(ctx, pkg.PackageID, sourceMembers[0].OccurrenceID,
-		sourceMembers[0].ContentVersionID, []store.PackageLabelRow{assigned}))
+		sourceMembers[0].ContentVersionID, []productionstore.PackageLabelRow{assigned}))
 	record, err := source.Catalog.PackageRecordByOccurrence(ctx, pkg.PackageID, sourceMembers[0].OccurrenceID)
 	require.NoError(t, err)
-	_, err = source.Catalog.SetCustodian(ctx, store.CustodianRequest{
-		Scope: store.CustodianScope{Kind: "package", PackageID: pkg.PackageID, PackageRecordID: record.RowID,
+	_, err = source.Catalog.SetCustodian(ctx, peoplestore.CustodianRequest{
+		Scope: peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID, PackageRecordID: record.RowID,
 			HasPackageRecordID: true},
 		RawLabel: "Synthetic Primary", Rank: "primary", Basis: "package_column", SourceRef: "CUSTODIAN",
 		IfMatchRevision: 1,
@@ -206,10 +233,8 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	verifiedManifestSHA, err := verified.Manifest.SHA256()
 	require.NoError(t, err)
 	require.Equal(t, builtManifestSHA, verifiedManifestSHA)
-	builtCrosswalk, err := canonical.Marshal(built.Crosswalk)
-	require.NoError(t, err)
-	verifiedCrosswalk, err := canonical.Marshal(verified.Crosswalk)
-	require.NoError(t, err)
+	builtCrosswalk := mustCanonical(t, built.Crosswalk)
+	verifiedCrosswalk := mustCanonical(t, verified.Crosswalk)
 	require.JSONEq(t, string(builtCrosswalk), string(verifiedCrosswalk))
 
 	tampered := append([]byte(nil), archive.Bytes()...)
@@ -236,12 +261,10 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	require.NoError(t, err)
 	require.Equal(t, verified.Receipt.ManifestSHA256, written.Hash)
 	require.NoError(t, freshCatalog.RecordBlob(ctx, written.Hash, written.Size, processingBlobPhysical(t, written)))
-	profileJSON, err := canonical.Marshal(verified.Receipt.Profile)
-	require.NoError(t, err)
-	mappingJSON, err := canonical.Marshal(verified.Receipt.Mapping)
-	require.NoError(t, err)
+	profileJSON := mustCanonical(t, verified.Receipt.Profile)
+	mappingJSON := mustCanonical(t, verified.Receipt.Mapping)
 	owner, preflightID := "fresh-vault", uuid.NewString()
-	container := store.MailboxContainerRequest{
+	container := productionstore.MailboxContainerRequest{
 		ID: uuid.NewString(), Owner: owner, Format: "zip",
 		SHA256: built.Receipt.ArchiveSHA256, Size: int64(archive.Len()),
 	}
@@ -251,7 +274,7 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	require.NoError(t, uploads.UploadChunk(ctx, owner, container.ID, 0, container.SHA256, container.Size, bytes.NewReader(archive.Bytes())))
 	_, err = uploads.Seal(ctx, owner, container.ID)
 	require.NoError(t, err)
-	_, err = freshCatalog.PutPackagePreflight(ctx, store.PackagePreflightRecord{
+	_, err = freshCatalog.PutPackagePreflight(ctx, productionstore.PackagePreflightRecord{
 		PreflightID: preflightID, Owner: owner, SourceKind: "container", SourceRef: rootDigest,
 		SourceLocator: container.ID, ProfileJSON: string(profileJSON), MappingJSON: string(mappingJSON),
 		ProfileSHA256: verified.Receipt.ProfileSHA256, MappingSHA256: verified.Receipt.MappingSHA256,
@@ -262,23 +285,22 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	run, err := freshCatalog.BeginIngest(ctx, "package:loadfile", "fresh-round-trip")
 	require.NoError(t, err)
 	freshPackageID := uuid.NewString()
-	volumes := make([]store.PackageVolume, len(verified.Manifest.Volumes))
+	volumes := make([]productionstore.PackageVolume, len(verified.Manifest.Volumes))
 	for index, volume := range verified.Manifest.Volumes {
-		binding, err := store.PackageVolumeRootBinding(rootDigest, volume.DeclaredRoot)
+		binding, err := productionstore.PackageVolumeRootBinding(rootDigest, volume.DeclaredRoot)
 		require.NoError(t, err)
-		volumes[index] = store.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name,
+		volumes[index] = productionstore.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name,
 			DeclaredRoot: volume.DeclaredRoot, MappedRoot: volume.DeclaredRoot, ResolvedRootSHA256: binding}
 	}
-	jobJSON, err := canonical.Marshal(packageImportWork{IndexSuppliedText: true,
+	jobJSON := mustCanonical(t, packageImportWork{IndexSuppliedText: true,
 		Into: "/", SourceKind: "container", SourceLocator: container.ID, Total: 2})
-	require.NoError(t, err)
-	_, err = freshCatalog.AdmitPackageImport(ctx, run, store.PackageRequest{
+	_, err = freshCatalog.AdmitPackageImport(ctx, run, productionstore.PackageRequest{
 		PackageID: freshPackageID, Direction: "received", PackageName: "fresh-round-trip",
 		ProfileSHA256: verified.Receipt.ProfileSHA256, ProfileJSON: string(profileJSON),
 		MappingSHA256: verified.Receipt.MappingSHA256, MappingJSON: string(mappingJSON),
 		ManifestSHA256: written.Hash, ManifestBlobSHA256: written.Hash,
 		IngestID: run.ID(), State: "importing", Volumes: volumes,
-	}, store.PackageImportJobRequest{
+	}, productionstore.PackageImportJobRequest{
 		ID: uuid.NewString(), Owner: owner, OperationID: uuid.NewString(), RequestSHA256: packageImportTestHash([]byte("fresh-round-trip")),
 		PreflightID: preflightID, PackageID: freshPackageID,
 		JobJSON: jobJSON,
@@ -293,7 +315,7 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 				return nil, 0, err
 			}
 			if sealed.Format != "zip" || sealed.State != "sealed" {
-				return nil, 0, store.ErrMailboxConflict
+				return nil, 0, corestore.ErrMailboxConflict
 			}
 			reader, err := uploads.ReaderAt(ctx, sealed)
 			return reader, sealed.Size, err
@@ -321,7 +343,7 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	require.Equal(t, freshMembers[0].FamilyID, freshMembers[1].FamilyID)
 	labels, err := freshCatalog.PackageLabels(ctx, freshPackageID, freshMembers[0].OccurrenceID)
 	require.NoError(t, err)
-	require.Contains(t, labels, store.PackageLabelRow{PackageID: freshPackageID, Provenance: "assigned",
+	require.Contains(t, labels, productionstore.PackageLabelRow{PackageID: freshPackageID, Provenance: "assigned",
 		LabelSet: "CASE", Label: "CASE000001",
 		OccurrenceID: freshMembers[0].OccurrenceID, ContentVersionID: freshMembers[0].ContentVersionID,
 		PageState: "unknown", Endpoint: "begin"})
@@ -329,7 +351,7 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	require.True(t, snapshotHasIndexedSuppliedText(freshMembers[1]))
 	freshRecord, err := freshCatalog.PackageRecordByOccurrence(ctx, freshPackageID, freshMembers[0].OccurrenceID)
 	require.NoError(t, err)
-	freshCustodians, _, err := freshCatalog.Custodians(ctx, store.CustodianScope{Kind: "package", PackageID: freshPackageID,
+	freshCustodians, _, err := freshCatalog.Custodians(ctx, peoplestore.CustodianScope{Kind: "package", PackageID: freshPackageID,
 		PackageRecordID: freshRecord.RowID, HasPackageRecordID: true}, false, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, freshCustodians, 1)
@@ -398,7 +420,7 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	require.Len(t, sourceMembers, 1)
 	person, err := env.catalog.CreatePerson(ctx, "Synthetic Bates Custodian", "operator")
 	require.NoError(t, err)
-	_, err = env.catalog.SetCustodian(ctx, store.CustodianRequest{Scope: store.CustodianScope{Kind: "document",
+	_, err = env.catalog.SetCustodian(ctx, peoplestore.CustodianRequest{Scope: peoplestore.CustodianScope{Kind: "document",
 		NodeID: sourceMembers[0].NodeID, ContentVersionID: sourceMembers[0].ContentVersionID}, PersonID: person.PersonID,
 		RawLabel: "Synthetic Bates Custodian", Rank: "primary", Basis: "operator_assigned", SourceRef: "synthetic",
 		IfMatchRevision: 1})
@@ -412,8 +434,7 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	verified, err := VerifyLoadFileExport(ctx, bytes.NewReader(archive.Bytes()), int64(archive.Len()))
 	require.NoError(t, err)
 	require.Equal(t, artifact.BlobSHA256, verified.Crosswalk.CombinedArtifact.SHA256)
-	crosswalkJSON, err := canonical.Marshal(verified.Crosswalk)
-	require.NoError(t, err)
+	crosswalkJSON := mustCanonical(t, verified.Crosswalk)
 	require.NotContains(t, string(crosswalkJSON), person.PersonID, "source-vault person UUIDs are not portable")
 	require.Equal(t, []int{3, 6, 8}, []int{verified.Crosswalk.Members[0].BatesPages[0].SourcePage,
 		verified.Crosswalk.Members[0].BatesPages[1].SourcePage, verified.Crosswalk.Members[0].BatesPages[2].SourcePage})
@@ -428,8 +449,17 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	pages, err := freshCatalog.SnapshotBatesPages(ctx, freshPackage.SnapshotID)
 	require.NoError(t, err)
 	require.Len(t, pages, 3)
-	require.ErrorIs(t, CheckBatesSources(ctx, freshBlobs, pages), store.ErrBatesSourceUnstampable,
+	err = CheckBatesSources(ctx, freshBlobs, freshCatalog, productionstore.BatesPlanRequest{SnapshotID: freshPackage.SnapshotID, Pages: pages})
+	require.ErrorIs(t, err, productionstore.ErrBatesSourceUnstampable,
 		"imported stamped PDFs keep the parent's refusal to overwrite existing stamps")
+	manifestRecord := verified.Manifest.Records[0]
+	pdfIndex := slices.IndexFunc(manifestRecord.Files, func(file loadfile.FileRef) bool { return file.Role == "produced_pdf" })
+	require.NotEqual(t, -1, pdfIndex)
+	pdf := manifestRecord.Files[pdfIndex]
+	path := pdf.Volume + "/" + pdf.RelPath
+	require.NotEmpty(t, pdf.RelPath)
+	require.NotEqual(t, manifestRecord.DocID, path)
+	require.ErrorContains(t, err, fmt.Sprintf("Cannot Bates-stamp %q: it already has a watermark or stamp", path))
 	var reexportedArchive bytes.Buffer
 	_, err = WriteLoadFileExport(ctx, freshCatalog, freshBlobs, LoadFileExportRequest{
 		SnapshotID: freshPackage.SnapshotID, SourcePackageID: freshPackage.PackageID,
@@ -454,11 +484,11 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	require.Equal(t, verified.Crosswalk.Members[0].Roles[roleIndex].SHA256, produced[0].BlobSHA256)
 	labels, err := freshCatalog.PackageLabels(ctx, freshPackage.PackageID, freshMembers[0].OccurrenceID)
 	require.NoError(t, err)
-	require.Contains(t, labels, store.PackageLabelRow{PackageID: freshPackage.PackageID, Provenance: "assigned",
+	require.Contains(t, labels, productionstore.PackageLabelRow{PackageID: freshPackage.PackageID, Provenance: "assigned",
 		LabelSet: allocation.NamespaceID, Label: "CON000001",
 		OccurrenceID: freshMembers[0].OccurrenceID, ContentVersionID: freshMembers[0].ContentVersionID,
 		PageState: "unknown", Endpoint: "begin"})
-	require.Contains(t, labels, store.PackageLabelRow{PackageID: freshPackage.PackageID, Provenance: "assigned",
+	require.Contains(t, labels, productionstore.PackageLabelRow{PackageID: freshPackage.PackageID, Provenance: "assigned",
 		LabelSet: allocation.NamespaceID, Label: "CON000002",
 		OccurrenceID: freshMembers[0].OccurrenceID, ContentVersionID: freshMembers[0].ContentVersionID,
 		PageNumber: 2, PageState: "unknown", Endpoint: "page"})
@@ -467,7 +497,7 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	require.Len(t, interior, 1, "interior Bates labels remain exact lookup authority after import")
 	record, err := freshCatalog.PackageRecordByOccurrence(ctx, freshPackage.PackageID, freshMembers[0].OccurrenceID)
 	require.NoError(t, err)
-	custodians, _, err := freshCatalog.Custodians(ctx, store.CustodianScope{Kind: "package", PackageID: freshPackage.PackageID,
+	custodians, _, err := freshCatalog.Custodians(ctx, peoplestore.CustodianScope{Kind: "package", PackageID: freshPackage.PackageID,
 		PackageRecordID: record.RowID, HasPackageRecordID: true}, false, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, custodians, 1)
@@ -477,7 +507,7 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 }
 
 func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFileExportResult) (
-	*store.Store, *blob.Store, store.Package, []store.CollectionSnapshotMember,
+	*store.Store, *blob.Store, productionstore.Package, []querystore.CollectionSnapshotMember,
 ) {
 	t.Helper()
 	ctx := t.Context()
@@ -485,11 +515,9 @@ func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFi
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(root)) })
 	freshRoot := t.TempDir()
-	catalog, err := store.Open(t.Context(), filepath.Join(freshRoot, "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(freshRoot, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(freshRoot, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(freshRoot, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	resolver, err := loadfile.NewResolver(ctx, root, nil)
 	require.NoError(t, err)
@@ -498,15 +526,12 @@ func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFi
 	require.NoError(t, resolver.Close())
 	var manifestJSON bytes.Buffer
 	require.NoError(t, verified.Manifest.WriteJSONL(&manifestJSON))
-	written, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(manifestJSON.Bytes()))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(manifestJSON.Bytes()))
 	require.NoError(t, catalog.RecordBlob(ctx, written.Hash, written.Size, processingBlobPhysical(t, written)))
-	profileJSON, err := canonical.Marshal(verified.Receipt.Profile)
-	require.NoError(t, err)
-	mappingJSON, err := canonical.Marshal(verified.Receipt.Mapping)
-	require.NoError(t, err)
+	profileJSON := mustCanonical(t, verified.Receipt.Profile)
+	mappingJSON := mustCanonical(t, verified.Receipt.Mapping)
 	owner, preflightID := "fresh-bates-vault", uuid.NewString()
-	_, err = catalog.PutPackagePreflight(ctx, store.PackagePreflightRecord{PreflightID: preflightID, Owner: owner,
+	_, err = catalog.PutPackagePreflight(ctx, productionstore.PackagePreflightRecord{PreflightID: preflightID, Owner: owner,
 		SourceKind: "root", SourceRef: rootDigest, SourceLocator: root, ProfileJSON: string(profileJSON),
 		MappingJSON: string(mappingJSON), ProfileSHA256: verified.Receipt.ProfileSHA256,
 		MappingSHA256: verified.Receipt.MappingSHA256, ManifestSHA256: written.Hash,
@@ -515,21 +540,20 @@ func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFi
 	run, err := catalog.BeginIngest(ctx, "package:loadfile", "fresh-bates-round-trip")
 	require.NoError(t, err)
 	packageID := uuid.NewString()
-	volumes := make([]store.PackageVolume, len(verified.Manifest.Volumes))
+	volumes := make([]productionstore.PackageVolume, len(verified.Manifest.Volumes))
 	for index, volume := range verified.Manifest.Volumes {
-		binding, err := store.PackageVolumeRootBinding(rootDigest, volume.DeclaredRoot)
+		binding, err := productionstore.PackageVolumeRootBinding(rootDigest, volume.DeclaredRoot)
 		require.NoError(t, err)
-		volumes[index] = store.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name,
+		volumes[index] = productionstore.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name,
 			DeclaredRoot: volume.DeclaredRoot, MappedRoot: volume.DeclaredRoot, ResolvedRootSHA256: binding}
 	}
-	jobJSON, err := canonical.Marshal(packageImportWork{IndexSuppliedText: true,
+	jobJSON := mustCanonical(t, packageImportWork{IndexSuppliedText: true,
 		Into: "/", SourceKind: "root", SourceLocator: root, Total: verified.Receipt.RecordCount})
-	require.NoError(t, err)
-	_, err = catalog.AdmitPackageImport(ctx, run, store.PackageRequest{PackageID: packageID, Direction: "received",
+	_, err = catalog.AdmitPackageImport(ctx, run, productionstore.PackageRequest{PackageID: packageID, Direction: "received",
 		PackageName: "fresh-bates-round-trip", ProfileSHA256: verified.Receipt.ProfileSHA256,
 		ProfileJSON: string(profileJSON), MappingSHA256: verified.Receipt.MappingSHA256, MappingJSON: string(mappingJSON),
 		ManifestSHA256: written.Hash, ManifestBlobSHA256: written.Hash, IngestID: run.ID(), State: "importing", Volumes: volumes},
-		store.PackageImportJobRequest{ID: uuid.NewString(), Owner: owner, OperationID: uuid.NewString(),
+		productionstore.PackageImportJobRequest{ID: uuid.NewString(), Owner: owner, OperationID: uuid.NewString(),
 			RequestSHA256: packageImportTestHash([]byte("fresh-bates-round-trip")), PreflightID: preflightID,
 			PackageID: packageID, JobJSON: jobJSON})
 	require.NoError(t, err)
@@ -563,20 +587,20 @@ func TestLoadFileExportCustodianPrecedenceAndOmissionDisclosure(t *testing.T) {
 	record, err := env.Catalog.PackageRecordByOccurrence(ctx, pkg.PackageID, members[0].OccurrenceID)
 	require.NoError(t, err)
 
-	create := func(scope store.CustodianScope, label, rank, basis string) store.CustodianAssignment {
+	create := func(scope peoplestore.CustodianScope, label, rank, basis string) peoplestore.CustodianAssignment {
 		t.Helper()
-		claim, err := env.Catalog.SetCustodian(ctx, store.CustodianRequest{Scope: scope, RawLabel: label,
+		claim, err := env.Catalog.SetCustodian(ctx, peoplestore.CustodianRequest{Scope: scope, RawLabel: label,
 			Rank: rank, Basis: basis, SourceRef: "synthetic", IfMatchRevision: 1})
 		require.NoError(t, err)
 		return claim
 	}
-	collection := create(store.CustodianScope{Kind: "collection", IngestID: pkg.IngestID},
+	collection := create(peoplestore.CustodianScope{Kind: "collection", IngestID: pkg.IngestID},
 		"Collection Primary", "primary", "transfer_record")
-	document := create(store.CustodianScope{Kind: "document", NodeID: members[0].NodeID,
+	document := create(peoplestore.CustodianScope{Kind: "document", NodeID: members[0].NodeID,
 		ContentVersionID: members[0].ContentVersionID}, "Document Primary", "primary", "operator_assigned")
-	packageDefault := create(store.CustodianScope{Kind: "package", PackageID: pkg.PackageID},
+	packageDefault := create(peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID},
 		"Package Primary", "primary", "transfer_record")
-	recordScope := store.CustodianScope{Kind: "package", PackageID: pkg.PackageID,
+	recordScope := peoplestore.CustodianScope{Kind: "package", PackageID: pkg.PackageID,
 		PackageRecordID: record.RowID, HasPackageRecordID: true}
 	recordPrimary := create(recordScope, "Record Primary", "primary", "package_column")
 	recordAdditional := create(recordScope, "Record Additional", "additional", "package_column")
@@ -588,8 +612,8 @@ func TestLoadFileExportCustodianPrecedenceAndOmissionDisclosure(t *testing.T) {
 	require.Contains(t, omitted, recordAdditional.AssignmentID)
 
 	for _, step := range []struct {
-		retire store.CustodianAssignment
-		want   store.CustodianAssignment
+		retire peoplestore.CustodianAssignment
+		want   peoplestore.CustodianAssignment
 	}{
 		{recordPrimary, packageDefault},
 		{packageDefault, document},
@@ -602,7 +626,7 @@ func TestLoadFileExportCustodianPrecedenceAndOmissionDisclosure(t *testing.T) {
 	}
 }
 
-func snapshotHasIndexedSuppliedText(member store.CollectionSnapshotMember) bool {
+func snapshotHasIndexedSuppliedText(member querystore.CollectionSnapshotMember) bool {
 	for _, representation := range member.Representations {
 		if representation.Role == "supplied_text" && representation.Status == "available" &&
 			representation.LexicalGenerationID != "" {

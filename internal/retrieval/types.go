@@ -3,7 +3,7 @@ package retrieval
 import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/embedding"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const (
@@ -192,7 +192,7 @@ type Query struct {
 	VectorLimit                  int
 	MinVectorScore               *float64
 	ContentFirst                 bool
-	Scope                        store.SearchOptions
+	Scope                        querystore.SearchOptions
 	ProcessingProfileFingerprint string
 	BindingID                    string
 	Authorization                document.EmbeddingAuthorization

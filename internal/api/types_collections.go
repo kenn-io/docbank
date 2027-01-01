@@ -2,7 +2,7 @@ package api
 
 import (
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // Collection is one document-bearing ingest run and its current live summary.
@@ -48,18 +48,19 @@ type CollectionLabel struct {
 	UpdatedAt string  `json:"updated_at" format:"date-time"`
 }
 
-func fromStoreCollection(collection store.Collection) Collection {
+func fromStoreCollection(collection querystore.Collection) Collection {
+	fetch, description := ingest.ReadURLFetch(collection.SourceKind, collection.SourceDescription)
 	return Collection{
-		URLFetch: ingest.ParseURLFetch(collection.SourceKind, collection.SourceDescription),
+		URLFetch: fetch,
 		ID:       collection.ID, SourceKind: collection.SourceKind,
-		SourceDescription: collection.SourceDescription, StartedAt: collection.StartedAt,
+		SourceDescription: description, StartedAt: collection.StartedAt,
 		FileCount: collection.FileCount, TotalBytes: collection.TotalBytes,
 		Label: collection.Label, LabelRevision: collection.LabelRevision,
 		LabelUpdatedAt: collection.LabelUpdatedAt,
 	}
 }
 
-func fromStoreCollectionLabel(label store.CollectionLabel) CollectionLabel {
+func fromStoreCollectionLabel(label querystore.CollectionLabel) CollectionLabel {
 	return CollectionLabel{
 		IngestID: label.IngestID, Label: label.Label,
 		Revision: label.Revision, UpdatedAt: label.UpdatedAt,

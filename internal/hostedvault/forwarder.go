@@ -5,6 +5,7 @@ package hostedvault
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -50,8 +51,9 @@ type Options struct {
 	Providers func() (config.HostedProvidersFile, error)
 	// Exchange asks a provider's helper. Nil uses provider.Exchange.
 	Exchange func(ctx context.Context, helper []string, request provider.Request) (provider.Response, error)
-	// Client reaches the hosting service. Nil uses a client that follows no
-	// redirects, so a credential goes only to the address it was issued for.
+	// Client reaches a hosting service that names no certificate of its own.
+	// Nil uses a client that follows no redirects, so a credential goes only
+	// to the address it was issued for.
 	Client *http.Client
 	// Now is the clock. Nil uses time.Now.
 	Now    func() time.Time
@@ -100,6 +102,8 @@ type vaultOpen struct {
 	// reconfigures the connection.
 	name  string
 	entry config.HostedProvider
+	// client reaches entry's service.
+	client *http.Client
 	// waiting is the provider's last "waiting for approval" answer, repeated
 	// until askAfter.
 	waiting  *RefusalError
@@ -128,6 +132,16 @@ func (open *vaultOpen) lock(ctx context.Context) error {
 
 func (open *vaultOpen) unlock() { <-open.turn }
 
+// hostedAccess is the access a request uses: its credential, the open and the
+// request that got it, and the client that reaches the vault.
+type hostedAccess struct {
+	provider.Access
+
+	open    *vaultOpen
+	request *provider.Request
+	client  *http.Client
+}
+
 // end forgets the open's credential and, with it, the open. The caller holds
 // the open's turn.
 func (open *vaultOpen) end() {
@@ -138,9 +152,6 @@ func (open *vaultOpen) end() {
 func New(options Options) *Forwarder {
 	if options.Exchange == nil {
 		options.Exchange = provider.Exchange
-	}
-	noRedirect := func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
 	}
 	if options.Client == nil {
 		options.Client = &http.Client{CheckRedirect: noRedirect}
@@ -162,6 +173,25 @@ func New(options Options) *Forwarder {
 	}
 }
 
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// clientFor returns the client that reaches entry's service. A service with
+// its own certificate gets a client that accepts no other, so a program that
+// takes over the service's address never receives a credential or a document.
+func (f *Forwarder) clientFor(entry config.HostedProvider) (*http.Client, error) {
+	trusted, err := entry.TrustedCertificates()
+	if err != nil || trusted == nil {
+		return f.options.Client, err
+	}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, errors.New("default HTTP transport has an unsupported implementation")
+	}
+	transport := base.Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: trusted, MinVersion: tls.VersionTLS12}
+	return &http.Client{Transport: transport, CheckRedirect: noRedirect}, nil
+}
+
 // APIPath returns the vault API path, from /api/v1 on, of a request path
 // below Prefix. ok is false for any other path.
 func APIPath(requestPath string) (rest string, ok bool) {
@@ -181,6 +211,11 @@ func splitPath(requestPath string) (name string, vault uuid.UUID, rest string, o
 	below, found := strings.CutPrefix(requestPath, Prefix+"/")
 	if !found {
 		return "", uuid.Nil(), "", false
+	}
+	for segment := range strings.SplitSeq(below, "/") {
+		if segment == "." || segment == ".." {
+			return "", uuid.Nil(), "", false
+		}
 	}
 	name, below, found = strings.Cut(below, "/")
 	if !found || name == "" {
@@ -211,13 +246,14 @@ func refuse(status int, code, format string, args ...any) *RefusalError {
 
 // ServeHTTP forwards one admitted request to the vault its path names.
 func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	escaped := strings.ToLower(r.URL.EscapedPath())
 	name, vault, rest, ok := splitPath(r.URL.Path)
-	if !ok {
+	if !ok || strings.Contains(escaped, "%2e") || strings.Contains(escaped, "%2f") {
 		writeRefusal(w, refuse(http.StatusNotFound, "not_found", "There is no hosted vault route at this address"))
 		return
 	}
 	key := openKey{name, vault}
-	open, request, access, err := f.renewingAccess(r.Context(), key, "", NeedsUpload(r.Method, rest))
+	access, err := f.renewingAccess(r.Context(), key, "", NeedsUpload(r.Method, rest))
 	if err != nil {
 		refused, ok := errors.AsType[*RefusalError](err)
 		if !ok {
@@ -232,23 +268,19 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refuse(http.StatusBadGateway, "provider_invalid", "Provider %s named an address Docbank cannot use", name))
 		return
 	}
-	base := f.options.Client.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
 	// A read carries no body, so one the vault refuses for its credential is
 	// sent once more with a renewed credential.
 	retry := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength == 0
 	proxy := &httputil.ReverseProxy{
 		Transport: roundTripFunc(func(out *http.Request) (*http.Response, error) {
-			response, err := base.RoundTrip(out)
+			response, err := access.roundTrip(out)
 			if err != nil || response.StatusCode != http.StatusUnauthorized || !retry {
 				return response, err
 			}
 			retry = false
 			_ = response.Body.Close()
-			open.markStale(out.Context(), request, access.Generation)
-			open, request, access, err = f.renewingAccess(out.Context(), key, "", false)
+			access.open.markStale(out.Context(), access.request, access.Generation)
+			access, err = f.renewingAccess(out.Context(), key, "", false)
 			if err != nil {
 				return nil, err
 			}
@@ -257,7 +289,7 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			again := out.Clone(out.Context())
 			pointAt(again, target, rest, access.Credential)
-			return base.RoundTrip(again)
+			return access.roundTrip(again)
 		}),
 		Rewrite: func(out *httputil.ProxyRequest) {
 			// The service sees its own credential and nothing that
@@ -285,13 +317,13 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case response.StatusCode == http.StatusUnauthorized:
 				// The credential was replaced or expired early. The caller's
 				// own sign-in to the daemon is fine, so this is not a 401.
-				open.markStale(response.Request.Context(), request, access.Generation)
+				access.open.markStale(response.Request.Context(), access.request, access.Generation)
 				_ = response.Body.Close()
 				return refuse(http.StatusServiceUnavailable, "credential_refused",
 					"The vault refused Docbank's credential; try again")
 			case response.StatusCode == http.StatusForbidden:
 				if problemCode(response) == "access_ended" {
-					open.ended(response.Request.Context(), request)
+					access.open.ended(response.Request.Context(), access.request)
 				}
 			}
 			return nil
@@ -306,6 +338,14 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// roundTrip sends out without following a redirect.
+func (a hostedAccess) roundTrip(out *http.Request) (*http.Response, error) {
+	if a.client.Transport == nil {
+		return http.DefaultTransport.RoundTrip(out)
+	}
+	return a.client.Transport.RoundTrip(out)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -362,15 +402,14 @@ func writeRefusal(w http.ResponseWriter, refused *RefusalError) {
 }
 
 // accessChecked returns a current credential for the vault key names, with
-// upload access when upload is set, and the open it belongs to. When
-// expectedRevision is non-empty, it refuses with 409 provider_reconfigured if
-// the configured provider changed.
-func (f *Forwarder) accessChecked(ctx context.Context, key openKey, expectedRevision string, upload bool) (*vaultOpen, *provider.Request, provider.Access, error) {
+// upload access when upload is set. When expectedRevision is non-empty, it
+// refuses with 409 provider_reconfigured if the configured provider changed.
+func (f *Forwarder) accessChecked(ctx context.Context, key openKey, expectedRevision string, upload bool) (hostedAccess, error) {
 	stopping := refuse(http.StatusServiceUnavailable, "stopping", "Docbank is stopping")
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
-		return nil, nil, provider.Access{}, stopping
+		return hostedAccess{}, stopping
 	}
 	open, ok := f.opens[key]
 	if !ok {
@@ -380,7 +419,7 @@ func (f *Forwarder) accessChecked(ctx context.Context, key openKey, expectedRevi
 	f.mu.Unlock()
 
 	if err := open.lock(ctx); err != nil {
-		return nil, nil, provider.Access{}, err
+		return hostedAccess{}, err
 	}
 	defer open.unlock()
 	// Close sets closed before it ends any open. Checked again here, a
@@ -389,24 +428,24 @@ func (f *Forwarder) accessChecked(ctx context.Context, key openKey, expectedRevi
 	closed := f.closed
 	f.mu.Unlock()
 	if closed {
-		return nil, nil, provider.Access{}, stopping
+		return hostedAccess{}, stopping
 	}
 	access, err := f.current(ctx, open, key, expectedRevision, upload)
 	if err != nil {
-		return nil, nil, provider.Access{}, err
+		return hostedAccess{}, err
 	}
-	return open, open.request, access, nil
+	return hostedAccess{Access: access, open: open, request: open.request, client: open.client}, nil
 }
 
 // renewingAccess is accessChecked, tried once more when the vault refused the
 // credential at first contact. That refusal marked the credential stale, so
 // the second try renews it. No request body has been sent at that point.
-func (f *Forwarder) renewingAccess(ctx context.Context, key openKey, expectedRevision string, upload bool) (*vaultOpen, *provider.Request, provider.Access, error) {
-	open, request, access, err := f.accessChecked(ctx, key, expectedRevision, upload)
+func (f *Forwarder) renewingAccess(ctx context.Context, key openKey, expectedRevision string, upload bool) (hostedAccess, error) {
+	access, err := f.accessChecked(ctx, key, expectedRevision, upload)
 	if refused, ok := errors.AsType[*RefusalError](err); ok && refused.Code == "credential_refused" {
 		return f.accessChecked(ctx, key, expectedRevision, upload)
 	}
-	return open, request, access, err
+	return access, err
 }
 
 // markStale has the next request replace the credential that request's open
@@ -438,7 +477,8 @@ func (open *vaultOpen) ended(ctx context.Context, request *provider.Request) {
 func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, expectedRevision string, upload bool) (provider.Access, error) {
 	file, err := f.options.Providers()
 	if err != nil {
-		return provider.Access{}, err
+		f.options.Logger.ErrorContext(ctx, "loading saved provider connections failed", "provider", key.provider, "error", err)
+		return provider.Access{}, refuse(http.StatusServiceUnavailable, "provider_config_invalid", "Saved provider connections could not be loaded")
 	}
 	entry, configured := file.Providers[key.provider]
 	connection := config.HostedProviderConnection(file, entry)
@@ -465,6 +505,11 @@ func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, e
 		f.abandon(ctx, open)
 	}
 	if open.request == nil {
+		if open.client == nil || open.entry.Certificate != entry.Certificate {
+			if open.client, err = f.clientFor(entry); err != nil {
+				return provider.Access{}, err
+			}
+		}
 		open.name, open.entry = key.provider, entry
 	}
 	asker := asker{forwarder: f, name: open.name, entry: open.entry}
@@ -499,7 +544,7 @@ func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, e
 
 func sameProvider(a, b config.HostedProvider) bool {
 	return a.Origin == b.Origin && a.MountPrefix == b.MountPrefix && a.BrowserOrigin == b.BrowserOrigin &&
-		slices.Equal(a.Helper, b.Helper)
+		slices.Equal(a.Helper, b.Helper) && a.Certificate == b.Certificate
 }
 
 // release asks the service to end an open through the helper that made it.
@@ -686,7 +731,7 @@ func (f *Forwarder) handshake(ctx context.Context, open *vaultOpen) error {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+open.access.Credential)
-	response, err := f.options.Client.Do(request)
+	response, err := open.client.Do(request)
 	if err != nil {
 		f.options.Logger.ErrorContext(ctx, "hosted vault handshake failed", "error", err)
 		return refuse(http.StatusBadGateway, "vault_unreachable", "Docbank could not reach the vault")

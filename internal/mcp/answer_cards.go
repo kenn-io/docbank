@@ -68,7 +68,7 @@ func matchAnswerCards(ctx context.Context, lease *daemonLease, raw []byte) (matc
 }
 
 func matchAnswerCardsSchemas() (schema, schema) {
-	const nodeField, versionField, typeField, pathField, minField = "node_id", "content_version_id", "type", "path", "minimum"
+	const nodeField, versionField, typeField, pathField = "node_id", "content_version_id", "type", "path"
 	question := stringSchema(300)
 	question["minLength"] = 1
 	root := stringSchema(maxPathCharacters)

@@ -14,7 +14,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // Search responses use answerFakeClient's real daemon decoder; summaries use
@@ -69,8 +71,8 @@ func answerTermsSearchCoverage(req api.DocumentSearchRequest) api.DocumentSearch
 func TestAnswerQuestionTermsRecoverLexicalPassage(t *testing.T) {
 	fixture := newNativeExportFixture(t)
 	member := fixture.addFile(t, "lease.txt", "Lease renewal is 1 March.")
-	require.NoError(t, fixture.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "Lease renewal is 1 March.",
+	require.NoError(t, fixture.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "Lease renewal is 1 March.",
 	}))
 	f := &answerTermsClient{answerFakeClient: &answerFakeClient{fenceVersions: []string{member.VersionID}}, summaries: daemonDocumentClient{fixture.connection}}
 	embedding := api.DocumentEvidenceReference{Kind: "embedding", VectorSpaceID: strings.Repeat("c", 64), EmbeddingSetID: strings.Repeat("d", 64), InputGenerationID: strings.Repeat("e", 64), InputID: "input-a", InputKind: "rendition_chunk", BuildID: strings.Repeat("a", 64), SourceManifestChecksum: strings.Repeat("f", 64)}
@@ -80,13 +82,14 @@ func TestAnswerQuestionTermsRecoverLexicalPassage(t *testing.T) {
 				NodeID: member.NodeID, ContentVersionID: member.VersionID, Path: "/lease.txt", Score: 0.7, Evidence: []api.DocumentEvidenceReference{embedding},
 			}), nil
 		}
-		hits, _, err := fixture.catalog.SearchExplainedLexicalCandidates(t.Context(), req.Query, req.Limit, store.SearchOptions{ContentVersionIDs: req.Fence.ContentVersionIDs}, req.ContentFirst)
+		hits, _, err := fixture.catalog.SearchExplainedLexicalCandidates(t.Context(), req.Query, req.Limit, querystore.SearchOptions{ContentVersionIDs: req.Fence.ContentVersionIDs}, req.ContentFirst)
 		if err != nil {
 			return api.DocumentSearchReport{}, err
 		}
 		var results []api.DocumentSearchResult
 		for _, hit := range hits {
-			results = append(results, api.DocumentSearchResult{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Path: hit.Path, Excerpt: hit.Excerpt, Evidence: []api.DocumentEvidenceReference{{Kind: hit.EvidenceKind}}})
+			evidence := api.DocumentEvidenceReference{Kind: hit.EvidenceKind, BuildID: hit.BuildID, SegmentID: hit.SegmentID}
+			results = append(results, api.DocumentSearchResult{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Path: hit.Path, Excerpt: hit.Excerpt, Evidence: []api.DocumentEvidenceReference{evidence}})
 		}
 		return answerTermsSearchReport(req, results...), nil
 	}
@@ -118,8 +121,8 @@ func TestAnswerQuestionTermsRecoverLexicalPassage(t *testing.T) {
 func TestAnswerQuestionTermsMatchIndependently(t *testing.T) {
 	f := newNativeExportFixture(t)
 	member := f.addFile(t, "agreement.txt", "Lease renewal is 1 March.")
-	require.NoError(t, f.catalog.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "Lease renewal is 1 March.",
+	require.NoError(t, f.catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
+		BlobHash: member.SHA256, Extractor: "plain-text", ExtractorVersion: 1, Status: processingstore.ExtractionOK, Text: "Lease renewal is 1 March.",
 	}))
 	server, _, _ := newProcessingDocumentServer(t, f)
 	for _, tc := range []struct {

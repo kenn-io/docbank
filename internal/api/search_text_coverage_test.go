@@ -16,10 +16,7 @@ func TestSearchTextCoverage(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.CreateFile(t.Context(), s.RootID(), "report.docx", testHash("office"), 6, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 	require.NoError(t, err)
-	resp, body := get(t, ts, "/api/v1/search/text-coverage?mime_type=text/plain", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var got api.SearchTextCoverage
-	require.NoError(t, json.Unmarshal([]byte(body), &got))
+	got := getJSON[api.SearchTextCoverage](t, ts, "/api/v1/search/text-coverage?mime_type=text/plain")
 	require.Equal(t, api.SearchTextCoverage{Families: []string{}}, got)
 	for _, tc := range []struct {
 		query          string

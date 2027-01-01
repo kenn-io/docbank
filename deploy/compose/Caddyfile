@@ -1,0 +1,3 @@
+docbank.localhost {
+    reverse_proxy docbank:8485
+}

@@ -22,6 +22,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/embedclient"
@@ -34,7 +38,7 @@ type faceEmbeddingFixture struct {
 	worker             *EmbeddingWorker
 	calls              int
 	boxes              []embedclient.FaceBox
-	inputs             []store.PhotoFace
+	inputs             []processingstore.PhotoFace
 	unmatched          bool
 	matchAll           bool
 	expectExactVectors bool
@@ -61,7 +65,7 @@ func faceEmbeddingFixtureWithPhoto(t *testing.T, unmatched bool, f *photoDescrip
 	_, _, err := f.catalog.CreatePhotoFace(ctx, f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .6, Y: .1, Width: .2, Height: .3}, "")
 	require.NoError(t, err)
 	x := &faceEmbeddingFixture{f: f, unmatched: unmatched}
-	x.inputs, _, _, err = f.catalog.PhotoFacePersonNames(ctx, f.node.CurrentVersionID)
+	x.inputs, _, _, _, err = f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID) //nolint:dogsled // The fixture needs only the face boxes.
 	require.NoError(t, err)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if x.onRequest != nil {
@@ -182,7 +186,7 @@ type failingFaceCompletionCatalog struct {
 	err error
 }
 
-func (c *failingFaceCompletionCatalog) CompleteUnmatchedFaceWork(ctx context.Context, claim store.EmbeddingJobClaim, work store.EmbeddingJobWork, receipt store.EmbeddingAttemptReceipt, now time.Time) error {
+func (c *failingFaceCompletionCatalog) CompleteUnmatchedFaceWork(ctx context.Context, claim processingstore.EmbeddingJobClaim, work processingstore.EmbeddingJobWork, receipt processingstore.EmbeddingAttemptReceipt, now time.Time) error {
 	return c.err
 }
 
@@ -241,7 +245,7 @@ func TestFaceRankingUnmatchedFallbackAndUnavailableContinuation(t *testing.T) {
 	require.Len(t, sets.Sets, 1)
 	// The second inference row is explicitly unmatched.
 	query := x.inputs[1].FaceID
-	options := store.PeopleSearchOptions{FaceID: query, FaceReader: x.f.blobs, RecentFirst: true}
+	options := peoplestore.PeopleSearchOptions{FaceID: query, FaceReader: x.f.blobs, RecentFirst: true}
 	matchedOptions := options
 	matchedOptions.FaceID = x.inputs[0].FaceID
 	matched, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, matchedOptions)
@@ -260,7 +264,7 @@ func TestFaceRankingUnmatchedFallbackAndUnavailableContinuation(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, "Ada", rows[0].DisplayName)
 	_, _, err = cold.PeopleByDisplayName(ctx, "", matched[0].DisplayNameFolded, matched[0].PersonID, 24, false, matchedOptions)
-	require.ErrorIs(t, err, store.ErrStaleRevision, "a matched face cannot continue ranking without its source payload")
+	require.ErrorIs(t, err, corestore.ErrStaleRevision, "a matched face cannot continue ranking without its source payload")
 }
 
 func TestFacePeopleRankingPrecedesPagingAndKeepsNamesakes(t *testing.T) {
@@ -273,7 +277,7 @@ func checkFacePeopleRankingPrecedesPagingAndKeepsNamesakes(t *testing.T, open fa
 	x := open(t, false)
 	x.matchAll = true
 	ctx := t.Context()
-	var queryFace store.PhotoFace
+	var queryFace processingstore.PhotoFace
 	for _, f := range x.inputs {
 		if f.DetectorFingerprint != "" {
 			queryFace = f
@@ -299,7 +303,7 @@ func checkFacePeopleRankingPrecedesPagingAndKeepsNamesakes(t *testing.T, open fa
 	x.enable(t)
 	_, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	options := store.PeopleSearchOptions{FaceID: queryFace.FaceID, FaceReader: x.f.blobs, RecentFirst: true}
+	options := peoplestore.PeopleSearchOptions{FaceID: queryFace.FaceID, FaceReader: x.f.blobs, RecentFirst: true}
 	page, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 2, false, options)
 	require.NoError(t, err)
 	require.Len(t, page, 2)
@@ -328,7 +332,7 @@ func checkFacePeopleRankingObeysHiddenScope(t *testing.T, open faceEmbeddingFixt
 	beth, err := x.f.catalog.CreatePerson(ctx, "Beth", "operator")
 	require.NoError(t, err)
 	named := x.inputs[0]
-	_, err = x.f.catalog.DecidePhotoFace(ctx, named.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: named.FaceID, Revision: named.Revision, Action: "name", PersonID: ada.PersonID})
+	_, err = x.f.catalog.DecidePhotoFace(ctx, named.ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: named.FaceID, Revision: named.Revision, Action: "name", PersonID: ada.PersonID})
 	require.NoError(t, err)
 	version := x.f.addPhoto(t, "visible-query.jpg", 720)
 	query, _, err := x.f.catalog.CreatePhotoFace(ctx, version, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
@@ -364,8 +368,8 @@ func checkFacePeopleRankingObeysHiddenScope(t *testing.T, open faceEmbeddingFixt
 	require.NoError(t, err)
 	token, _, err := x.f.catalog.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	options := store.PeopleSearchOptions{FaceID: query.FaceID, FaceReader: x.f.blobs, RecentFirst: true}
-	unlocked := store.WithPhotoHiddenToken(ctx, token)
+	options := peoplestore.PeopleSearchOptions{FaceID: query.FaceID, FaceReader: x.f.blobs, RecentFirst: true}
+	unlocked := photostore.WithPhotoHiddenToken(ctx, token)
 	rows, _, err := x.f.catalog.PeopleByDisplayName(unlocked, "", "", "", 24, true, options)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
@@ -378,7 +382,7 @@ func checkFacePeopleRankingObeysHiddenScope(t *testing.T, open faceEmbeddingFixt
 
 // Count payload opens at the real blob boundary without replacing ranking.
 type facePayloadReads struct {
-	store.RenditionBlobReader
+	processingstore.RenditionBlobReader
 
 	opens int
 }
@@ -422,7 +426,7 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			x, personID := newNamedFacePickerFixture(t, open)
 			ctx := t.Context()
 			if scenario == "named source in query photo" {
-				_, err := x.f.catalog.DecidePhotoFace(ctx, x.inputs[1].ContentVersionID, store.PhotoFaceDecisionRequest{Action: "name", FaceID: x.inputs[1].FaceID, Revision: 1, PersonID: personID})
+				_, err := x.f.catalog.DecidePhotoFace(ctx, x.inputs[1].ContentVersionID, photostore.PhotoFaceDecisionRequest{Action: "name", FaceID: x.inputs[1].FaceID, Revision: 1, PersonID: personID})
 				require.NoError(t, err)
 				x.vectorForBox = func(box embedclient.FaceBox) []float32 {
 					values := make([]float32, 512)
@@ -441,7 +445,7 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			require.NoError(t, err)
 			require.Equal(t, 5, count)
 			reader := &facePayloadReads{RenditionBlobReader: x.f.blobs}
-			options := store.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: reader, RecentFirst: true}
+			options := peoplestore.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: reader, RecentFirst: true}
 			people, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
 			require.NoError(t, err)
 			require.Len(t, people, 2)
@@ -466,7 +470,7 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 						continuation := options
 						continuation.AfterRecent = person.RecentRank
 						_, _, err := x.f.catalog.PeopleByDisplayName(ctx, "Ada", person.DisplayNameFolded, person.PersonID, 24, false, continuation)
-						require.ErrorIs(t, err, store.ErrStaleRevision, "a different result population needs its own continuation")
+						require.ErrorIs(t, err, corestore.ErrStaleRevision, "a different result population needs its own continuation")
 					}
 				}
 				return
@@ -474,7 +478,7 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			index, err := NewIndexWorker(IndexWorkerConfig{
 				Catalog: x.f.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "face-picker-index",
 				BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
-				ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+				ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 					return x.f.catalog.ReadVectorIndexVectorSet(ctx, x.f.blobs, member)
 				},
 			})
@@ -509,7 +513,7 @@ func checkFacePickerPayloadScopeAndIndexFreshness(t *testing.T, open faceEmbeddi
 			require.NoError(t, err)
 			newPerson, err := x.f.catalog.CreatePerson(ctx, "Aaron", "operator")
 			require.NoError(t, err)
-			_, err = x.f.catalog.DecidePhotoFace(ctx, late, store.PhotoFaceDecisionRequest{Action: "name", FaceID: lateFace.FaceID, Revision: 1, PersonID: newPerson.PersonID})
+			_, err = x.f.catalog.DecidePhotoFace(ctx, late, photostore.PhotoFaceDecisionRequest{Action: "name", FaceID: lateFace.FaceID, Revision: 1, PersonID: newPerson.PersonID})
 			require.NoError(t, err)
 			reader.opens = 0
 			current, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
@@ -547,14 +551,14 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 			ctx := t.Context()
 			person, err := x.f.catalog.CreatePerson(ctx, "Ada", "operator")
 			require.NoError(t, err)
-			_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[0].ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: x.inputs[0].FaceID, Revision: x.inputs[0].Revision, Action: "name", PersonID: person.PersonID})
+			_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[0].ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: x.inputs[0].FaceID, Revision: x.inputs[0].Revision, Action: "name", PersonID: person.PersonID})
 			require.NoError(t, err)
 			reference := x.f.addPhoto(t, "private-reference.jpg", 710)
 			for _, left := range []float64{.1, .6} {
 				_, _, err = x.f.catalog.CreatePhotoFace(ctx, reference, uuid.New().String(), document.FaceBox{X: left, Y: .6, Width: .2, Height: .2}, person.PersonID)
 				require.NoError(t, err)
 			}
-			var hiddenQuery store.PhotoFace
+			var hiddenQuery processingstore.PhotoFace
 			if change == "already_hidden" {
 				hiddenQuery, _, err = x.f.catalog.CreatePhotoFace(ctx, reference, uuid.New().String(), document.FaceBox{X: .4, Y: .6, Width: .2, Height: .2}, "")
 				require.NoError(t, err)
@@ -581,17 +585,17 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 					require.NoError(t, err)
 				}
 			}
-			require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+			require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 			token, _, err := x.f.catalog.UnlockPhotoHidden(ctx, "synthetic-passcode")
 			require.NoError(t, err)
-			unlocked := store.WithPhotoHiddenToken(ctx, token)
+			unlocked := photostore.WithPhotoHiddenToken(ctx, token)
 			full, _, err := x.f.catalog.FaceCandidates(unlocked, x.f.blobs, 24, 0)
 			require.NoError(t, err)
 			if change == "already_hidden" {
 				face = hiddenQuery
 				require.Len(t, full, 2)
 			}
-			var candidate store.FaceCandidate
+			var candidate photostore.FaceCandidate
 			for _, c := range full {
 				for _, f := range c.Faces {
 					if f.FaceID == face.FaceID {
@@ -612,7 +616,7 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 				require.NoError(t, err)
 				_, err = x.f.catalog.SetPhotoAssetHidden(unlocked, asset.ID, asset.Revision, change == "references_become_hidden")
 				require.NoError(t, err)
-				require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+				require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 			}
 			locked, total, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 			require.NoError(t, err)
@@ -624,8 +628,8 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 				decisionModes = append(decisionModes, false)
 			}
 			for _, faceOnly := range decisionModes {
-				_, err = x.f.catalog.DecidePersonCandidate(ctx, x.f.blobs, store.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, FaceOnly: faceOnly, Action: "reject"})
-				require.ErrorIs(t, err, store.ErrNotFound)
+				_, err = x.f.catalog.DecidePersonCandidate(ctx, x.f.blobs, peoplestore.CandidateDecision{CandidateID: candidate.CandidateID, ExpectedRevision: candidate.Revision, FaceOnly: faceOnly, Action: "reject"})
+				require.ErrorIs(t, err, corestore.ErrNotFound)
 			}
 			restored, _, err := x.f.catalog.FaceCandidates(unlocked, x.f.blobs, 24, 0)
 			require.NoError(t, err)
@@ -642,7 +646,7 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 				return
 			}
 			if change == "target_becomes_visible" {
-				_, err = x.f.catalog.DecidePersonCandidate(ctx, x.f.blobs, store.CandidateDecision{CandidateID: locked[0].CandidateID, ExpectedRevision: locked[0].Revision, FaceOnly: true, Action: "link", PersonID: person.PersonID})
+				_, err = x.f.catalog.DecidePersonCandidate(ctx, x.f.blobs, peoplestore.CandidateDecision{CandidateID: locked[0].CandidateID, ExpectedRevision: locked[0].Revision, FaceOnly: true, Action: "link", PersonID: person.PersonID})
 				require.NoError(t, err, "currently visible evidence must still authorize confirmation")
 				return
 			}
@@ -696,13 +700,14 @@ func checkVisibleUnnamedGroupSurvivesHiddenMatch(t *testing.T, open faceEmbeddin
 	x := open(t, false)
 	x.matchAll = true
 	ctx := t.Context()
+	visible := addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
 	hiddenVersion := x.f.addPhoto(t, "private-match.jpg", 730)
 	_, _, err := x.f.catalog.CreatePhotoFace(ctx, hiddenVersion, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
 	require.NoError(t, err)
 	x.enable(t)
 	count, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, count)
+	require.Equal(t, 4, count)
 	version, err := x.f.catalog.ContentVersionByID(ctx, hiddenVersion)
 	require.NoError(t, err)
 	asset, err := x.f.catalog.PhotoAssetForNode(ctx, version.NodeID)
@@ -710,13 +715,16 @@ func checkVisibleUnnamedGroupSurvivesHiddenMatch(t *testing.T, open faceEmbeddin
 	require.NoError(t, x.f.catalog.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	_, err = x.f.catalog.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	page, total, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Len(t, page, 1)
-	require.Len(t, page[0].Faces, 2)
-	require.ElementsMatch(t, []string{x.inputs[0].FaceID, x.inputs[1].FaceID}, []string{page[0].Faces[0].FaceID, page[0].Faces[1].FaceID})
+	var versions []string
+	for _, face := range page[0].Faces {
+		versions = append(versions, face.ContentVersionID)
+	}
+	require.ElementsMatch(t, append(visible, x.f.node.CurrentVersionID, x.f.node.CurrentVersionID), versions)
 }
 
 func TestFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T) {
@@ -758,6 +766,34 @@ func checkFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T, open fa
 	require.Equal(t, 1, x.calls)
 }
 
+func TestCaptureVectorIndexSourceRechecksFaces(t *testing.T) {
+	t.Parallel()
+	checkCaptureVectorIndexSourceRechecksFaces(t, newFaceEmbeddingFixture)
+}
+
+func checkCaptureVectorIndexSourceRechecksFaces(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, false)
+	x.enable(t)
+	require.Equal(t, 1, mustScanOnce(t, x.worker))
+	ctx, s := t.Context(), x.f.catalog
+	spaces, err := s.ListVectorIndexSpaces(ctx)
+	require.NoError(t, err)
+	require.Len(t, spaces, 1)
+	source, err := s.CaptureVectorIndexSource(ctx, spaces[0])
+	require.NoError(t, err)
+	require.Len(t, source.Members, 1)
+	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, spaces[0])
+	require.NoError(t, err)
+	require.Equal(t, source.ManifestChecksum, checksum)
+	_, _, err = s.CreatePhotoFace(ctx, x.f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .1, Y: .6, Width: .2, Height: .2}, "")
+	require.NoError(t, err)
+	_, err = s.CaptureVectorIndexSource(ctx, spaces[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	_, err = s.CaptureVectorIndexSourceChecksum(ctx, spaces[0])
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+}
+
 func TestFaceMatchingInputsRejectTrashedPhoto(t *testing.T) {
 	t.Parallel()
 	checkFaceMatchingInputsRejectTrashedPhoto(t, newFaceEmbeddingFixture)
@@ -774,18 +810,50 @@ func checkFaceMatchingInputsRejectTrashedPhoto(t *testing.T, open faceEmbeddingF
 	require.NoError(t, err)
 	require.Len(t, before.Sets, 1)
 	set := before.Sets[0].Set
-	head := store.EmbeddingHeadRecord{
-		FencingToken: 2, Key: store.EmbeddingHeadKey{ContentVersionID: set.ContentVersionID, BindingID: set.BindingID, InputKind: set.InputKind},
+	head := processingstore.EmbeddingHeadRecord{
+		FencingToken: 2, Key: processingstore.EmbeddingHeadKey{ContentVersionID: set.ContentVersionID, BindingID: set.BindingID, InputKind: set.InputKind},
 		SetID: set.ID, VectorSpaceID: set.VectorSpace.ID, ProcessingProfileFingerprint: set.ProcessingProfileFingerprint, PublishedAt: set.CreatedAt,
 	}
 	require.NoError(t, x.f.catalog.PublishEmbeddingHead(ctx, head))
-	_, _, err = x.f.catalog.Trash(ctx, x.f.node.ID, store.UnconditionalRev)
+	_, _, err = x.f.catalog.Trash(ctx, x.f.node.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	after, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
 	require.Empty(t, after.Sets, "trashed faces must stop contributing to suggestions")
-	require.ErrorIs(t, x.f.catalog.ReplaceFaceSuggestions(ctx, before, nil), store.ErrStaleRevision)
-	require.ErrorIs(t, x.f.catalog.PublishEmbeddingHead(ctx, head), store.ErrEmbeddingAuthorityStale)
+	require.ErrorIs(t, x.f.catalog.ReplaceFaceSuggestions(ctx, before, nil), corestore.ErrStaleRevision)
+	require.ErrorIs(t, x.f.catalog.PublishEmbeddingHead(ctx, head), processingstore.ErrEmbeddingAuthorityStale)
+}
+
+func TestFaceMatchingInputsFenceRepairedPhoto(t *testing.T) {
+	t.Parallel()
+	checkFaceMatchingInputsFenceRepairedPhoto(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceMatchingInputsFenceRepairedPhoto(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, false)
+	ctx := t.Context()
+	x.enable(t)
+	_, err := x.worker.ScanOnce(ctx)
+	require.NoError(t, err)
+	s := x.f.catalog
+	before, err := s.FaceMatchingInputs(ctx)
+	require.NoError(t, err)
+	require.Len(t, before.Sets, 1)
+	raw, err := s.CreateFile(ctx, s.RootID(), "capture.cr2", x.f.node.BlobHash, x.f.node.Size, "application/octet-stream")
+	require.NoError(t, err)
+	asset, err := s.PromotePhotoNode(ctx, raw.ID, nil, photostore.PhotoRoleRAW, "")
+	require.NoError(t, err)
+	original := x.f.asset
+	_, err = s.DetachPhotoFile(ctx, original.ID, original.Revision, original.Files[0].ID, photostore.PhotoDetachOptions{})
+	require.NoError(t, err)
+	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, x.f.node.ID, photostore.PhotoRoleImage, nil)
+	require.NoError(t, err)
+	after, err := s.FaceMatchingInputs(ctx)
+	require.NoError(t, err)
+	require.Len(t, after.Sets, 1)
+	require.Equal(t, asset.ID, after.Sets[0].Faces[0].MatchingAssetID)
+	require.NotEqual(t, before.Signature, after.Signature)
 }
 
 // Exercise the consumer read after reopening independently of writer triggers.
@@ -809,12 +877,12 @@ func TestFaceMatchingInputsPreserveStoredAuthority(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, before.Sets, 1)
 			set := before.Sets[0].Set
-			head := store.EmbeddingHeadRecord{
-				FencingToken: 2, Key: store.EmbeddingHeadKey{ContentVersionID: set.ContentVersionID, BindingID: set.BindingID, InputKind: set.InputKind},
+			head := processingstore.EmbeddingHeadRecord{
+				FencingToken: 2, Key: processingstore.EmbeddingHeadKey{ContentVersionID: set.ContentVersionID, BindingID: set.BindingID, InputKind: set.InputKind},
 				SetID: set.ID, VectorSpaceID: set.VectorSpace.ID, ProcessingProfileFingerprint: set.ProcessingProfileFingerprint, PublishedAt: set.CreatedAt,
 			}
 			require.NoError(t, x.f.catalog.PublishEmbeddingHead(ctx, head), "the publication token is valid before the source changes")
-			db, err := store.DefaultSQLiteDriver().Open(x.f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+			db, err := corestore.DefaultSQLiteDriver().Open(x.f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			switch tc.name {
@@ -844,9 +912,9 @@ func TestFaceMatchingInputsPreserveStoredAuthority(t *testing.T) {
 			after, err := reopened.FaceMatchingInputs(ctx)
 			require.NoError(t, err)
 			assert.Empty(t, after.Sets, "fenced or missing authority must stop contributing")
-			require.ErrorIs(t, reopened.ReplaceFaceSuggestions(ctx, before, nil), store.ErrStaleRevision, "the captured suggestion pass must fence the same changed authority")
+			require.ErrorIs(t, reopened.ReplaceFaceSuggestions(ctx, before, nil), corestore.ErrStaleRevision, "the captured suggestion pass must fence the same changed authority")
 			err = reopened.PublishEmbeddingHead(ctx, head)
-			require.ErrorIs(t, err, store.ErrEmbeddingAuthorityStale, "publication must fence the same stale face or preview evidence")
+			require.ErrorIs(t, err, processingstore.ErrEmbeddingAuthorityStale, "publication must fence the same stale face or preview evidence")
 		})
 	}
 }
@@ -865,13 +933,13 @@ func TestFaceMatchingReadersRejectFutureContracts(t *testing.T) {
 
 			person, err := x.f.catalog.CreatePerson(ctx, "Ada", "operator")
 			require.NoError(t, err)
-			_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[0].ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: x.inputs[0].FaceID, Revision: x.inputs[0].Revision, Action: "name", PersonID: person.PersonID})
+			_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[0].ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: x.inputs[0].FaceID, Revision: x.inputs[0].Revision, Action: "name", PersonID: person.PersonID})
 			require.NoError(t, err)
-			candidate, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: x.inputs[1]}}, person.PersonID, person.DisplayName)
+			candidate, err := photostore.NewFaceCandidate([]photostore.FaceSuggestionFace{{PhotoFace: x.inputs[1]}}, person.PersonID, person.DisplayName)
 			require.NoError(t, err)
 			captured, err := x.f.catalog.FaceMatchingInputs(ctx)
 			require.NoError(t, err)
-			require.NoError(t, x.f.catalog.ReplaceFaceSuggestions(ctx, captured, []store.PersonMatchCandidate{candidate}))
+			require.NoError(t, x.f.catalog.ReplaceFaceSuggestions(ctx, captured, []photostore.PersonMatchCandidate{candidate}))
 			retained, _, err := x.f.catalog.PersonCandidates(ctx, "open", 24, 0)
 			require.NoError(t, err)
 			require.Len(t, retained, 1)
@@ -883,7 +951,7 @@ func TestFaceMatchingReadersRejectFutureContracts(t *testing.T) {
 			require.NoError(t, x.f.catalog.SetupPhotoHidden(ctx, "synthetic-passcode"))
 			_, err = x.f.catalog.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 			require.NoError(t, err)
-			db, err := store.DefaultSQLiteDriver().Open(x.f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+			db, err := corestore.DefaultSQLiteDriver().Open(x.f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			// Model a downgrade fixture without allowing immutable authority writes in production.
@@ -898,12 +966,12 @@ func TestFaceMatchingReadersRejectFutureContracts(t *testing.T) {
 			if table == "embedding_vector_spaces" {
 				contractError = "embedding vector-space contract version is unsupported"
 			}
-			_, _, err = reopened.PeopleByDisplayName(ctx, "", "", "", 24, false, store.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: x.f.blobs, RecentFirst: true})
+			_, _, err = reopened.PeopleByDisplayName(ctx, "", "", "", 24, false, peoplestore.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: x.f.blobs, RecentFirst: true})
 			require.ErrorContains(t, err, contractError)
-			require.ErrorContains(t, x.service.rebuildFaceSuggestions(ctx), contractError)
+			require.ErrorContains(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch), contractError)
 			_, _, err = reopened.FaceCandidates(ctx, x.f.blobs, 24, 0)
 			require.ErrorContains(t, err, contractError)
-			_, err = reopened.DecidePersonCandidate(ctx, x.f.blobs, store.CandidateDecision{CandidateID: retained[0].CandidateID, ExpectedRevision: retained[0].Revision, Action: "reject", FaceOnly: true})
+			_, err = reopened.DecidePersonCandidate(ctx, x.f.blobs, peoplestore.CandidateDecision{CandidateID: retained[0].CandidateID, ExpectedRevision: retained[0].Revision, Action: "reject", FaceOnly: true})
 			require.ErrorContains(t, err, contractError)
 		})
 	}
@@ -926,7 +994,7 @@ func checkFaceRankingContinuationRejectsChangedCentroids(t *testing.T, open face
 	cara, err := x.f.catalog.CreatePerson(ctx, "Cara", "operator")
 	require.NoError(t, err)
 	version := x.f.addPhoto(t, "ranking-evidence.jpg", 720)
-	var moving store.PhotoFace
+	var moving processingstore.PhotoFace
 	for i, person := range []string{ada.PersonID, ada.PersonID, beth.PersonID, cara.PersonID} {
 		face, _, err := x.f.catalog.CreatePhotoFace(ctx, version, uuid.New().String(), document.FaceBox{X: .1 + float64(i)*.2, Y: .6, Width: .1, Height: .1}, person)
 		require.NoError(t, err)
@@ -955,13 +1023,13 @@ func checkFaceRankingContinuationRejectsChangedCentroids(t *testing.T, open face
 	x.enable(t)
 	_, err = x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	options := store.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: x.f.blobs, RecentFirst: true}
+	options := peoplestore.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: x.f.blobs, RecentFirst: true}
 	first, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 2, false, options)
 	require.NoError(t, err)
 	require.Len(t, first, 2)
 	require.Equal(t, "Ada", first[0].DisplayName)
 	require.Equal(t, "Beth", first[1].DisplayName)
-	_, err = x.f.catalog.DecidePhotoFace(ctx, version, store.PhotoFaceDecisionRequest{FaceID: moving.FaceID, Revision: moving.Revision, Action: "name", PersonID: cara.PersonID})
+	_, err = x.f.catalog.DecidePhotoFace(ctx, version, photostore.PhotoFaceDecisionRequest{FaceID: moving.FaceID, Revision: moving.Revision, Action: "name", PersonID: cara.PersonID})
 	require.NoError(t, err)
 	fresh, _, err := x.f.catalog.PeopleByDisplayName(ctx, "", "", "", 24, false, options)
 	require.NoError(t, err)
@@ -971,7 +1039,7 @@ func checkFaceRankingContinuationRejectsChangedCentroids(t *testing.T, open face
 	require.Equal(t, "Ada", fresh[2].DisplayName)
 	options.AfterRecent = first[1].RecentRank
 	_, _, err = x.f.catalog.PeopleByDisplayName(ctx, "", first[1].DisplayNameFolded, first[1].PersonID, 2, false, options)
-	require.ErrorIs(t, err, store.ErrStaleRevision, "changed centroids must invalidate continuation instead of repeating Ada and omitting Cara")
+	require.ErrorIs(t, err, corestore.ErrStaleRevision, "changed centroids must invalidate continuation instead of repeating Ada and omitting Cara")
 }
 func TestFaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked(t *testing.T) {
 	t.Parallel()
@@ -987,7 +1055,7 @@ func checkFaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked(t *testing.
 	require.NoError(t, err)
 	beth, err := x.f.catalog.CreatePerson(ctx, "Beth", "operator")
 	require.NoError(t, err)
-	_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[0].ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: x.inputs[0].FaceID, Revision: x.inputs[0].Revision, Action: "name", PersonID: ada.PersonID})
+	_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[0].ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: x.inputs[0].FaceID, Revision: x.inputs[0].Revision, Action: "name", PersonID: ada.PersonID})
 	require.NoError(t, err)
 	hidden := x.f.addPhoto(t, "hidden.jpg", 713)
 	version, err := x.f.catalog.ContentVersionByID(ctx, hidden)
@@ -1000,14 +1068,14 @@ func checkFaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked(t *testing.
 	x.enable(t)
 	_, err = x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	before, _, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 	require.NoError(t, err)
 	require.Len(t, before, 1)
 	require.Equal(t, ada.PersonID, before[0].SuggestedPersonID)
 	require.Len(t, before[0].Faces, 1)
 	require.Equal(t, x.inputs[1].FaceID, before[0].Faces[0].FaceID)
-	_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[1].ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: x.inputs[1].FaceID, Revision: x.inputs[1].Revision, Action: "reject", PersonID: beth.PersonID})
+	_, err = x.f.catalog.DecidePhotoFace(ctx, x.inputs[1].ContentVersionID, photostore.PhotoFaceDecisionRequest{FaceID: x.inputs[1].FaceID, Revision: x.inputs[1].Revision, Action: "reject", PersonID: beth.PersonID})
 	require.NoError(t, err)
 	after, _, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 	require.NoError(t, err)
@@ -1016,6 +1084,6 @@ func checkFaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked(t *testing.
 	require.Equal(t, ada.PersonID, after[0].SuggestedPersonID)
 	require.Len(t, after[0].Faces, 1)
 	require.Equal(t, x.inputs[1].FaceID, after[0].Faces[0].FaceID)
-	_, err = x.f.catalog.DecidePersonCandidate(ctx, x.f.blobs, store.CandidateDecision{CandidateID: after[0].CandidateID, ExpectedRevision: after[0].Revision, FaceOnly: true, Action: "link", PersonID: ada.PersonID})
+	_, err = x.f.catalog.DecidePersonCandidate(ctx, x.f.blobs, peoplestore.CandidateDecision{CandidateID: after[0].CandidateID, ExpectedRevision: after[0].Revision, FaceOnly: true, Action: "link", PersonID: ada.PersonID})
 	require.NoError(t, err)
 }

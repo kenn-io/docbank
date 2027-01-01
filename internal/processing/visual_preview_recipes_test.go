@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -134,25 +135,20 @@ func TestProduceVisualPreviewVerifiesUnsupportedSource(t *testing.T) {
 
 func TestEnsureVisualPreviewForRecipe(t *testing.T) {
 	t.Parallel()
-	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(t.TempDir(), "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	source := mediatest.JPEG(3000, 4, color.White)
-	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "photo.jpg", written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	node := storeFile(t, catalog, blobs, "photo.jpg", source, "image/jpeg")
 	grid, _ := VisualPreviewRecipeForSize("grid")
 	outputFailure := errors.New("synthetic preview output write failure")
-	_, err = ensureVisualPreview(t.Context(), catalog, visualPreviewFailingWriter{Store: blobs, err: outputFailure}, node.CurrentVersionID, grid)
+	_, err := ensureVisualPreview(t.Context(), catalog, visualPreviewFailingWriter{Store: blobs, err: outputFailure}, node.CurrentVersionID, grid)
 	require.ErrorIs(t, err, outputFailure)
 	_, gridFingerprint, err := document.MarshalVisualPreviewRecipeV1(grid)
 	require.NoError(t, err)
 	_, err = catalog.VisualPreviewGenerationByRecipe(t.Context(), node.CurrentVersionID, gridFingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	for _, size := range []string{"grid", "fit", "large"} {
 		recipe, err := VisualPreviewRecipeForSize(size)
 		require.NoError(t, err)
@@ -172,30 +168,25 @@ func TestEnsureVisualPreviewForRecipe(t *testing.T) {
 	cancel()
 	_, err = EnsureVisualPreview(cancelled, catalog, blobs, node.CurrentVersionID, recipe)
 	require.ErrorIs(t, err, context.Canceled)
-	missing, err := catalog.CreateFile(t.Context(), catalog.RootID(), "missing.jpg", hex.EncodeToString(make([]byte, 32)), 3, "image/jpeg")
-	require.NoError(t, err)
+	missing := mustFile(t, catalog, catalog.RootID(), "missing.jpg", hex.EncodeToString(make([]byte, 32)), 3, "image/jpeg")
 	_, err = EnsureVisualPreview(t.Context(), catalog, blobs, missing.CurrentVersionID, recipe)
 	require.True(t, IsSourceContentUnavailable(err))
 	require.ErrorContains(t, err, missing.CurrentVersionID)
 	_, fingerprint, err := document.MarshalVisualPreviewRecipeV1(recipe)
 	require.NoError(t, err)
 	_, err = catalog.VisualPreviewGenerationByRecipe(t.Context(), missing.CurrentVersionID, fingerprint)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestEnsureVisualPreviewFailureKeepsAuthorityFreeOutput(t *testing.T) {
 	t.Parallel()
-	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(t.TempDir(), "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	source := mediatest.JPEG(1024, 768, color.White)
-	written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "photo.jpg", written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(source))
+	node := mustFile(t, catalog, catalog.RootID(), "photo.jpg", written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
 	grid, err := VisualPreviewRecipeForSize("grid")
 	require.NoError(t, err)
 	writer := &visualPreviewUnpublishedWriter{Store: blobs}

@@ -11,6 +11,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -24,10 +26,10 @@ type visualPreviewBlobs interface {
 func EnsureVisualPreview(
 	ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	versionID string, recipe document.VisualPreviewRecipeV1,
-) (store.VisualPreviewView, error) {
+) (photostore.VisualPreviewView, error) {
 	view, err := ensureVisualPreview(ctx, catalog, blobs, versionID, recipe)
 	if err != nil {
-		return store.VisualPreviewView{}, fmt.Errorf("ensuring visual preview for version %q: %w", versionID, err)
+		return photostore.VisualPreviewView{}, fmt.Errorf("ensuring visual preview for version %q: %w", versionID, err)
 	}
 	return view, nil
 }
@@ -35,31 +37,31 @@ func EnsureVisualPreview(
 func ensureVisualPreview(
 	ctx context.Context, catalog *store.Store, blobs visualPreviewBlobs,
 	versionID string, recipe document.VisualPreviewRecipeV1,
-) (store.VisualPreviewView, error) {
+) (photostore.VisualPreviewView, error) {
 	if err := ctx.Err(); err != nil {
-		return store.VisualPreviewView{}, err
+		return photostore.VisualPreviewView{}, err
 	}
 	_, fingerprint, err := document.MarshalVisualPreviewRecipeV1(recipe)
 	if err != nil {
-		return store.VisualPreviewView{}, err
+		return photostore.VisualPreviewView{}, err
 	}
 	view, err := catalog.ContentVersionVisualPreviewByRecipe(ctx, versionID, fingerprint)
 	if err == nil {
 		return view, nil
 	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return store.VisualPreviewView{}, err
+	if !errors.Is(err, corestore.ErrNotFound) {
+		return photostore.VisualPreviewView{}, err
 	}
 	version, err := catalog.ContentVersionByID(ctx, versionID)
 	if err != nil {
-		return store.VisualPreviewView{}, err
+		return photostore.VisualPreviewView{}, err
 	}
 	reader, size, err := blobs.OpenSeekableContext(ctx, version.BlobHash)
 	if err != nil {
-		return store.VisualPreviewView{}, sourceContentUnavailable(fmt.Errorf("opening visual preview source: %w", err))
+		return photostore.VisualPreviewView{}, sourceContentUnavailable(fmt.Errorf("opening visual preview source: %w", err))
 	}
 	if size != version.Size {
-		return store.VisualPreviewView{}, sourceContentUnavailable(errors.Join(errors.New("visual preview source size differs from version"), reader.Close()))
+		return photostore.VisualPreviewView{}, sourceContentUnavailable(errors.Join(errors.New("visual preview source size differs from version"), reader.Close()))
 	}
 	target := VisualPreviewTarget{SourceSHA256: version.BlobHash, Size: version.Size, MediaType: version.MimeType}
 	product, produceErr := ProduceVisualPreviewForRecipe(ctx, reader, target, recipe)
@@ -68,11 +70,11 @@ func ensureVisualPreview(
 		closeErr = sourceContentUnavailable(closeErr)
 	}
 	if err := errors.Join(produceErr, closeErr); err != nil {
-		return store.VisualPreviewView{}, err
+		return photostore.VisualPreviewView{}, err
 	}
 	canonical, _, err := document.MarshalVisualPreviewV1(product.Preview)
 	if err != nil {
-		return store.VisualPreviewView{}, err
+		return photostore.VisualPreviewView{}, err
 	}
 	publish := catalog.PublishVisualPreviewGeneration
 	if recipe == CurrentVisualPreviewRecipe() {
@@ -93,8 +95,8 @@ func ensureVisualPreview(
 				// Both daemon and embedded callers leave these files for Pack to reconcile.
 				authority, authorityErr := catalog.PhysicalContent(cleanupCtx, written.Hash)
 				if authorityErr != nil {
-					if retErr != nil && !errors.Is(authorityErr, store.ErrNotFound) &&
-						!errors.Is(authorityErr, store.ErrPhysicalAuthorityMissing) {
+					if retErr != nil && !errors.Is(authorityErr, corestore.ErrNotFound) &&
+						!errors.Is(authorityErr, corestore.ErrPhysicalAuthorityMissing) {
 						retErr = errors.Join(retErr, authorityErr)
 					}
 					return
@@ -113,7 +115,7 @@ func ensureVisualPreview(
 			if err != nil {
 				return err
 			}
-			physical := store.BlobPhysical{
+			physical := corestore.BlobPhysical{
 				Encoding: encoding, StoredBytes: written.StoredSize,
 				PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created,
 			}
@@ -122,7 +124,7 @@ func ensureVisualPreview(
 		})
 	}
 	if err != nil {
-		return store.VisualPreviewView{}, err
+		return photostore.VisualPreviewView{}, err
 	}
 	return catalog.ContentVersionVisualPreviewByRecipe(ctx, versionID, fingerprint)
 }

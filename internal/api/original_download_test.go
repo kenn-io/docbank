@@ -148,9 +148,7 @@ func TestOriginalDownloadTicketExpiry(t *testing.T) {
 		response := serveLoopback(t.Context(), s.Server.Handler(), http.MethodPost,
 			"/api/v1/versions/"+node.CurrentVersionID+"/download-ticket",
 			map[string]string{"X-Api-Key": key, "Content-Type": "application/json"}, bytes.NewReader(body))
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var ticket api.OriginalDownloadTicket
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &ticket))
+		ticket := decodeRecorded[api.OriginalDownloadTicket](t, http.StatusOK, response)
 		time.Sleep(2*time.Minute + time.Nanosecond)
 		expired := serveLoopback(t.Context(), s.Server.Handler(), http.MethodGet, ticket.URL, nil, nil)
 		require.Equal(t, http.StatusNotFound, expired.Code)

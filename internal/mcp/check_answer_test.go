@@ -1,8 +1,6 @@
 package mcp
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func TestCheckAnswerTransports(t *testing.T) {
@@ -38,10 +35,7 @@ func TestCheckAnswerTransports(t *testing.T) {
 
 func TestCheckAnswerRejectsInvalidBeforeAcquisition(t *testing.T) {
 	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errors.New("unexpected")
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&acquisitions)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	invalidCitation := citationMCPArguments()
 	invalidCitation["start"] = 3

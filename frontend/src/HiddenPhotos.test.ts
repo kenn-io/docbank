@@ -18,14 +18,6 @@ const state = (unlocked: boolean) => ({
     : {}),
 });
 const prepare = () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
 };
@@ -214,7 +206,7 @@ it("keeps management credentials independent and lets Disable ignore an invalid 
         configured = false;
         return new Response("{}");
       }
-      return new Response(JSON.stringify({ configured }));
+      return Response.json({ configured });
     }),
   );
   render(HiddenPhotos, options);
@@ -361,12 +353,10 @@ it("keeps one associated lockout visible outside management until its original d
         return problem(429, "Locked", "hidden_lockout");
       }
       reads++;
-      return new Response(
-        JSON.stringify({
-          ...state(false),
-          ...(locked ? { locked_until: deadline, locked_for: 300 } : {}),
-        }),
-      );
+      return Response.json({
+        ...state(false),
+        ...(locked ? { locked_until: deadline, locked_for: 300 } : {}),
+      });
     }),
   );
   render(HiddenPhotos, props());

@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"hash"
 	"io"
 	"mime"
@@ -19,7 +22,6 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func (c *Connection) EmailMetadata(ctx context.Context, versionID string) (api.EmailMetadata, error) {
@@ -36,7 +38,7 @@ func (c *Connection) EmailMetadata(ctx context.Context, versionID string) (api.E
 			return metadata, integrityErrorf("pending email metadata response has inconsistent version identity")
 		}
 		metadata.Version = pending.Version
-		return metadata, store.ErrEmailPending
+		return metadata, photostore.ErrEmailPending
 	}
 	metadata = *result.Status200
 	if err := validateEmailMetadata(metadata, versionID, ""); err != nil {
@@ -83,7 +85,7 @@ func (c *Connection) OpenEmailPart(
 	ctx context.Context, versionID, generationID, partPath, role string,
 ) (io.ReadCloser, api.EmailPartReceipt, error) {
 	if err := document.ValidateEmailPartPath(partPath); err != nil || !emailPartRole(role) {
-		return nil, api.EmailPartReceipt{}, store.ErrInvalidEmailPart
+		return nil, api.EmailPartReceipt{}, peoplestore.ErrInvalidEmailPart
 	}
 	metadata, err := c.EmailMetadataGeneration(ctx, versionID, generationID)
 	if err != nil {
@@ -178,7 +180,7 @@ func emailArtifact(
 	evidence document.EmailV1, partPath, role string,
 ) (document.EmailPartV1, document.EmailArtifactRefV1, error) {
 	if evidence.Inventory == nil {
-		return document.EmailPartV1{}, document.EmailArtifactRefV1{}, store.ErrEmailPartUnavailable
+		return document.EmailPartV1{}, document.EmailArtifactRefV1{}, peoplestore.ErrEmailPartUnavailable
 	}
 	for _, part := range evidence.Inventory.Parts {
 		if part.Path != partPath {
@@ -189,9 +191,9 @@ func emailArtifact(
 				return part, *artifact, nil
 			}
 		}
-		return document.EmailPartV1{}, document.EmailArtifactRefV1{}, store.ErrEmailPartUnavailable
+		return document.EmailPartV1{}, document.EmailArtifactRefV1{}, peoplestore.ErrEmailPartUnavailable
 	}
-	return document.EmailPartV1{}, document.EmailArtifactRefV1{}, store.ErrNotFound
+	return document.EmailPartV1{}, document.EmailArtifactRefV1{}, corestore.ErrNotFound
 }
 
 func validateEmailPartHeaders(

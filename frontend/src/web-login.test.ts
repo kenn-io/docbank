@@ -8,7 +8,7 @@ afterEach(() => {
 it("sends the API key in the sign-in body without an X-Api-Key header", async () => {
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
-    .mockResolvedValue(new Response(JSON.stringify({ enabled: true })));
+    .mockResolvedValue(Response.json({ enabled: true }));
   await signIn("synthetic-key");
   const options = fetchMock.mock.calls[0]?.[1];
   expect(new Headers(options?.headers).has("X-Api-Key")).toBe(false);

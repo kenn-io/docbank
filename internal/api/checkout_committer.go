@@ -8,13 +8,15 @@ import (
 	"io"
 	"strings"
 
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 // RunCommit settles working files, publishes verified bytes and conditionally advances their bases.
-func (s PhotoCheckoutService) RunCommit(ctx context.Context, c store.PhotoCheckout) error {
+func (s PhotoCheckoutService) RunCommit(ctx context.Context, c photostore.PhotoCheckout) error {
 	if s.ActivityBegin != nil {
 		s.ActivityBegin()
 		if s.ActivityEnd != nil {
@@ -73,7 +75,7 @@ func (s PhotoCheckoutService) RunCommit(ctx context.Context, c store.PhotoChecko
 			progress.filesSinceCheck = checkoutCheckpointFiles
 		}
 		var scanErr error
-		result, scanErr = s.scanWorking(ctx, c, func(ctx context.Context, file ingest.FolderFile, e store.PhotoCheckoutEntry) error {
+		result, scanErr = s.scanWorking(ctx, c, func(ctx context.Context, file ingest.FolderFile, e photostore.PhotoCheckoutEntry) error {
 			return s.commitEntry(ctx, c, file, e)
 		}, nil, scanHooks{before: before, only: only, progress: func(ctx context.Context, n int64, complete bool) error {
 			if complete {
@@ -143,7 +145,7 @@ func (s PhotoCheckoutService) RunCommit(ctx context.Context, c store.PhotoChecko
 	}
 	var failure error
 	if len(conflicts) > 0 {
-		failure = fmt.Errorf("%w: checkout conflicts: %s", store.ErrStaleRevision, strings.Join(conflicts, ", "))
+		failure = fmt.Errorf("%w: checkout conflicts: %s", corestore.ErrStaleRevision, strings.Join(conflicts, ", "))
 	}
 	if len(pending) > 0 {
 		failure = errors.Join(failure, fmt.Errorf("%w: checkout pending: %s", ingest.ErrSourceChanged, strings.Join(pending, ", ")))
@@ -156,7 +158,7 @@ func (s PhotoCheckoutService) RunCommit(ctx context.Context, c store.PhotoChecko
 
 var errCommitCancelled = errors.New("checkout commit cancelled")
 
-func (s PhotoCheckoutService) commitEntry(ctx context.Context, c store.PhotoCheckout, file ingest.FolderFile, e store.PhotoCheckoutEntry) error {
+func (s PhotoCheckoutService) commitEntry(ctx context.Context, c photostore.PhotoCheckout, file ingest.FolderFile, e photostore.PhotoCheckoutEntry) error {
 	return s.mutateCheckout(ctx, func() error {
 		return s.Blobs.WithMutation(ctx, func() error {
 			if committed, err := s.Store.CheckPhotoCheckoutCommitEntry(ctx, c, e); err != nil || committed {
@@ -174,7 +176,7 @@ func (s PhotoCheckoutService) commitEntry(ctx context.Context, c store.PhotoChec
 				return err
 			}
 			ing := ingest.Ingester{Store: s.Store, Blobs: s.Blobs}
-			_, err = ing.CommitVerifiedContent(ctx, file.File, e.ObservedHash, e.ObservedSize, func(physical store.BlobPhysical) error {
+			_, err = ing.CommitVerifiedContent(ctx, file.File, e.ObservedHash, e.ObservedSize, func(physical corestore.BlobPhysical) error {
 				if err := file.Unchanged(); err != nil {
 					return err
 				}

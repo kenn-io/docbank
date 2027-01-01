@@ -12,14 +12,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/document/mistral/mistraltest"
 	"go.kenn.io/kit/safefileio"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestConvertedSourceUsesExistingPDFProcessing(t *testing.T) {
 	source, _ := sourceFor(t, "name,value\ncafé,κόσμος Привет\n")
@@ -42,7 +39,7 @@ func TestConvertedSourceUsesExistingPDFProcessing(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, prepared.Release()) })
 	require.Equal(t, converted.Receipt().PDFSHA256, prepared.SHA256())
 	requests := 0
-	client, err := mistral.NewClient(policy, mistral.ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client, err := mistral.NewClient(policy, mistral.ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests++
 		body, readErr := io.ReadAll(request.Body)
 		require.NoError(t, readErr)

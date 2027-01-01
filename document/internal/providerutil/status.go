@@ -1,6 +1,7 @@
 package providerutil
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -40,7 +41,9 @@ const (
 //
 // Outcomes that are not HTTP statuses follow the same rules everywhere:
 //
-//   - A submission that fails with 408, any 5xx, a transport error, or an
+//   - An upload or synchronous result request that tried to connect but never
+//     got a connection is capacity unless the operation itself ended.
+//   - A submission that fails with 408, any 5xx, another transport error, or an
 //     unusable 2xx body is wrapped as ambiguous_submission (see
 //     Provider.StatusError and Executor.Do): the provider may have accepted
 //     the job before failing. A 4xx refusal is never ambiguous. A synchronous
@@ -93,11 +96,19 @@ func (provider Provider) StatusError(stage Stage, status int, retryAfter time.Du
 	if !retryableCode(code) {
 		retryAfter = 0
 	}
-	err := ClassifiedError(string(provider), code, message, retryAfter, cause)
+	err := ClassifiedError(string(provider), code, message, retryAfter, Refusal(code, cause))
 	if stage != StageJob && ambiguousStatus(status) {
 		return provider.AmbiguousSubmission(err)
 	}
 	return err
+}
+
+// Refusal marks the cause of a policy_rejected answer the provider gave.
+func Refusal(code document.RenditionErrorCode, cause error) error {
+	if code == document.RenditionErrorPolicyRejected {
+		return errors.Join(document.ErrRenditionRequestRefused, cause)
+	}
+	return cause
 }
 
 func ambiguousStatus(status int) bool {

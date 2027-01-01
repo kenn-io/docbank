@@ -16,7 +16,7 @@
   import { APIError } from "./api-transport.js";
   import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
-  import { meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
+  import { meaningSkipsPDFsNote } from "./naturalSearch.js";
   import { parseMediaType, type HighlightTerm } from "./query.js";
   import {
     resolveRenditionText,
@@ -75,6 +75,7 @@
   let loading = $state(false);
   let error = $state("");
   let originalFallback = $state(false);
+  let scanFailed = $state(false);
   let find = $state("");
   let findOpen = $state(false);
   let highlightSetID = $state("");
@@ -83,11 +84,8 @@
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
   const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
-  // A live PDF under a reader that can't read it gets the PDF reader's text.
-  // A saved result keeps what it recorded, including no text.
-  const requestProfile = $derived(
-    isPDF && textSkipsPDFs && !observed ? pdfTextProfile : profileName,
-  );
+  // A PDF under a reader that can't read it names none, so the daemon picks its PDF text.
+  const requestProfile = $derived(isPDF && textSkipsPDFs ? "" : profileName);
   const loadKey = $derived(
     [
       session,
@@ -152,6 +150,7 @@
         loading = true;
         text = "";
         originalFallback = false;
+        scanFailed = false;
         activeMatch = 0;
         resolution = next;
         if (next.state === "ready") {
@@ -161,6 +160,7 @@
             inputs.authorizationRevision,
             next,
             controller.signal,
+            () => (scanFailed = current),
           );
           if (current) text = received;
         } else if (next.state !== "verified_empty") {
@@ -185,7 +185,7 @@
             }
           }
         }
-        if (current) {
+        if (current && !scanFailed) {
           completedKey = key;
           completedResolution = fingerprint;
         }
@@ -323,9 +323,9 @@
           <span class="match-count" aria-live="polite">1 match</span>
         {:else if !find && searchMatches.length > 1}
           <nav class="search-matches" aria-label="Search matches">
-            <span class="match-count" aria-live="polite"
-              >Match {activeMatch + 1} of {searchMatches.length}</span
-            >
+            <span class="match-count" aria-live="polite">
+              Match {activeMatch + 1} of {searchMatches.length}
+            </span>
             <div class="match-arrows">
               <IconButton size="sm" ariaLabel="Previous match" onclick={() => moveMatch(-1)}>
                 <ChevronUpIcon size={14} aria-hidden="true" />
@@ -341,6 +341,11 @@
           </span>
         {/if}
         <div class="toolbar-actions">
+          <span class="verified">
+            <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+              <ShieldCheckIcon size={14} aria-label="Verified" />
+            </AppTooltip>
+          </span>
           <IconButton
             size="sm"
             class="find-toggle"
@@ -350,11 +355,6 @@
           >
             <SearchIcon size={14} aria-hidden="true" />
           </IconButton>
-          <span class="verified"
-            ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-              ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-            ></span
-          >
           {#if alternative && showAlternative}{@render alternative()}{/if}
         </div>
       </div>
@@ -382,11 +382,11 @@
       {/if}
     {:else if !loading && resolution?.state === "verified_empty"}
       <div class="text-controls">
-        <span class="verified"
-          ><AppTooltip text="Matches the stored SHA-256" focusable align="end"
-            ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-          ></span
-        >
+        <span class="verified">
+          <AppTooltip text="Matches the stored SHA-256" focusable align="end">
+            <ShieldCheckIcon size={14} aria-label="Verified" />
+          </AppTooltip>
+        </span>
       </div>
     {/if}
   {:else if text || resolution?.state === "verified_empty"}
@@ -428,30 +428,53 @@
           />
         {/if}
       {/if}
-      <span class="verified"
-        ><AppTooltip text="Matches the stored SHA-256" focusable
-          ><ShieldCheckIcon size={14} aria-label="Verified" /></AppTooltip
-        ></span
-      >
+      <span class="verified">
+        <AppTooltip text="Matches the stored SHA-256" focusable>
+          <ShieldCheckIcon size={14} aria-label="Verified" />
+        </AppTooltip>
+      </span>
     </div>
   {/if}
   {#if meaningSkipsPDFs && isPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
-  {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
+  {#if queryHighlightError}
+    <p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
-    </p>{/if}
+    </p>
+  {/if}
   {#if loading}
     <div class="loading" role="status"><Spinner size={14} /> Loading text…</div>
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else if text}
-    {#if searchContext && !find && !searchMatches.length && !queryHighlightError && !queryHighlightsPending && queryTerms.length}
+    {#if resolution?.state === "ready" && resolution.suppliedBy}
+      <p class={searchContext ? "search-note" : "setup supplied"}>
+        Text supplied by {resolution.suppliedBy}
+      </p>
+    {/if}
+    {#if
+      searchContext &&
+      !find &&
+      !searchMatches.length &&
+      !queryHighlightError &&
+      !queryHighlightsPending &&
+      queryTerms.length
+    }
       <p class="search-note" role="status">
         No literal matches in this text. Result may match metadata or another word form.
       </p>
     {/if}
-    {#if originalFallback && resolution && ["failed", "historical_unavailable"].includes(resolution.state)}
+    {#if
+      originalFallback &&
+      resolution &&
+      ["failed", "historical_unavailable"].includes(resolution.state)
+    }
       <p class="notice" class:search-note={searchContext} role="status">
         {stateMessage(resolution.state as Exclude<RenditionTextResolution["state"], "ready">)}
+      </p>
+    {/if}
+    {#if scanFailed}
+      <p class="notice" class:search-note={searchContext} role="status">
+        Text from scanned pages couldn't be loaded, so some pages are missing.
       </p>
     {/if}
     <div class="verified-text-frame" bind:this={textFrame}>
@@ -461,40 +484,47 @@
         {@attach overlayScrollbars({
           axis: "both",
           host: textFrame,
-        })}>{#each marked.segments as segment}{#if segment.match}<mark
+        })}
+      >{#each marked.segments as segment}{#if segment.match}<mark
               class:active={(!!find || searchContext) && segment.match.index === activeMatch}
               data-match-index={segment.match.index}
               data-source={segment.match.source}
               style={`--mark-color:${segment.match.color}`}>{segment.text}</mark
             >{:else}{segment.text}{/if}{/each}</pre>
     </div>
-    {#if marked.truncated}<p class="notice" role="status">
-        Showing the first 5,000 non-overlapping matches.
-      </p>{/if}
+    {#if marked.truncated}
+      <p class="notice" role="status">Showing the first 5,000 non-overlapping matches.</p>
+    {/if}
   {:else if resolution?.state === "unconfigured"}
     <p class="setup">
       <span>Text extraction isn't set up.</span>
-      <a href="https://docbank.ai/docs/usage/document-processing/" target="_blank" rel="noreferrer"
-        >Set up</a
-      >
+      <a href="https://docbank.ai/docs/usage/document-processing/" target="_blank" rel="noreferrer">
+        Set up
+      </a>
     </p>
   {:else if resolution?.state === "unprocessed" || resolution?.state === "profile_required"}
-    {#if resolution.state === "profile_required"}<p class="setup">
+    {#if resolution.state === "profile_required"}
+      <p class="setup">
         {stateMessage(resolution.state)}
-      </p>{/if}
-    {#if resolution.state === "unprocessed" && (!onprocess || searchContext)}<p class="setup">
-        This version hasn't been processed.
-      </p>{/if}
-    {#if onprocess}<div>
+      </p>
+    {/if}
+    {#if resolution.state === "unprocessed" && (!onprocess || searchContext)}
+      <p class="setup">This version hasn't been processed.</p>
+    {/if}
+    {#if onprocess}
+      <div>
         <Button size="sm" surface="soft" onclick={onprocess}>Process…</Button>
-      </div>{/if}
+      </div>
+    {/if}
   {:else if resolution && resolution.state !== "ready"}
     <p class="notice" role="status">{stateMessage(resolution.state)}</p>
     {#if resolution.state === "failed" && onprocess}
       <div><Button size="sm" surface="soft" onclick={onprocess}>Process…</Button></div>
     {/if}
   {/if}
-  {#if !loading && !text && fallback && searchContext && (resolution || error)}{@render fallback()}{/if}
+  {#if !loading && !text && fallback && searchContext && (resolution || error)}
+    {@render fallback()}
+  {/if}
 </div>
 
 <style>
@@ -586,10 +616,16 @@
   .text-controls {
     display: flex;
     align-items: center;
-    gap: var(--space-1);
+    gap: var(--space-3);
     flex-wrap: wrap;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  /* The Find bar takes the row's spare width, so the shield stays beside it. */
+  .text-controls :global(.kit-find-bar) {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
   .verified {
     display: flex;
@@ -600,6 +636,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  /* The source line sits closer to the text it describes than to the notes above. */
+  .supplied + .verified-text-frame {
+    margin-top: calc(var(--space-2) - var(--space-5));
   }
   .setup a {
     margin-left: var(--space-1);

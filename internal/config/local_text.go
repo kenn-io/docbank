@@ -17,6 +17,7 @@ const LocalTextProfile = "local-text"
 
 // LocalTextConfig selects vault-wide, ongoing text indexing after approval.
 type LocalTextConfig struct {
+	Off     bool   `json:"off,omitzero"`
 	Version int    `json:"version"`
 	Profile string `json:"profile"`
 	Server  string `json:"server"`
@@ -31,6 +32,7 @@ type LocalTextSelection struct {
 }
 
 type LocalTextServer struct {
+	APIKeyFile string `json:"api_key_file,omitempty"`
 	Server     string `json:"server"`
 	Model      string `json:"model"`
 	Dimensions int    `json:"dimensions"`

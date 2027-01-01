@@ -276,18 +276,22 @@
       <Disclosure variant="plain" title="Review documents">
         <div class="target-list" {@attach overlayScrollbars({ axis: "both" })}>
           <Table unsorted aria-label="Tag results" class="target-table" zebra={false} scroll="page">
-            {#snippet header()}<th scope="col">Document</th><th scope="col">Status</th>{/snippet}
+            {#snippet header()}
+              <th scope="col">Document</th>
+              <th scope="col">Status</th>
+            {/snippet}
             {#snippet children()}
               {#each (results ?? []).slice(offset, offset + 50) as row (row.node_id)}
-                <tr
-                  ><td>{row.name}</td><td
-                    >{row.status === "unavailable"
+                <tr>
+                  <td>{row.name}</td>
+                  <td>
+                    {row.status === "unavailable"
                       ? "Couldn't check"
                       : (row.status === "matched") === assign
                         ? `Has “${tag?.name}”`
-                        : `Doesn't have “${tag?.name}”`}</td
-                  ></tr
-                >
+                        : `Doesn't have “${tag?.name}”`}
+                  </td>
+                </tr>
               {/each}
             {/snippet}
           </Table>
@@ -295,14 +299,16 @@
         {#if results.length > 50}
           <nav class="pager" aria-label="Document pages">
             <span>{offset + 1}–{Math.min(offset + 50, results.length)} of {results.length}</span>
-            <Button size="sm" disabled={offset === 0} onclick={() => (offset -= 50)}
-              >Previous</Button
-            >
+            <Button size="sm" disabled={offset === 0} onclick={() => (offset -= 50)}>
+              Previous
+            </Button>
             <Button
               size="sm"
               disabled={offset + 50 >= results.length}
-              onclick={() => (offset += 50)}>Next</Button
+              onclick={() => (offset += 50)}
             >
+              Next
+            </Button>
           </nav>
         {/if}
       </Disclosure>
@@ -311,9 +317,9 @@
   {#snippet footer()}
     {#if scope === "query" && !receipt}
       <span class="footer-start">
-        <Button size="sm" surface="soft" disabled={busy} onclick={() => fileInput?.click()}
-          >{reading ? "Reading…" : "Resume from file…"}</Button
-        >
+        <Button size="sm" surface="soft" disabled={busy} onclick={() => fileInput?.click()}>
+          {reading ? "Reading…" : "Resume from file…"}
+        </Button>
         <input
           class="file"
           type="file"
@@ -329,34 +335,38 @@
     {#if receipt && !recovering}
       <Button tone="info" surface="solid" onclick={close}>Done</Button>
     {:else if recovering && request}
-      {#if results}<span class="footer-start"
-          ><Button size="sm" surface="soft" disabled={recoveryBusy} onclick={() => void check()}
-            >Check again</Button
-          ></span
-        >{/if}
-      <Button surface="soft" disabled={applying} onclick={close}
-        >{results && !remaining.length && !unavailable ? "Done" : "Close"}</Button
-      >
+      {#if results}
+        <span class="footer-start">
+          <Button size="sm" surface="soft" disabled={recoveryBusy} onclick={() => void check()}>
+            Check again
+          </Button>
+        </span>
+      {/if}
+      <Button surface="soft" disabled={applying} onclick={close}>
+        {results && !remaining.length && !unavailable ? "Done" : "Close"}
+      </Button>
       {#if results && remaining.length}
-        <Button tone="info" surface="solid" disabled={recoveryBusy} onclick={() => void retry()}
-          >{assign ? "Add" : "Remove"} “{tag?.name}” {assign ? "to" : "from"}
-          {documentCount(remaining.length)}</Button
-        >
+        <Button tone="info" surface="solid" disabled={recoveryBusy} onclick={() => void retry()}>
+          {assign ? "Add" : "Remove"} “{tag?.name}” {assign ? "to" : "from"}
+          {documentCount(remaining.length)}
+        </Button>
       {:else if !results && !tagMissing}
         <Button
           tone="info"
           surface="solid"
           disabled={checking || applying}
-          onclick={() => void check()}>Check tag results</Button
+          onclick={() => void check()}
         >
+          Check tag results
+        </Button>
       {/if}
     {:else if stale}
       <Button surface="soft" disabled={applying} onclick={close}>Close</Button>
     {:else}
       <Button surface="soft" disabled={applying} onclick={close}>Cancel</Button>
-      <Button tone="info" surface="solid" disabled={locked || !tag || count === 0} onclick={apply}
-        >{scope === "query" ? "Continue" : "Apply"}</Button
-      >
+      <Button tone="info" surface="solid" disabled={locked || !tag || count === 0} onclick={apply}>
+        {scope === "query" ? "Continue" : "Apply"}
+      </Button>
     {/if}
   {/snippet}
 </Modal>

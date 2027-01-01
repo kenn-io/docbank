@@ -111,6 +111,14 @@ func TestAgentSetupCheckAndPrint(t *testing.T) {
 	code = runProcess([]string{"agent", "setup", "--agent", "codex", "--print"}, &out, &stderr)
 	require.Equal(t, 0, code, stderr.String())
 	assert.True(t, strings.HasPrefix(out.String(), codexEnable+"\n"))
+	printed := map[string]string{}
+	for _, agent := range []string{"claude", "claude-code"} {
+		resetFlags(rootCmd)
+		out.Reset()
+		require.Equal(t, 0, runProcess([]string{"agent", "setup", "--agent", agent, "--print"}, &out, &stderr), stderr.String())
+		printed[agent] = out.String()
+	}
+	assert.Equal(t, printed["claude"], printed["claude-code"])
 }
 
 func TestAgentSetupFeatureUsesUserScope(t *testing.T) {

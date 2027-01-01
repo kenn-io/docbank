@@ -18,8 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/telemetry"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type actionCall struct {
@@ -403,7 +404,7 @@ func (f *fakeBackend) SimilarDocuments(_ context.Context, request api.DocumentSi
 
 func (f *fakeBackend) StartProcessingStream(ctx context.Context, request api.StartProcessingRequest, profileFingerprint string) (ProcessingEventStream, error) {
 	f.processingStarts = append(f.processingStarts, request)
-	if request.Selector != f.plan.Selector || request.PlanFingerprint != f.plan.Fingerprint || request.Consent != f.plan.ConsentRequired || profileFingerprint != f.plan.ProfileFingerprint {
+	if request.Selector != f.plan.Selector || request.PlanFingerprint != f.plan.Fingerprint || request.Consent != f.plan.ConsentRequired || !request.RetryUnknownOutcome || profileFingerprint != f.plan.ProfileFingerprint {
 		return nil, errors.New("unexpected processing start")
 	}
 	job, status := f.processingJob, f.processingStatus
@@ -571,9 +572,7 @@ func (f *fakeBackend) AuditHistory(
 
 func TestModelNavigatesSearchesAndReturnsToTree(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	assert.Equal(t, maxBrowserItems, backend.childLimit)
 	assert.Equal(t, "/", model.directory.Path)
 	require.Len(t, model.rows, 2)
@@ -611,9 +610,7 @@ func TestModelNavigatesSearchesAndReturnsToTree(t *testing.T) {
 
 func TestModelConfirmsRevisionBoundTrashAndRestore(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 16
 	model.cursor = 1
 
@@ -661,8 +658,7 @@ func TestPhotoRestoreConfirmationScope(t *testing.T) {
 	for _, width := range []int{100, 50} {
 		for _, kind := range []string{"photo", "folder"} {
 			t.Run(fmt.Sprintf("%s/%d", kind, width), func(t *testing.T) {
-				model, err := New(t.Context(), newFakeBackend())
-				require.NoError(t, err)
+				model := newTestModel(t, newFakeBackend())
 				model.width, model.height = width, 30
 				node := api.Node{ID: 42, Name: "capture.jpg", Kind: nodeKindFile, Revision: 3, PhotoAssetID: "photo", PhotoFileCount: 2}
 				if kind == "folder" {
@@ -687,11 +683,9 @@ func TestPhotoRestoreInvalidatesTrashBeforeFailedRefresh(t *testing.T) {
 	photo := api.Node{ID: 42, Name: "capture.jpg", Kind: nodeKindFile, Revision: 3, PhotoAssetID: "photo", PhotoFileCount: 2}
 	folder := api.Node{ID: 43, Name: "Companions", Kind: nodeKindDir, Revision: 2}
 	backend.trash = api.TrashPage{Items: []api.Node{photo, folder}, Total: 2}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 30
-	model, load := updateModel(t, model, runeKey('T'))
-	model = runModelCommand(t, model, load)
+	model = updateAndRun(t, model, runeKey('T'))
 	model, _ = updateModel(t, model, key(tea.KeyEnter))
 	model, mutation := updateModel(t, model, key(tea.KeyEnter))
 	model, refresh := updateModel(t, model, mutation())
@@ -715,9 +709,8 @@ func TestPhotoRestoreInvalidatesTrashBeforeFailedRefresh(t *testing.T) {
 	backend.err = nil
 	remaining := api.Node{ID: 44, Name: "remaining.txt", Kind: nodeKindFile, Revision: 1}
 	backend.trash = api.TrashPage{Items: []api.Node{remaining}, Total: 1}
-	model, refresh = updateModel(t, model, runeKey('r'))
+	model = updateAndRun(t, model, runeKey('r'))
 	assert.Equal(t, notice, model.notice)
-	model = runModelCommand(t, model, refresh)
 	assert.Equal(t, []api.Node{remaining}, model.trashItems)
 	assert.Equal(t, 1, model.trashTotal)
 	assert.Equal(t, notice, model.notice)
@@ -725,9 +718,7 @@ func TestPhotoRestoreInvalidatesTrashBeforeFailedRefresh(t *testing.T) {
 
 func TestModelCancelsTrashConfirmationWithoutMutation(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 
 	model, _ = updateModel(t, model, runeKey('x'))
 	require.NotNil(t, model.confirmation)
@@ -741,11 +732,7 @@ func TestTrashWaitsForNavigationAndUsesAuthoritativeReceiptPath(t *testing.T) {
 	backend.search.Hits = []api.SearchHit{{
 		Node: backend.nodes["/docs"], Path: "/docs", Match: "name",
 	}}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(
-		0, navigationInitial, model.requestID,
-	))
+	model := openRoot(t, backend)
 	model, cmd := updateModel(t, model, key(tea.KeyEnter))
 	model = runModelCommand(t, model, cmd)
 	assert.Equal(t, "/docs", model.directory.Path)
@@ -759,8 +746,7 @@ func TestTrashWaitsForNavigationAndUsesAuthoritativeReceiptPath(t *testing.T) {
 
 	model, _ = updateModel(t, model, runeKey('/'))
 	model.searchInput.SetValue("docs")
-	model, cmd = updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	model, _ = updateModel(t, model, runeKey('x'))
 	require.NotNil(t, model.confirmation)
 	assert.Equal(t, "/docs", model.confirmation.target.path)
@@ -804,13 +790,8 @@ func TestUnconfirmedMutationsInvalidateAuthority(t *testing.T) {
 		backend.mutationReceiptErr = NewMutationUnconfirmedError(
 			"trash", errors.New("receipt was truncated"),
 		)
-		model, err := New(t.Context(), backend)
-		require.NoError(t, err)
-		model = runModelCommand(t, model, model.loadDirectory(
-			0, navigationInitial, model.requestID,
-		))
-		model, cmd := updateModel(t, model, key(tea.KeyEnter))
-		model = runModelCommand(t, model, cmd)
+		model := openRoot(t, backend)
+		model = updateAndRun(t, model, key(tea.KeyEnter))
 		require.Len(t, model.stack, 1)
 
 		model, _ = updateModel(t, model, runeKey('x'))
@@ -843,13 +824,8 @@ func TestUnconfirmedMutationsInvalidateAuthority(t *testing.T) {
 		backend.mutationReceiptErr = NewMutationUnconfirmedError(
 			"restore", errors.New("receipt was truncated"),
 		)
-		model, err := New(t.Context(), backend)
-		require.NoError(t, err)
-		model = runModelCommand(t, model, model.loadDirectory(
-			0, navigationInitial, model.requestID,
-		))
-		model, trashLoad := updateModel(t, model, runeKey('T'))
-		model = runModelCommand(t, model, trashLoad)
+		model := openRoot(t, backend)
+		model = updateAndRun(t, model, runeKey('T'))
 
 		model, _ = updateModel(t, model, key(tea.KeyEnter))
 		model, mutation := updateModel(t, model, key(tea.KeyEnter))
@@ -873,8 +849,7 @@ func TestUnconfirmedMutationsInvalidateAuthority(t *testing.T) {
 
 func TestTrashOverlayDoesNotCancelUnderlyingLoad(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	underlyingRequestID := model.requestID
 	delayedDirectory := model.loadDirectory(0, navigationInitial, underlyingRequestID)
 
@@ -902,8 +877,7 @@ func TestTrashOverlayDoesNotCancelUnderlyingLoad(t *testing.T) {
 }
 
 func TestTrashHelpShortcutOpensHelp(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model, _ = updateModel(t, model, runeKey('T'))
 	model, _ = updateModel(t, model, runeKey('?'))
 	assert.True(t, model.trashOpen)
@@ -913,22 +887,16 @@ func TestTrashHelpShortcutOpensHelp(t *testing.T) {
 func TestSuccessfulTrashPreservesBackAndSearchNavigation(t *testing.T) {
 	t.Run("nested directory", func(t *testing.T) {
 		backend := newFakeBackend()
-		model, err := New(t.Context(), backend)
-		require.NoError(t, err)
-		model = runModelCommand(t, model, model.loadDirectory(
-			0, navigationInitial, model.requestID,
-		))
-		model, cmd := updateModel(t, model, key(tea.KeyEnter))
-		model = runModelCommand(t, model, cmd)
+		model := openRoot(t, backend)
+		model = updateAndRun(t, model, key(tea.KeyEnter))
 		require.Len(t, model.stack, 1)
 
 		model, _ = updateModel(t, model, runeKey('x'))
-		model, cmd = updateModel(t, model, key(tea.KeyEnter))
-		model = runModelCommand(t, model, cmd)
+		model = updateAndRun(t, model, key(tea.KeyEnter))
 		require.Len(t, model.stack, 1)
 		assert.True(t, model.stack[0].stale)
 
-		model, cmd = updateModel(t, model, key(tea.KeyLeft))
+		model, cmd := updateModel(t, model, key(tea.KeyLeft))
 		require.NotNil(t, cmd)
 		assert.True(t, model.loading)
 		model = runModelCommand(t, model, cmd)
@@ -939,24 +907,18 @@ func TestSuccessfulTrashPreservesBackAndSearchNavigation(t *testing.T) {
 
 	t.Run("search results", func(t *testing.T) {
 		backend := newFakeBackend()
-		model, err := New(t.Context(), backend)
-		require.NoError(t, err)
-		model = runModelCommand(t, model, model.loadDirectory(
-			0, navigationInitial, model.requestID,
-		))
+		model := openRoot(t, backend)
 		model, _ = updateModel(t, model, runeKey('/'))
 		model.searchInput.SetValue("report")
-		model, cmd := updateModel(t, model, key(tea.KeyEnter))
-		model = runModelCommand(t, model, cmd)
+		model = updateAndRun(t, model, key(tea.KeyEnter))
 		require.NotNil(t, model.searchReturn)
 
 		model, _ = updateModel(t, model, runeKey('x'))
-		model, cmd = updateModel(t, model, key(tea.KeyEnter))
-		model = runModelCommand(t, model, cmd)
+		model = updateAndRun(t, model, key(tea.KeyEnter))
 		require.NotNil(t, model.searchReturn)
 		assert.True(t, model.searchReturn.stale)
 
-		model, cmd = updateModel(t, model, key(tea.KeyEscape))
+		model, cmd := updateModel(t, model, key(tea.KeyEscape))
 		require.NotNil(t, cmd)
 		model = runModelCommand(t, model, cmd)
 		assert.Equal(t, modeBrowse, model.mode)
@@ -971,25 +933,19 @@ func TestTrashAncestorFromSearchFallsBackToLiveParent(t *testing.T) {
 	backend.search.Hits = []api.SearchHit{{
 		Node: backend.nodes["/docs"], Path: "/docs", Match: "name",
 	}}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(
-		0, navigationInitial, model.requestID,
-	))
-	model, cmd := updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model := openRoot(t, backend)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	assert.Equal(t, "/docs", model.directory.Path)
 	require.Len(t, model.stack, 1)
 
 	model, _ = updateModel(t, model, runeKey('/'))
 	model.searchInput.SetValue("docs")
-	model, cmd = updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	require.NotNil(t, model.searchReturn)
 	assert.Equal(t, "/docs", model.searchReturn.directory.Path)
 
 	model, _ = updateModel(t, model, runeKey('x'))
-	model, cmd = updateModel(t, model, key(tea.KeyEnter))
+	model, cmd := updateModel(t, model, key(tea.KeyEnter))
 	model, rootLoad := updateModel(t, model, cmd())
 	require.NotNil(t, rootLoad)
 	assert.Nil(t, model.searchReturn)
@@ -1003,18 +959,15 @@ func TestTrashAncestorFromSearchFallsBackToLiveParent(t *testing.T) {
 
 func TestModelPreservesViewStateAcrossNavigation(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 
 	model, _ = updateModel(t, model, runeKey('/'))
 	model.searchInput.SetValue("quarterly report")
-	model, cmd := updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	require.Equal(t, modeSearch, model.mode)
 
-	model, cmd = updateModel(t, model, key(tea.KeyEscape))
+	model, cmd := updateModel(t, model, key(tea.KeyEscape))
 	requireBrowseReportOnly(t, backend, cmd)
 	assert.Equal(t, modeBrowse, model.mode)
 	assert.Equal(t, 1, model.cursor)
@@ -1023,10 +976,9 @@ func TestModelPreservesViewStateAcrossNavigation(t *testing.T) {
 
 func TestModelBrowsesAuditedHistoryAndReturnsToTree(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 120, 24
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
 
 	model, cmd := updateModel(t, model, runeKey('a'))
@@ -1080,10 +1032,9 @@ func TestHistoryDetailShowsCompleteAttachmentTransition(t *testing.T) {
 		},
 	}}
 	backend.history[""] = page
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 24
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
 	model, cmd := updateModel(t, model, runeKey('a'))
 	model = runModelCommand(t, model, cmd)
@@ -1099,30 +1050,28 @@ func TestHistoryDetailShowsPhotoDecisions(t *testing.T) {
 	backend := newFakeBackend()
 	page := backend.history[""]
 	const fileID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	before := store.PhotoAuthoredSnapshot{FileID: fileID, NodeID: page.Node.ID, Revision: 1}
+	before := vaultrecord.PhotoAuthoredSnapshot{FileID: fileID, NodeID: page.Node.ID, Revision: 1}
 	after := before
 	after.Revision = 2
-	after.Values = store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Rating: 5, Flag: "pick", Label: "red", Caption: "River\n\x1b[31m", Creator: "Example photographer", Copyright: "Example rights", Rotation: 90}
+	after.Values = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Rating: 5, Flag: "pick", Label: "red", Caption: "River\n\x1b[31m", Creator: "Example photographer", Copyright: "Example rights", Rotation: 90}
 	page.Items = []api.AuditEvent{{Kind: "photo_authored", Attachment: &api.AuditAttachmentChange{
 		Kind: "photo_authored", Identity: api.AuditAttachmentIdentity{FileID: fileID, NodeID: page.Node.ID},
 		Before: &api.AuditAttachmentState{Photo: &before}, After: &api.AuditAttachmentState{Photo: &after},
 	}}}
 	backend.history[""] = page
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 60
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
-	model, cmd := updateModel(t, model, runeKey('a'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('a'))
 	model, _ = updateModel(t, model, key(tea.KeyEnter))
 	detail := model.render()
 	for _, want := range []string{fileID, "Revision: 1", "Revision: 2", "Rating: 0", "Rating: 5", `Flag: "pick"`, `Label: "red"`, `Caption: "River\n\x1b[31m"`, `Creator: "Example photographer"`, `Copyright: "Example rights"`, "Rotation: 90"} {
 		assert.Contains(t, detail, want)
 	}
 	assert.Contains(t, detail, "Confirmed fields: rating, flag, label, caption, creator, copyright, rotation")
-	before.Values = store.PhotoAuthored{}
-	after.Values = store.PhotoAuthored{Confirmed: store.PhotoConfirmedCaption}
+	before.Values = vaultrecord.PhotoAuthored{}
+	after.Values = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedCaption}
 	detail = model.render()
 	states := strings.Split(detail, "After attachment: present")
 	require.Len(t, states, 2)
@@ -1146,15 +1095,13 @@ func TestHistoryPathsRemainTerminalSafe(t *testing.T) {
 
 func TestModelReportsUnauditedNodePlainly(t *testing.T) {
 	backend := newFakeBackend()
-	backend.historyErr = store.ErrAuditNotEnrolled
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	backend.historyErr = corestore.ErrAuditNotEnrolled
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
 
-	model, cmd := updateModel(t, model, runeKey('a'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('a'))
 	assert.True(t, model.historyOpen)
 	assert.Contains(t, model.render(), "not protected by permanent audit history")
 }
@@ -1175,15 +1122,13 @@ func TestHistoryPaginatesOlderAndNewerWithoutLosingTreeState(t *testing.T) {
 			RecordedAt: "2026-07-22T12:00:00Z", Origin: "cli",
 		}},
 	}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
-	model, cmd := updateModel(t, model, runeKey('a'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('a'))
 
-	model, cmd = updateModel(t, model, runeKey('n'))
+	model, cmd := updateModel(t, model, runeKey('n'))
 	require.NotNil(t, cmd)
 	model = runModelCommand(t, model, cmd)
 	assert.Equal(t, 1, model.historyPage)
@@ -1209,17 +1154,15 @@ func TestHistoryPaginationKeepsInitialTimelineTotal(t *testing.T) {
 	older.Items = older.Items[:1]
 	backend.history["older"] = older
 
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
 	model, cmd := updateModel(t, model, runeKey('a'))
 	model = runModelCommand(t, model, cmd)
 	assert.Contains(t, model.render(), "of 3")
 
-	model, cmd = updateModel(t, model, runeKey('n'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('n'))
 	require.Equal(t, 1, model.historyPage)
 	assert.Equal(t, 3, model.historyPages[1].Total)
 	assert.Contains(t, model.render(), "of 3")
@@ -1232,13 +1175,11 @@ func TestOlderHistoryLoadErrorRemainsVisibleWithCachedEvents(t *testing.T) {
 	first.NextCursor = "older"
 	backend.history[""] = first
 
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model = loadRoot(t, model)
 	model.selectNode(3)
-	model, cmd := updateModel(t, model, runeKey('a'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('a'))
 	require.Len(t, model.historyPages, 1)
 
 	applied, _ := model.applyHistory(historyLoadedMsg{
@@ -1256,9 +1197,7 @@ func TestOlderHistoryLoadErrorRemainsVisibleWithCachedEvents(t *testing.T) {
 
 func TestClosingHistoryInvalidatesDelayedResponse(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.selectNode(3)
 
 	model, delayed := updateModel(t, model, runeKey('a'))
@@ -1289,14 +1228,10 @@ func TestNewerHistoryNavigationInvalidatesDelayedOlderPage(t *testing.T) {
 	oldest.NextCursor = ""
 	backend.history["oldest"] = oldest
 
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.selectNode(3)
-	model, cmd := updateModel(t, model, runeKey('a'))
-	model = runModelCommand(t, model, cmd)
-	model, cmd = updateModel(t, model, runeKey('n'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('a'))
+	model = updateAndRun(t, model, runeKey('n'))
 	require.Equal(t, 1, model.historyPage)
 
 	model, delayed := updateModel(t, model, runeKey('n'))
@@ -1320,12 +1255,9 @@ func TestHistoryInspectionInvalidatesDelayedOlderPage(t *testing.T) {
 	backend.history[""] = first
 	backend.history["older"] = first
 
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.selectNode(3)
-	model, cmd := updateModel(t, model, runeKey('a'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('a'))
 	selectedBefore, ok := model.selectedHistoryEvent()
 	require.True(t, ok)
 
@@ -1347,9 +1279,7 @@ func TestHistoryInspectionInvalidatesDelayedOlderPage(t *testing.T) {
 
 func TestInitialHistoryLoadSurvivesNavigationKeys(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.selectNode(3)
 
 	model, delayed := updateModel(t, model, runeKey('a'))
@@ -1373,18 +1303,15 @@ func TestInitialHistoryLoadSurvivesNavigationKeys(t *testing.T) {
 
 func TestBackIgnoresDelayedDirectoryRefresh(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 
-	model, cmd := updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	require.Equal(t, "/docs", model.directory.Path)
 
 	model, delayedRefresh := updateModel(t, model, runeKey('r'))
 	require.NotNil(t, delayedRefresh)
 	pendingRequestID := model.requestID
-	model, cmd = updateModel(t, model, key(tea.KeyLeft))
+	model, cmd := updateModel(t, model, key(tea.KeyLeft))
 	require.Nil(t, cmd)
 	assert.Equal(t, "/", model.directory.Path)
 	assert.Greater(t, model.requestID, pendingRequestID)
@@ -1397,20 +1324,17 @@ func TestBackIgnoresDelayedDirectoryRefresh(t *testing.T) {
 
 func TestLeavingSearchIgnoresDelayedRefresh(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 
 	model, _ = updateModel(t, model, runeKey('/'))
 	model.searchInput.SetValue("quarterly report")
-	model, cmd := updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	require.Equal(t, modeSearch, model.mode)
 
 	model, delayedRefresh := updateModel(t, model, runeKey('r'))
 	require.NotNil(t, delayedRefresh)
 	pendingRequestID := model.requestID
-	model, cmd = updateModel(t, model, key(tea.KeyEscape))
+	model, cmd := updateModel(t, model, key(tea.KeyEscape))
 	requireBrowseReportOnly(t, backend, cmd)
 	assert.Equal(t, modeBrowse, model.mode)
 	assert.Equal(t, "/", model.directory.Path)
@@ -1424,15 +1348,12 @@ func TestLeavingSearchIgnoresDelayedRefresh(t *testing.T) {
 
 func TestDirectoryLoadsFollowStableNodeIdentity(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 
 	moved := backend.nodes["/docs"]
 	moved.Path = "/archive/docs"
 	backend.nodes["/docs"] = moved
-	model, cmd := updateModel(t, model, key(tea.KeyEnter))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEnter))
 	assert.Equal(t, "/archive/docs", model.directory.Path)
 	assert.Equal(t, []int64{2}, backend.nodeIDs)
 	assert.Equal(t, []string{"/"}, backend.statPaths,
@@ -1440,16 +1361,14 @@ func TestDirectoryLoadsFollowStableNodeIdentity(t *testing.T) {
 
 	moved.Path = "/renamed/docs"
 	backend.nodes["/docs"] = moved
-	model, cmd = updateModel(t, model, runeKey('r'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('r'))
 	assert.Equal(t, "/renamed/docs", model.directory.Path)
 	assert.Equal(t, []int64{2, 2}, backend.nodeIDs)
 }
 
 func TestOpeningDirectoryFromSearchResetsRelevanceSort(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.mode = modeSearch
 	model.sortField = sortByRelevance
 	model.sortDesc = true
@@ -1467,8 +1386,7 @@ func TestOpeningDirectoryFromSearchResetsRelevanceSort(t *testing.T) {
 
 func TestNarrowLayoutKeepsSelectionVisible(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 52, 12
 	model.directory = backend.nodes["/"]
 	for index := range 10 {
@@ -1490,8 +1408,7 @@ func TestNarrowLayoutKeepsSelectionVisible(t *testing.T) {
 }
 
 func TestAnalyticalTableSortsWithoutChangingSelection(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.width, model.height = 100, 12
 	model.directory = newFakeBackend().nodes["/"]
 	model.rows = []row{
@@ -1527,8 +1444,7 @@ func TestAnalyticalTableSortsWithoutChangingSelection(t *testing.T) {
 }
 
 func TestSearchKeepsRelevanceUntilSortChanges(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.mode = modeSearch
 	model.sortField = sortByRelevance
 	model.rows = []row{
@@ -1565,9 +1481,7 @@ func TestSearchKeepsRelevanceUntilSortChanges(t *testing.T) {
 
 func TestExpandedDetailExposesCompleteAuthority(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 80, 12
 	model.cursor = 1
 
@@ -1603,8 +1517,7 @@ func TestExpandedDetailExposesCompleteAuthority(t *testing.T) {
 
 func TestProcessingRunErrorPreservesCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
 	model.processingPlan, model.processingCoverage = &backend.plan, &backend.coverage
@@ -1623,8 +1536,7 @@ func TestProcessingStatusDoesNotCrossRuns(t *testing.T) {
 		t.Run(nextID[:1], func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.plan.ConsentRequired = false
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.processingOpen = true
 			model.processingPlan = &backend.plan
 			model.processingJob = &backend.processingJob
@@ -1656,8 +1568,7 @@ func TestProcessingRerunClearsPreviousJob(t *testing.T) {
 		t.Run(strconv.FormatBool(consent), func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.plan.ConsentRequired = consent
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.processingOpen = true
 			model.processingPlan = &backend.plan
 			model.processingJob = &backend.processingJob
@@ -1686,8 +1597,7 @@ func TestProcessingRerunClearsPreviousJob(t *testing.T) {
 func TestProcessingCloseStopsPendingRunSpinner(t *testing.T) {
 	backend := newFakeBackend()
 	backend.plan.ConsentRequired = false
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen, model.loading = true, false
 	model.processingPlan = &backend.plan
 	model, delayed := updateModel(t, model, runeKey('b'))
@@ -1701,8 +1611,7 @@ func TestProcessingCloseStopsPendingRunSpinner(t *testing.T) {
 
 func TestProcessingRunRefreshesCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingPlan = &backend.plan
 	model.processingCoverage = &api.CoverageReport{State: "unavailable"}
@@ -1720,8 +1629,7 @@ func TestProcessingRunRefreshesCoverage(t *testing.T) {
 
 func TestProcessingBuildWaitsForInitialCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen, model.processingLoading = true, true
 	model.processingPlan = &backend.plan
 	model, cmd := updateModel(t, model, runeKey('b'))
@@ -1738,8 +1646,7 @@ func TestProcessingShowsDisclosedFilename(t *testing.T) {
 	backend := newFakeBackend()
 	backend.plan.Flow[0].DiscloseFilename = true
 	backend.plan.Flow[0].Filename = "Quarterly report.txt"
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 40
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
@@ -1751,8 +1658,7 @@ func TestProcessingShowsDisclosedFilename(t *testing.T) {
 
 func TestProcessingLatestSearchWins(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingPlan = &backend.plan
 	model, _ = updateModel(t, model, runeKey('/'))
@@ -1770,8 +1676,7 @@ func TestProcessingLatestSearchWins(t *testing.T) {
 
 func TestSimilarActionCapturesScopeAndRejectsStaleResponses(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.rows = []row{{node: api.Node{ID: backend.plan.Selector.NodeID, Kind: "file", CurrentVersionID: backend.plan.Selector.ContentVersionID}}}
 	model, _ = updateModel(t, model, runeKey('S'))
 	require.True(t, model.processingOpen)
@@ -1779,8 +1684,7 @@ func TestSimilarActionCapturesScopeAndRejectsStaleResponses(t *testing.T) {
 	t.Log("S captures the listing scope and renders similar results")
 	assert.Equal(t, []string{backend.plan.Selector.ContentVersionID}, model.processingSimilarScope)
 	model.processingProfiles = backend.profiles
-	model, command := updateModel(t, model, processingPlanLoadedMsg{requestID: model.processingRequestID, plan: backend.plan})
-	model = runModelCommand(t, model, command)
+	model = updateAndRun(t, model, processingPlanLoadedMsg{requestID: model.processingRequestID, plan: backend.plan})
 	require.NotNil(t, model.processingSimilarReport)
 	assert.Contains(t, strings.Join(model.processingLines(100), "\n"), "No similar documents inside this view")
 	model, earlier := updateModel(t, model, runeKey('S'))
@@ -1797,8 +1701,7 @@ func TestSimilarActionCapturesScopeAndRejectsStaleResponses(t *testing.T) {
 
 func TestProcessingLatestRenditionWins(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingPlan = &backend.plan
 	model, earlier := updateModel(t, model, runeKey('R'))
@@ -1812,11 +1715,10 @@ func TestProcessingLatestRenditionWins(t *testing.T) {
 
 func TestProcessingViewEscapesDocumentTerminalControls(t *testing.T) {
 	const controls = "\x1b[31m\x1b]52;c;c3ludGhldGlj\x07\r\b\u009b"
-	name, err := store.NormalizeName("résumé" + controls + ".txt")
+	name, err := vaultrecord.NormalizeName("résumé" + controls + ".txt")
 	require.NoError(t, err)
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 120, 100
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
@@ -1841,8 +1743,7 @@ func TestProcessingViewEscapesDocumentTerminalControls(t *testing.T) {
 
 func TestProcessingRenditionRewrapsOnResize(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
 	model.processingPlan = &backend.plan
@@ -1888,8 +1789,7 @@ func TestProcessingPreviewFailureDiscardsPreviousPlan(t *testing.T) {
 		t.Run(string(action), func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.profiles = append(backend.profiles, api.ProcessingProfileSummary{Name: "hosted"})
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.processingOpen = true
 			model.processingProfiles = backend.profiles
 			model.processingPlan = &backend.plan
@@ -1907,8 +1807,7 @@ func TestProcessingPreviewFailureDiscardsPreviousPlan(t *testing.T) {
 
 func TestProcessingInterruptedStartRetainsAcceptedJob(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
 	model.processingPlan = &backend.plan
@@ -1926,8 +1825,7 @@ func TestProcessingInterruptedStartRetainsAcceptedJob(t *testing.T) {
 
 func TestProcessingFailedStatusReadDiscardsPreviousStatus(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingProfiles = backend.profiles
 	model.processingPlan = &backend.plan
@@ -1952,9 +1850,7 @@ func TestProcessingFailedStatusReadDiscardsPreviousStatus(t *testing.T) {
 
 func TestProcessingViewShowsPrivateFlowAndIndependentCoverage(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 22
 	model.cursor = 1
 
@@ -2001,14 +1897,11 @@ func TestProcessingViewMakesHostedRebuildAndDegradedProvenanceExplicit(t *testin
 		Degradations: []string{"degraded_provenance"},
 		Results:      []api.DocumentSearchResult{{Rank: 1, Path: "/README.txt", Evidence: []api.DocumentEvidenceReference{{Kind: "direct_file"}}}},
 	}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 22
 	model.cursor = 1
 
-	model, cmd := updateModel(t, model, runeKey('P'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('P'))
 	model = runModelCommand(t, model, model.loadProcessingPlan("hosted", model.processingRequestID))
 	require.NotNil(t, model.processingPlan)
 	model = runModelCommand(t, model, model.loadProcessingCoverage(*model.processingPlan, model.processingRequestID))
@@ -2018,7 +1911,7 @@ func TestProcessingViewMakesHostedRebuildAndDegradedProvenanceExplicit(t *testin
 	assert.Contains(t, content, "Previous complete generation remains available while the rebuild runs")
 	assert.Contains(t, content, "direct-file · required · rebuilding")
 
-	model, cmd = updateModel(t, model, runeKey('/'))
+	model, cmd := updateModel(t, model, runeKey('/'))
 	require.NotNil(t, cmd)
 	model.searchInput.SetValue("synthetic")
 	model, cmd = updateModel(t, model, key(tea.KeyEnter))
@@ -2045,26 +1938,22 @@ func TestProcessingViewSelectsProfilesAndShowsRunStatusAndRendition(t *testing.T
 		},
 	}
 	backend.rendition = Rendition{Markdown: "# Synthetic rendition\n", BuildID: strings.Repeat("b", 64), ArtifactID: strings.Repeat("c", 64), SHA256: strings.Repeat("d", 64), Completeness: "degraded_provenance", Warnings: []string{"degraded_provenance"}}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 30
 	model.cursor = 1
-	model, cmd := updateModel(t, model, runeKey('P'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('P'))
 	model = runModelCommand(t, model, model.loadProcessingPlan("private", model.processingRequestID))
 	require.NotNil(t, model.processingPlan)
 	model = runModelCommand(t, model, model.loadProcessingCoverage(*model.processingPlan, model.processingRequestID))
 
-	model, cmd = updateModel(t, model, runeKey(']'))
+	model, cmd := updateModel(t, model, runeKey(']'))
 	require.NotNil(t, cmd)
 	model = runModelCommand(t, model, cmd)
 	model = runModelCommand(t, model, model.loadProcessingCoverage(*model.processingPlan, model.processingRequestID))
 	assert.Contains(t, strings.Join(model.processingLines(model.width), "\n"), "Profile: hosted (2/2)")
 	assert.Contains(t, strings.Join(model.processingLines(model.width), "\n"), "Hosted provider")
 
-	model, cmd = updateModel(t, model, runeKey('['))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('['))
 	model = runModelCommand(t, model, model.loadProcessingCoverage(*model.processingPlan, model.processingRequestID))
 	model, cmd = updateModel(t, model, runeKey('b'))
 	require.Nil(t, cmd)
@@ -2072,8 +1961,7 @@ func TestProcessingViewSelectsProfilesAndShowsRunStatusAndRendition(t *testing.T
 	require.NotNil(t, cmd)
 	model = runModelCommand(t, model, cmd)
 	model = runModelCommand(t, model, model.loadProcessingStatus(model.processingJob.ID, model.processingRequestID))
-	model, cmd = updateModel(t, model, runeKey('R'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('R'))
 	content := strings.Join(model.processingLines(model.width), "\n")
 	assert.Contains(t, content, "Processing status: completed · published")
 	assert.Contains(t, content, "Sanitized Markdown rendition")
@@ -2087,12 +1975,9 @@ func TestProcessingRunExposesDurableJobBeforeBlockedTerminalStatus(t *testing.T)
 		backend := newFakeBackend()
 		terminalRelease := make(chan struct{})
 		backend.processingTerminalRelease = terminalRelease
-		model, err := New(t.Context(), backend)
-		require.NoError(t, err)
-		model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+		model := openRoot(t, backend)
 		model.cursor = 1
-		model, cmd := updateModel(t, model, runeKey('P'))
-		model = runModelCommand(t, model, cmd)
+		model = updateAndRun(t, model, runeKey('P'))
 		model = runModelCommand(t, model, model.loadProcessingPlan("private", model.processingRequestID))
 		require.NotNil(t, model.processingPlan)
 
@@ -2127,12 +2012,9 @@ func TestClosingProcessingViewCancelsBlockedTerminalStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		backend := newFakeBackend()
 		backend.processingTerminalRelease = make(chan struct{})
-		model, err := New(t.Context(), backend)
-		require.NoError(t, err)
-		model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+		model := openRoot(t, backend)
 		model.cursor = 1
-		model, cmd := updateModel(t, model, runeKey('P'))
-		model = runModelCommand(t, model, cmd)
+		model = updateAndRun(t, model, runeKey('P'))
 		model = runModelCommand(t, model, model.loadProcessingPlan("private", model.processingRequestID))
 		require.NotNil(t, model.processingPlan)
 
@@ -2159,16 +2041,13 @@ func TestProcessingBuildRequiresExplicitConsentConfirmation(t *testing.T) {
 	backend.plan.Flow = []api.ProcessingFlowHop{{
 		Capability: "embedding", ProviderID: "hosted-embed", TrustBoundary: "hosted_provider", InputClasses: []string{"original_file"},
 	}}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height, model.cursor = 100, 30, 1
-	model, cmd := updateModel(t, model, runeKey('P'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('P'))
 	model = runModelCommand(t, model, model.loadProcessingPlan("hosted", model.processingRequestID))
 	model = runModelCommand(t, model, model.loadProcessingCoverage(*model.processingPlan, model.processingRequestID))
 
-	model, cmd = updateModel(t, model, runeKey('b'))
+	model, cmd := updateModel(t, model, runeKey('b'))
 	require.Nil(t, cmd, "initial build keypress must not start a provider operation")
 	assert.Empty(t, backend.processingStarts)
 	assert.Contains(t, model.View().Content, "Confirm processing consent")
@@ -2182,8 +2061,7 @@ func TestProcessingBuildRequiresExplicitConsentConfirmation(t *testing.T) {
 
 func TestProcessingConsentFitsStandardTerminal(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 80, 24
 	model.processingConfirmation = &backend.plan
 	content := model.View().Content
@@ -2196,9 +2074,7 @@ func TestProcessingConsentFitsStandardTerminal(t *testing.T) {
 
 func TestProcessingBuildConsentConfirmationCancelsWithoutStarting(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 	model, cmd := updateModel(t, model, runeKey('P'))
 	model = runModelCommand(t, model, cmd)
@@ -2216,9 +2092,7 @@ func TestProcessingBuildConsentConfirmationCancelsWithoutStarting(t *testing.T) 
 
 func TestProcessingBuildConsentConfirmationStartsOnlyAfterEnter(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 	model, cmd := updateModel(t, model, runeKey('P'))
 	model = runModelCommand(t, model, cmd)
@@ -2240,9 +2114,7 @@ func TestProcessingBuildWithActiveConsentStartsWithoutConfirmation(t *testing.T)
 	backend := newFakeBackend()
 	backend.plan.ConsentRequired = false
 	backend.plan.ConsentState = "active"
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 	model, cmd := updateModel(t, model, runeKey('P'))
 	model = runModelCommand(t, model, cmd)
@@ -2259,9 +2131,7 @@ func TestProcessingBuildWithActiveConsentStartsWithoutConfirmation(t *testing.T)
 
 func TestProcessingRefreshInvalidatesInFlightSearch(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 	model, cmd := updateModel(t, model, runeKey('P'))
 	model = runModelCommand(t, model, cmd)
@@ -2293,9 +2163,7 @@ func TestProcessingProfileSwitchInvalidatesSearchState(t *testing.T) {
 	backend.profiles = append(backend.profiles, api.ProcessingProfileSummary{
 		Name: "hosted", Fingerprint: strings.Repeat("c", 64), EmbeddingBindings: []string{"direct-file"},
 	})
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 	model, cmd := updateModel(t, model, runeKey('P'))
 	model = runModelCommand(t, model, cmd)
@@ -2323,9 +2191,7 @@ func TestProcessingProfileSwitchInvalidatesSearchState(t *testing.T) {
 
 func TestProcessingRefreshReloadsExistingJobStatus(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 	model, cmd := updateModel(t, model, runeKey('P'))
 	model = runModelCommand(t, model, cmd)
@@ -2353,17 +2219,14 @@ func TestProcessingViewScrollsToBoundedSearchResults(t *testing.T) {
 		ActualMode: "lexical", Coverage: api.DocumentSearchCoverage{State: "complete"},
 		Results: []api.DocumentSearchResult{{Rank: 1, Path: "/README.txt", Excerpt: "Synthetic retained evidence", Evidence: []api.DocumentEvidenceReference{{Kind: "lexical_segment"}}}},
 	}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 12
 	model.cursor = 1
-	model, cmd := updateModel(t, model, runeKey('P'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('P'))
 	model = runModelCommand(t, model, model.loadProcessingPlan("private", model.processingRequestID))
 	require.NotNil(t, model.processingPlan)
 	model = runModelCommand(t, model, model.loadProcessingCoverage(*model.processingPlan, model.processingRequestID))
-	model, cmd = updateModel(t, model, runeKey('/'))
+	model, cmd := updateModel(t, model, runeKey('/'))
 	require.NotNil(t, cmd)
 	model.searchInput.SetValue("synthetic")
 	model, cmd = updateModel(t, model, key(tea.KeyEnter))
@@ -2376,12 +2239,9 @@ func TestProcessingViewScrollsToBoundedSearchResults(t *testing.T) {
 
 func TestProcessingSearchRestoresDocumentSearchPromptOnClose(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
-	model, cmd := updateModel(t, model, runeKey('P'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('P'))
 	model = runModelCommand(t, model, model.loadProcessingPlan("private", model.processingRequestID))
 	model, _ = updateModel(t, model, runeKey('/'))
 	model, _ = updateModel(t, model, key(tea.KeyEscape))
@@ -2391,9 +2251,7 @@ func TestProcessingSearchRestoresDocumentSearchPromptOnClose(t *testing.T) {
 }
 
 func TestClosingDetailInvalidatesDelayedTags(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, newFakeBackend())
 	model.cursor = 1
 
 	model, delayed := updateModel(t, model, key(tea.KeyEnter))
@@ -2410,9 +2268,7 @@ func TestClosingDetailInvalidatesDelayedTags(t *testing.T) {
 
 func TestDetailSnapshotSurvivesDelayedRefresh(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 
 	model, delayedTags := updateModel(t, model, key(tea.KeyEnter))
@@ -2446,9 +2302,7 @@ func TestDetailSnapshotSurvivesDelayedRefresh(t *testing.T) {
 
 func TestDetailRejectsTagsAfterNodeRevisionChanges(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.cursor = 1
 
 	model, delayedTags := updateModel(t, model, key(tea.KeyEnter))
@@ -2466,9 +2320,7 @@ func TestDetailRejectsTagsAfterNodeRevisionChanges(t *testing.T) {
 
 func TestJobsViewShowsLifecycleAndCompleteFailure(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 14
 
 	model, cmd := updateModel(t, model, runeKey('J'))
@@ -2495,8 +2347,7 @@ func TestJobsViewShowsLifecycleAndCompleteFailure(t *testing.T) {
 	backend.jobs[1].Status = "failed"
 	backend.jobs[1].FinishedAt = "2026-07-22T11:05:00Z"
 	backend.jobs[1].Error = "source is temporarily unavailable; check the configured inbox path"
-	model, cmd = updateModel(t, model, runeKey('r'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('r'))
 	model, _ = updateModel(t, model, key(tea.KeyEnter))
 	assert.True(t, model.jobDetail)
 	detail = strings.Join(model.jobDetailLines(model.width), "\n")
@@ -2511,8 +2362,7 @@ func TestJobsViewShowsLifecycleAndCompleteFailure(t *testing.T) {
 }
 
 func TestClosingJobsInvalidatesDelayedLoad(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 
 	model, delayed := updateModel(t, model, runeKey('J'))
 	require.NotNil(t, delayed)
@@ -2528,9 +2378,7 @@ func TestClosingJobsInvalidatesDelayedLoad(t *testing.T) {
 
 func TestOperationsViewShowsStorageAndRecoveryPoints(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
-	model = runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+	model := openRoot(t, backend)
 	model.width, model.height = 100, 20
 
 	model, cmd := updateModel(t, model, runeKey('O'))
@@ -2554,8 +2402,7 @@ func TestOperationsViewShowsStorageAndRecoveryPoints(t *testing.T) {
 
 func TestOperationsStorageRendersWhileBackupsAreLoading(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 20
 
 	model, _ = updateModel(t, model, runeKey('O'))
@@ -2574,8 +2421,7 @@ func TestOperationsStorageRendersWhileBackupsAreLoading(t *testing.T) {
 
 func TestOperationsEndReachesLastLineWithNotice(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.width, model.height = 100, 10
 	model.notice = "Trash changes applied"
 
@@ -2592,8 +2438,7 @@ func TestOperationsEndReachesLastLineWithNotice(t *testing.T) {
 }
 
 func TestClosingOperationsInvalidatesDelayedLoad(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 
 	model, delayed := updateModel(t, model, runeKey('O'))
 	require.NotNil(t, delayed)
@@ -2609,14 +2454,13 @@ func TestClosingOperationsInvalidatesDelayedLoad(t *testing.T) {
 }
 
 func TestHelpAndSpinnerAreVisible(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.width, model.height = 80, 20
 
 	model, _ = updateModel(t, model, runeKey('?'))
 	assert.True(t, model.helpOpen)
 	assert.Contains(t, model.View().Content, "Keyboard shortcuts")
-	assert.Contains(t, model.View().Content, "Press any key to close")
+	assert.Contains(t, model.View().Content, "other keys close")
 	for line := range strings.SplitSeq(model.View().Content, "\n") {
 		assert.LessOrEqual(t, lipgloss.Width(line), model.width)
 	}
@@ -2631,8 +2475,7 @@ func TestHelpAndSpinnerAreVisible(t *testing.T) {
 }
 
 func TestChromeAdaptsWithoutDroppingPrimaryContext(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.width, model.height = 32, 12
 	model.directory = newFakeBackend().nodes["/"]
 	model.rows = []row{{node: api.Node{ID: 2, Kind: "dir", Name: "docs"}, path: "/docs"}}
@@ -2669,8 +2512,7 @@ func TestFitHintsDropsLowestPriorityFirst(t *testing.T) {
 
 func TestModelIgnoresStaleLoadsAndShowsCurrentErrors(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.requestID = 4
 	stale, _ := updateModel(t, model, directoryLoadedMsg{
 		requestID: 3, directory: backend.nodes["/"], page: backend.children[1],
@@ -2687,8 +2529,7 @@ func TestModelIgnoresStaleLoadsAndShowsCurrentErrors(t *testing.T) {
 
 func TestViewEscapesTerminalTextAndFitsResponsiveLayouts(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	bad := api.Node{
 		ID: 9, Kind: "file", Name: "bad\n\x1b[31m.txt", Revision: 1,
 		CurrentVersionID: "33333333-3333-4333-8333-333333333333",
@@ -2722,6 +2563,159 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 100, Height: 20}} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), size)
+			model, _ = updateModel(t, model, runeKey('?'))
+			shown := func() string { return ansi.Strip(model.View().Content) }
+			top := shown()
+			assert.Regexp(t, "Keyboard shortcuts +\x1b\\[m", model.View().Content, "title padding keeps the dialog background")
+			border := func(screen string) string {
+				_, rest, _ := strings.Cut(screen, "╭")
+				edge, _, _ := strings.Cut(rest, "╮")
+				return edge
+			}
+			assert.Contains(t, top, "↑/↓ 1-")
+			assert.NotContains(t, top, "Open this help")
+
+			var seen strings.Builder
+			seen.WriteString(top)
+			for range len(model.helpLines()) {
+				model, _ = updateModel(t, model, key(tea.KeyDown))
+				require.True(t, model.helpOpen)
+				assert.Contains(t, shown(), "Keyboard shortcuts")
+				assert.Equal(t, border(top), border(shown()), "dialog keeps its width")
+				seen.WriteString(shown())
+			}
+			for _, row := range []string{
+				"J              Inspect daemon background jobs",
+				"O              Inspect storage and backups",
+				"K              Browse load-file packages",
+				"Tab            Cycle the search mode",
+				"Ctrl+R         Toggle search reranking when available",
+				"v              Reverse the sort direction",
+				"?              Open this help",
+				"q              Quit",
+			} {
+				assert.Contains(t, seen.String(), row)
+			}
+
+			bottom := shown()
+			for _, code := range []rune{tea.KeyHome, tea.KeyEnd} {
+				model, _ = updateModel(t, model, key(code))
+			}
+			assert.Equal(t, bottom, shown())
+			model, _ = updateModel(t, model, key(tea.KeyPgUp))
+			assert.NotEqual(t, bottom, shown())
+			model, _ = updateModel(t, model, key(tea.KeyHome))
+			assert.Equal(t, top, shown())
+			model, _ = updateModel(t, model, key(tea.KeyPgDown))
+			assert.NotEqual(t, top, shown())
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			require.False(t, model.helpOpen)
+			model, _ = updateModel(t, model, runeKey('?'))
+			assert.Equal(t, top, shown(), "reopened help starts at the top")
+		})
+	}
+}
+
+func TestHelpDialogFitsTinyTerminals(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{
+		{Width: 80, Height: 5}, {Width: 80, Height: 6}, {Width: 80, Height: 7},
+		{Width: 80, Height: 8}, {Width: 40, Height: 8},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), size)
+			model, _ = updateModel(t, model, runeKey('?'))
+			screen := ansi.Strip(model.View().Content)
+			assert.Len(t, strings.Split(screen, "\n"), size.Height)
+			assert.Contains(t, screen, "╭")
+			assert.Contains(t, screen, "╰")
+			assert.Contains(t, screen, model.helpLines()[2][:12], "first shortcut row")
+			// Five rows leave one line in the dialog, which goes to the shortcut.
+			assert.Equal(t, size.Height > 5, strings.Contains(screen, "↑/↓ 1-1/"))
+			assert.Equal(t, size.Height > 5, strings.Contains(screen, "other keys close"))
+		})
+	}
+}
+
+func TestScrolledHelpKeepsLastSentence(t *testing.T) {
+	for _, tt := range []struct {
+		name, sentence string
+		open           func(*Model)
+	}{
+		{"packages", "Loading a page replaces the current rows.", func(m *Model) { m.packagesOpen = true }},
+		{"operations", "remain deliberate CLI or API operations.", func(m *Model) { m.operationsOpen = true }},
+		{"processing", "Revoke all processing consent in the web app or API.", func(m *Model) { m.processingOpen = true }},
+		{"trash", "Permanent deletion is not available here.", func(m *Model) { m.trashOpen = true }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
+			tt.open(&model)
+			model.helpOpen = true
+			var seen strings.Builder
+			seen.WriteString(ansi.Strip(model.View().Content))
+			for range len(model.helpLines()) {
+				model, _ = updateModel(t, model, key(tea.KeyDown))
+				seen.WriteString(ansi.Strip(model.View().Content))
+			}
+			assert.Contains(t, seen.String(), tt.sentence)
+		})
+	}
+}
+
+func TestHelpRowsFitTheDialog(t *testing.T) {
+	for name, model := range map[string]Model{
+		"documents":      {},
+		"packages":       {packagesOpen: true},
+		"operations":     {operationsOpen: true},
+		"processing":     {processingOpen: true},
+		"trash":          {trashOpen: true},
+		"jobs":           {jobsOpen: true},
+		"job detail":     {jobsOpen: true, jobDetail: true},
+		"history":        {historyOpen: true},
+		"history detail": {historyDetail: true},
+	} {
+		for _, line := range model.helpLines() {
+			assert.LessOrEqual(t, lipgloss.Width(line), 54, "%s: %s", name, line)
+		}
+	}
+}
+
+func TestHelpSurvivesResizeAfterScrolling(t *testing.T) {
+	model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
+	model, _ = updateModel(t, model, runeKey('?'))
+	model, _ = updateModel(t, model, key(tea.KeyEnd))
+	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 40})
+	assert.Zero(t, model.helpOffset)
+	screen := ansi.Strip(model.View().Content)
+	assert.Contains(t, screen, "Move through documents")
+	assert.Contains(t, screen, "Find similar documents in listed files")
+	assert.Contains(t, screen, "Press any key to close")
+}
+
+// newTestModel returns a model that has not loaded anything yet.
+func newTestModel(t *testing.T, backend Backend) Model {
+	t.Helper()
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	return model
+}
+
+// loadRoot delivers the initial listing of the vault root to model.
+func loadRoot(t *testing.T, model Model) Model {
+	t.Helper()
+	return runModelCommand(t, model, model.loadDirectory(0, navigationInitial, model.requestID))
+}
+
+// openRoot returns a model that shows the loaded vault root.
+func openRoot(t *testing.T, backend Backend) Model {
+	t.Helper()
+	return loadRoot(t, newTestModel(t, backend))
+}
+
 func updateModel(t *testing.T, model Model, msg tea.Msg) (Model, tea.Cmd) {
 	t.Helper()
 	next, cmd := model.Update(msg)
@@ -2734,6 +2728,13 @@ func runModelCommand(t *testing.T, model Model, cmd tea.Cmd) Model {
 	t.Helper()
 	require.NotNil(t, cmd)
 	return firstModel(t, model, cmd())
+}
+
+// updateAndRun delivers msg and then the results of the command it returns.
+func updateAndRun(t *testing.T, model Model, msg tea.Msg) Model {
+	t.Helper()
+	next, cmd := updateModel(t, model, msg)
+	return runModelCommand(t, next, cmd)
 }
 
 func firstModel(t *testing.T, model Model, msg tea.Msg) Model {
@@ -2790,8 +2791,7 @@ func TestScreenReportingFollowsNavigationAndIgnoresPolling(t *testing.T) {
 	backend := newFakeBackend()
 	retryAt := time.Now().Add(time.Minute)
 	backend.screenErr = &ScreenRetryError{Err: errors.New("synthetic telemetry rejection"), At: retryAt}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model = runModelCommand(t, model, model.Init())
 	expectedScreens := []string{"browse"}
 	assert.Equal(t, expectedScreens, backend.screens)
@@ -2824,8 +2824,7 @@ func TestScreenReportingFollowsNavigationAndIgnoresPolling(t *testing.T) {
 	expectedScreens = append(expectedScreens, "help")
 	assert.Equal(t, expectedScreens, backend.screens)
 	assert.Contains(t, model.render(), "help")
-	model, cmd = updateModel(t, model, key(tea.KeyEscape))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, key(tea.KeyEscape))
 	expectedScreens = append(expectedScreens, "browse")
 	assert.Equal(t, expectedScreens, backend.screens)
 	model.reportedDay = "2000-01-01"
@@ -2833,8 +2832,7 @@ func TestScreenReportingFollowsNavigationAndIgnoresPolling(t *testing.T) {
 	assert.Equal(t, expectedScreens, backend.screens)
 	backend.screenErr = errors.New("synthetic telemetry rejection")
 	beforeRetry := time.Now()
-	model, cmd = updateModel(t, model, runeKey('s'))
-	model = runModelCommand(t, model, cmd)
+	model = updateAndRun(t, model, runeKey('s'))
 	assert.WithinRange(t, model.screenRetryAt, beforeRetry.Add(ScreenRetryDelay), time.Now().Add(ScreenRetryDelay))
 	assert.Equal(t, append(expectedScreens, "browse"), backend.screens)
 }
@@ -2868,8 +2866,7 @@ func TestVisibleScreensAreAllowlisted(t *testing.T) {
 
 func TestEnterOpenReportsDocumentOpened(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.rows = []row{{node: backend.nodes["/README.txt"]}}
 	model, command := updateModel(t, model, key(tea.KeyEnter))
 	runModelCommand(t, model, command)
@@ -2881,16 +2878,13 @@ func TestProfileDiscoveryPreservesPendingSearchAction(t *testing.T) {
 		t.Run(fmt.Sprint("pending=", pending), func(t *testing.T) {
 			backend := newFakeBackend()
 			backend.naturalSearch.ActualMode = "hybrid"
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.searching = true
 			model.searchInput.SetValue("report")
 			model, _ = updateModel(t, model, key(tea.KeyEnter))
 			oldReply := model.loadSearch("report", model.requestID)()
 			if !pending {
-				var cmd tea.Cmd
-				model, cmd = updateModel(t, model, oldReply)
-				model = runModelCommand(t, model, cmd)
+				model = updateAndRun(t, model, oldReply)
 				assert.Equal(t, []actionCall{{event: "search_run", searchType: "text"}}, backend.actions)
 				backend.actions = nil
 			}
@@ -2943,8 +2937,7 @@ func TestSearchActionReportsSubmissionsAndKeepsRerunsSilent(t *testing.T) {
 				return out
 			}
 			runs := func() []actionCall { return only("search_run") }
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.naturalMode = tc.mode
 			model.naturalProfiles = backend.profiles
 			model.searching = true
@@ -3010,8 +3003,7 @@ func TestSearchActionReportsSubmissionsAndKeepsRerunsSilent(t *testing.T) {
 
 func TestSimilarSearchReportsRunEmptyAndFailureOnlyForCurrentResults(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.processingOpen = true
 	model.processingRequestID = 5
 	model.processingSimilarID = 2
@@ -3040,8 +3032,7 @@ func TestSimilarSearchReportsRunEmptyAndFailureOnlyForCurrentResults(t *testing.
 
 func TestEmptyArmedSearchReportsRunAndEmpty(t *testing.T) {
 	backend := newFakeBackend()
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.requestID = 7
 	model.reportSearchID = 7
 	msg := searchLoadedMsg{requestID: 7, query: "missing"}
@@ -3059,8 +3050,7 @@ func TestEmptyArmedSearchReportsRunAndEmpty(t *testing.T) {
 func TestNaturalSearchFallbackPreservesRequestedModeAndProfileOnEmptyMiss(t *testing.T) {
 	backend := newFakeBackend()
 	backend.search = api.SearchReport{}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.naturalProfiles = backend.profiles
 	model.naturalMode = naturalHybrid
 	model.searching = true
@@ -3097,8 +3087,7 @@ func TestProcessingSearchReportsOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := newFakeBackend()
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.processingOpen = true
 			model.processingRequestID, model.processingSearchID = 5, 2
 			_, cmd := updateModel(t, model, processingSearchLoadedMsg{
@@ -3112,4 +3101,64 @@ func TestProcessingSearchReportsOutcome(t *testing.T) {
 
 func (f *fakeBackend) RecordMiss(_ context.Context, receipt api.MissLogRequest) {
 	f.misses = append(f.misses, receipt)
+}
+
+func TestEscapeClearsSearchTextBeforeClosingTheField(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		open   func(*testing.T, *fakeBackend) Model
+		isOpen func(Model) bool
+	}{
+		{
+			name: "vault search",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model, _ := updateModel(t, openRoot(t, backend), runeKey('/'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.searching },
+		},
+		{
+			name: "document search",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model := openRoot(t, backend)
+				model.processingOpen, model.processingPlan = true, &backend.plan
+				model, _ = updateModel(t, model, runeKey('/'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.processingSearching },
+		},
+		{
+			name: "package label lookup",
+			open: func(t *testing.T, backend *fakeBackend) Model {
+				t.Helper()
+				model := openRoot(t, backend)
+				model.packagesOpen = true
+				model.packages = []api.PackageSummary{{PackageID: "11111111-1111-4111-8111-111111111111"}}
+				model, _ = updateModel(t, model, runeKey('l'))
+				return model
+			},
+			isOpen: func(m Model) bool { return m.packageLabelSearching },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := tc.open(t, newFakeBackend())
+			model.width, model.height = 120, 24
+			require.True(t, tc.isOpen(model))
+			for _, letter := range "harbor" {
+				model, _ = updateModel(t, model, runeKey(letter))
+			}
+			require.Equal(t, "harbor", model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc clear")
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			assert.True(t, tc.isOpen(model), "the first Esc keeps the field open")
+			assert.Empty(t, model.searchInput.Value())
+			assert.Contains(t, model.renderFooter(), "esc cancel")
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			assert.False(t, tc.isOpen(model), "the second Esc closes the field")
+		})
+	}
 }

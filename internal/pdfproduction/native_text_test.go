@@ -16,6 +16,33 @@ import (
 	"go.kenn.io/docbank/internal/redactiontest"
 )
 
+func TestNativeImagesEqualRGBASubimages(t *testing.T) {
+	bounds := image.Rect(2, 31, 6, 34)
+	left, ok := image.NewRGBA(image.Rect(0, 0, 8, 35)).SubImage(bounds).(*image.RGBA)
+	require.True(t, ok)
+	right, ok := image.NewRGBA(image.Rect(1, 30, 10, 35)).SubImage(bounds).(*image.RGBA)
+	require.True(t, ok)
+	left.Pix[left.PixOffset(bounds.Max.X, bounds.Min.Y)] = 1
+
+	equal, err := nativeImagesEqual(t.Context(), left, right)
+	require.NoError(t, err)
+	require.True(t, equal)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = nativeImagesEqual(ctx, left, right)
+	require.ErrorIs(t, err, context.Canceled)
+
+	last := right.PixOffset(bounds.Max.X-1, bounds.Max.Y-1)
+	for _, channel := range []int{0, 3} {
+		right.Pix[last+channel] = 1
+		equal, err = nativeImagesEqual(t.Context(), left, right)
+		require.NoError(t, err)
+		require.False(t, equal)
+		right.Pix[last+channel] = 0
+	}
+}
+
 func TestNativeVisibilityAmbiguityStopsOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -38,10 +65,8 @@ func buildNativeTextPDF(tb testing.TB, count int) ([]byte, document.PageSource, 
 		SHA256: hashBytes(data), Size: int64(len(data))}
 	frames := make([]document.PageFrameV1, count)
 	for index := range frames {
-		var err error
-		frames[index], err = document.NewPDFPageFrame(source, index+1,
+		frames[index] = mustPageFrame(tb, source, index+1,
 			[4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(tb, err)
 	}
 	return data, source, frames
 }

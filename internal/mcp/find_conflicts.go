@@ -11,12 +11,12 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 var findConflictsTool = toolDefinition{
 	name: "find_conflicts", title: "Find differing figures",
-	description: "Compare money, percentages, and durations in whole source sentences located by lexical search excerpts with otherwise identical sentence text. Returns disagreements as leads to inspect, with source dates and evidence IDs. Skips ambiguous or incomplete sentences and name-only evidence; never chooses a winner.",
+	description: "Compare figures in matching sentences found by lexical search. Requires a profile and one scope; omit mode; limit 1–20. Skips ambiguous, incomplete, and name-only evidence. Check compared, truncated, and quoted sources; modified_at is catalog time. Conflicts are leads. See docbank_skills search.",
 	schemas:     findConflictsSchemas,
 }
 
@@ -127,7 +127,7 @@ func sourceText(ctx context.Context, c *daemonconn.Connection, hit api.DocumentS
 			return string(body)
 		}
 	}
-	if !store.SupportsTextExtractionMIME(summary.MediaType) {
+	if !processingstore.SupportsTextExtractionMIME(summary.MediaType) {
 		return ""
 	}
 	stream, err := c.VersionContent(ctx, hit.ContentVersionID)

@@ -3,7 +3,6 @@ package api_test
 import (
 	"bufio"
 	"context"
-	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func readPhotoChangeData(t *testing.T, reader *bufio.Scanner, body io.Closer) string {
@@ -52,7 +51,7 @@ func TestPhotoEventsReachLockedStream(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	scanner := bufio.NewScanner(response.Body)
-	_, err = s.SetPhotoAssetExcluded(store.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, true)
+	_, err = s.SetPhotoAssetExcluded(photostore.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 	require.JSONEq(t, `{}`, readPhotoChangeData(t, scanner, response.Body))
 }
@@ -91,9 +90,7 @@ func TestPhotoEventsStreamLimitAndShutdown(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.StatusCode)
 		}
 		response, body := get(t, ts, "/api/v1/photos/events", nil)
-		require.Equal(t, http.StatusTooManyRequests, response.StatusCode, body)
-		var problem api.Error
-		require.NoError(t, json.Unmarshal([]byte(body), &problem))
+		problem := decodeReply[api.Error](t, http.StatusTooManyRequests, response, body)
 		require.Equal(t, "photo_event_stream_limit", problem.Code)
 		// A disconnected client frees its slot once its handler returns.
 		disconnect()

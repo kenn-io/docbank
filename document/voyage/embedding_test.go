@@ -27,7 +27,6 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/document/voyage"
-	"go.kenn.io/docbank/document/voyage/voyagetest"
 )
 
 type embeddingSecrets map[string]string
@@ -274,8 +273,7 @@ func TestEmbeddingProviderBoundsRequestBytesAndRefusesRedirect(t *testing.T) {
 
 func TestDirectFileProfileRemainsCapabilityAttestedExportOnly(t *testing.T) {
 	policy := testPolicy(t)
-	manifest, err := voyagetest.SyntheticManifest(policy)
-	require.NoError(t, err)
+	manifest := mustManifest(t, policy)
 	profile := voyageDirectFileProfile(t, policy, manifest)
 	provider, err := newVoyageEmbeddingTestProvider(t, profile, embeddingSecrets{"credential:voyage": "secret"}, embeddingResolver{address: netip.MustParseAddr("192.0.2.1")})
 	require.NoError(t, err)
@@ -370,8 +368,7 @@ func TestDirectFileEmbeddingHonorsRequestBound(t *testing.T) {
 	for _, mutateManifest := range []bool{false, true} {
 		t.Run(fmt.Sprintf("mutate_manifest_%t", mutateManifest), func(t *testing.T) {
 			policy := testPolicy(t)
-			manifest, err := voyagetest.SyntheticManifest(policy)
-			require.NoError(t, err)
+			manifest := mustManifest(t, policy)
 			profile := voyageDirectFileProfile(t, policy, manifest)
 			profile.MaxRequestBytes = 1
 			profile.MaxRetries = 1
@@ -406,8 +403,7 @@ func (upload *embeddingUpload) Close() error                                { up
 
 func TestDirectFileEmbeddingBoundsCredentialResolution(t *testing.T) {
 	policy := testPolicy(t)
-	manifest, err := voyagetest.SyntheticManifest(policy)
-	require.NoError(t, err)
+	manifest := mustManifest(t, policy)
 	profile := voyageDirectFileProfile(t, policy, manifest)
 	profile.RequestTimeout = time.Second
 	profile = refingerprintVoyageProfile(t, profile)
@@ -439,12 +435,11 @@ func TestDirectFileEmbeddingValidatesNormalization(t *testing.T) {
 	for _, scale := range []float32{1, 2} {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			policy := testPolicy(t)
-			manifest, err := voyagetest.SyntheticManifest(policy)
-			require.NoError(t, err)
+			manifest := mustManifest(t, policy)
 			profile := voyageDirectFileProfile(t, policy, manifest)
 			provider, err := voyage.NewEmbeddingProvider(profile, embeddingSecrets{"credential:voyage": "synthetic-secret"}, failingEmbeddingResolver{})
 			require.NoError(t, err)
-			voyage.SetEmbeddingTestTransport(provider, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			voyage.SetEmbeddingTestTransport(provider, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				response := httptest.NewRecorder()
 				writeVectors(t, response, [][]float32{unitVector(0, scale)}, 1)
 				return response.Result(), nil
@@ -486,17 +481,15 @@ func TestDirectFileEmbeddingRejectsOversizedUploadBeforeReading(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			mediaPolicy := media.DefaultPolicy()
 			mediaPolicy.MaxBytes = int64(len(data))
-			policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: mediaPolicy})
-			require.NoError(t, err)
-			manifest, err := voyagetest.SyntheticManifest(policy)
-			require.NoError(t, err)
+			policy := mustPolicy(t, voyage.PolicyConfig{Media: mediaPolicy})
+			manifest := mustManifest(t, policy)
 			profile := voyageDirectFileProfile(t, policy, manifest)
 			profile.MaxRequestBytes = test.requestBytes
 			profile = refingerprintVoyageProfile(t, profile)
 			provider, err := voyage.NewEmbeddingProvider(profile, embeddingSecrets{"credential:voyage": "synthetic-secret"}, failingEmbeddingResolver{})
 			require.NoError(t, err)
 			requests := 0
-			voyage.SetEmbeddingTestTransport(provider, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			voyage.SetEmbeddingTestTransport(provider, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests++
 				response := httptest.NewRecorder()
 				vectors := make([][]float32, test.count)
@@ -542,10 +535,8 @@ func TestDirectFileEmbeddingRejectsOversizedUploadBeforeReading(t *testing.T) {
 }
 
 func TestDirectFileEmbeddingUsesEffectivePolicyLimits(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 2, MaxRequestBytes: 4096, MaxResponseBytes: 16 << 10})
-	require.NoError(t, err)
-	manifest, err := voyagetest.SyntheticManifest(policy)
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 2, MaxRequestBytes: 4096, MaxResponseBytes: 16 << 10})
+	manifest := mustManifest(t, policy)
 	exact := voyageDirectFileProfile(t, policy, manifest)
 	exact.MaxBatchItems, exact.MaxRequestBytes, exact.MaxResponseBytes = 2, 4096, 16<<10
 	exact = refingerprintVoyageProfile(t, exact)
@@ -560,7 +551,7 @@ func TestDirectFileEmbeddingUsesEffectivePolicyLimits(t *testing.T) {
 			provider, err := voyage.NewEmbeddingProvider(profile, embeddingSecrets{"credential:voyage": "synthetic-secret"}, failingEmbeddingResolver{})
 			require.NoError(t, err)
 			requests := 0
-			voyage.SetEmbeddingTestTransport(provider, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			voyage.SetEmbeddingTestTransport(provider, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests++
 				response := httptest.NewRecorder()
 				writeVectors(t, response, [][]float32{unitVector(0, 1)}, 1)

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"io"
 	"math"
 	"mime"
@@ -24,7 +26,6 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -107,15 +108,15 @@ func validateDocumentSourceFenceRequest(
 	if filters.TagID != "" && !validUUIDv4(filters.TagID) {
 		return api.DocumentSourceFenceResolveRequest{}, errors.New("tag ID is invalid")
 	}
-	if err := store.ValidateSearchDirectoryScope(filters.UnderNodeID, filters.UnderPath); err != nil {
+	if err := querystore.ValidateSearchDirectoryScope(filters.UnderNodeID, filters.UnderPath); err != nil {
 		return api.DocumentSourceFenceResolveRequest{}, err
 	}
 	var err error
-	filters.MIMEType, err = store.NormalizeSearchMIMEType(filters.MIMEType)
+	filters.MIMEType, err = querystore.NormalizeSearchMIMEType(filters.MIMEType)
 	if err != nil {
 		return api.DocumentSourceFenceResolveRequest{}, err
 	}
-	filters.ModifiedSince, filters.ModifiedBefore, err = store.NormalizeSearchTimeBounds(
+	filters.ModifiedSince, filters.ModifiedBefore, err = querystore.NormalizeSearchTimeBounds(
 		filters.ModifiedSince, filters.ModifiedBefore)
 	if err != nil {
 		return api.DocumentSourceFenceResolveRequest{}, err
@@ -303,6 +304,10 @@ func (stream *ProcessingEventStream) Next() (api.ProcessingJobEvent, error) {
 	switch event.Status.State {
 	case "failed", "abandoned", "operator_required":
 		cause := codeToTypedErr[event.Status.FailureCode]
+		if event.Status.FailureCharacterLimit > 0 {
+			cause = fmt.Errorf("%w; %s; then plan and build again",
+				processingstore.ErrRenditionJobTerminal, processing.CharacterLimitMessage(event.Status.FailureCharacters, event.Status.FailureCharacterLimit))
+		}
 		if cause == nil {
 			cause = fmt.Errorf("document processing %s: %s", event.Status.State, event.Status.FailureCode)
 		}
@@ -559,7 +564,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		case "skipped":
 			if report.Reranking.Cause != "" || report.Reranking.ProfileID != "" ||
 				report.Reranking.CandidateCount != 0 ||
-				len(report.Results) != 0 || slices.Contains(report.Degradations, "reranking_degraded") {
+				slices.Contains(report.Degradations, "reranking_degraded") {
 				return errors.New("skipped reranking receipt is malformed")
 			}
 		case "degraded":
@@ -609,6 +614,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 	seenSemanticRanks := make(map[int]struct{}, len(report.Results))
 	// A scoped request names no vault, so every result must share the first result's vault.
 	vaultUID := request.Fence.VaultUID
+	hasNameMatch := false
 	for index, result := range report.Results {
 		if request.Scope != nil && index == 0 {
 			vaultUID = result.VaultUID
@@ -652,6 +658,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		}
 		seenEvidence := make(map[string]struct{}, len(result.Evidence))
 		for evidenceIndex, evidence := range result.Evidence {
+			hasNameMatch = hasNameMatch || evidence.Kind == "node_name"
 			encoded, err := json.Marshal(evidence)
 			if err != nil {
 				return err
@@ -664,6 +671,10 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 				return fmt.Errorf("result %d evidence %d: %w", index, evidenceIndex, err)
 			}
 		}
+	}
+	// Validity ordering and truncation can move local matches out of the returned page.
+	if report.Reranking != nil && report.Reranking.Outcome == "skipped" && !report.Truncated && len(report.Results) > 0 && !hasNameMatch {
+		return errors.New("skipped reranking receipt has only eligible candidates")
 	}
 	return nil
 }

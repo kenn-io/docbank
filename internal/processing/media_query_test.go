@@ -10,18 +10,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestMediaStatusSeparatesLatestAttemptFromSuccessfulCoverage(t *testing.T) {
 	t.Parallel()
 	f := newMediaStateFixture(t)
 	fixture, service := f.publicationFixture, f.service
-	retained, err := service.SubmitSuppliedMedia(t.Context(), f.suppliedRequest(uuid.New().String(), nil))
-	require.NoError(t, err)
-	status, err := service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	retained := mustSubmitSuppliedMedia(t, service, f.suppliedRequest(uuid.New().String(), nil))
+	status := mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, retained.OperationID, status.OperationID)
 	require.Equal(t, "succeeded", status.OperationState)
 	secondOccurrence, err := service.DeclareMediaOccurrence(t.Context(), uuid.New().String(),
@@ -29,21 +27,20 @@ func TestMediaStatusSeparatesLatestAttemptFromSuccessfulCoverage(t *testing.T) {
 	require.NoError(t, err)
 	importInput := func(occurrenceID, text string) string {
 		t.Helper()
-		input, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
+		input := mustImportRecordingArtifact(t, service, MediaArtifactRequest{
 			OperationID: uuid.New().String(), SourceID: retained.SourceID, OccurrenceID: occurrenceID,
 			Kind: "transcript", Filename: "call.txt", MediaType: "text/plain",
 			SHA256: processingHash(text), ByteLength: int64(len(text)), Content: strings.NewReader(text),
 		})
-		require.NoError(t, err)
 		return input.SuppliedInputID
 	}
 	firstInput := importInput(retained.OccurrenceID, "first synthetic transcript")
 	secondInput := importInput(secondOccurrence.OccurrenceID, "second synthetic transcript")
-	queue := func(operationID, inputID, jobID string) store.MediaPublicationReceipt {
+	queue := func(operationID, inputID, jobID string) processingstore.MediaPublicationReceipt {
 		t.Helper()
-		op := store.MediaOperation{ID: operationID, Principal: service.principal,
+		op := processingstore.MediaOperation{ID: operationID, Principal: service.principal,
 			Verb: "retry_media", SourceID: retained.SourceID, RequestSHA256: processingHash(inputID)}
-		receipt := store.MediaPublicationReceipt{VaultUID: retained.VaultUID, SourceID: retained.SourceID,
+		receipt := processingstore.MediaPublicationReceipt{VaultUID: retained.VaultUID, SourceID: retained.SourceID,
 			SourceVersionID: retained.SourceVersionID, ContentVersionID: retained.ContentVersionID,
 			OccurrenceID: retained.OccurrenceID, OperationID: op.ID, OperationState: "queued",
 			CoverageState: "pending", ProcessingProfile: "speech", SuppliedInputID: inputID,
@@ -56,14 +53,13 @@ func TestMediaStatusSeparatesLatestAttemptFromSuccessfulCoverage(t *testing.T) {
 		}
 		return receipt
 	}
-	check := func(t *testing.T, attempt store.MediaPublicationReceipt, state, coverage string) {
+	check := func(t *testing.T, attempt processingstore.MediaPublicationReceipt, state, coverage string) {
 		t.Helper()
 		projection, err := fixture.catalog.MediaSource(t.Context(), service.principal, retained.SourceID)
 		require.NoError(t, err)
 		require.NotEmpty(t, projection.ProcessingReceipts)
 		assert.Equal(t, attempt.OperationID, projection.ProcessingReceipts[0].OperationID)
-		status, err := service.MediaStatus(t.Context(), retained.SourceID)
-		require.NoError(t, err)
+		status := mustMediaStatus(t, service, retained.SourceID)
 		assert.Equal(t, attempt.OperationID, status.OperationID)
 		assert.Equal(t, state, status.OperationState)
 		assert.Equal(t, attempt.JobID, status.JobID)
@@ -100,10 +96,9 @@ func TestMediaCursorRejectsAnotherPrincipal(t *testing.T) {
 	var key [32]byte
 	key[0] = 4
 	newService := func(principal string) *Service {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 			Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: principal,
 			MediaTokenKey: key})
-		require.NoError(t, err)
 		return service
 	}
 	owner := newService("operator:owner")
@@ -124,16 +119,13 @@ func TestMediaRevocationAcrossOperations(t *testing.T) {
 			OriginID: "synthetic", Provider: "synthetic",
 			ReferencePrefixes: []string{"https://recordings.invalid/"},
 		}}}
-	owner, err := NewService(t.Context(), config)
-	require.NoError(t, err)
+	owner := mustService(t, config)
 	config.Principal = "operator:other"
-	other, err := NewService(t.Context(), config)
-	require.NoError(t, err)
-	retained, err := owner.SubmitRemoteRecording(t.Context(), RemoteRecordingRequest{
+	other := mustService(t, config)
+	retained := mustSubmitRecording(t, owner, RemoteRecordingRequest{
 		OperationID: uuid.New().String(), ReferenceURL: "https://recordings.invalid/call",
 		Occurrence: MediaOccurrenceInput{Ref: "call", Revision: "1"},
 	})
-	require.NoError(t, err)
 
 	var first MediaReceipt
 	for _, phase := range []string{"visible", "revoked"} {
@@ -142,9 +134,9 @@ func TestMediaRevocationAcrossOperations(t *testing.T) {
 			service        *Service
 			wantErr        error
 		}{
-			{"wrong revision", "2", owner, store.ErrMediaOccurrenceConflict},
-			{"another principal", "1", other, store.ErrNotFound},
-			{"another principal wrong revision", "2", other, store.ErrNotFound},
+			{"wrong revision", "2", owner, processingstore.ErrMediaOccurrenceConflict},
+			{"another principal", "1", other, corestore.ErrNotFound},
+			{"another principal wrong revision", "2", other, corestore.ErrNotFound},
 		} {
 			t.Run(phase+"/"+check.name, func(t *testing.T) {
 				_, err := check.service.RevokeMediaOccurrence(t.Context(), uuid.New().String(),
@@ -176,17 +168,15 @@ func TestMediaRevocationAcrossOperations(t *testing.T) {
 func TestMediaListPagesByIDAcrossChanges(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
-	owner, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	owner := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: "operator:pages",
 		MediaTokenKey: [32]byte{2}, MediaOrigins: map[string]MediaOriginPolicy{"synthetic": {
 			OriginID: "synthetic", Provider: "synthetic", ReferencePrefixes: []string{"https://recordings.invalid/"},
 		}}})
-	require.NoError(t, err)
-	retained, err := owner.SubmitRemoteRecording(t.Context(), RemoteRecordingRequest{
+	retained := mustSubmitRecording(t, owner, RemoteRecordingRequest{
 		OperationID: uuid.New().String(), ReferenceURL: "https://recordings.invalid/pages",
 		Occurrence: MediaOccurrenceInput{Ref: "page-0", Revision: "1"},
 	})
-	require.NoError(t, err)
 	visible := map[string]bool{retained.OccurrenceID: true}
 	declare := func(ref string) string {
 		receipt, err := owner.DeclareMediaOccurrence(t.Context(), uuid.New().String(), retained.SourceID,

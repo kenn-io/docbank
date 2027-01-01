@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"golang.org/x/sys/unix"
 )
 
@@ -50,6 +50,30 @@ func actionTerminal(t *testing.T) *os.File {
 	return terminal
 }
 
+// A hosted connection goes to another service, which must not learn how this
+// computer is used. The same command in a terminal reports the local vault.
+func TestUsageReportsLeaveOutHostedVaults(t *testing.T) {
+	withoutTimeLimit(t, &actionReportContext)
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	c, requests := hostedDaemon(t, []map[string]string{{"id": testHostedVault, "name": "Studio documents"}}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"status":"queued"}`)
+	})
+	hosted, err := (&vaultFlags{provider: "work"}).choose(t.Context(), c)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	cmd.SetOut(actionTerminal(t))
+	cmd.SetContext(t.Context())
+
+	reportSearch(cmd, hosted, "lexical", true, false)
+	reportAction(cmd, hosted, "document_opened", "", "", false)
+	assert.Empty(t, *requests)
+
+	reportAction(cmd, c, "document_opened", "", "", false)
+	assert.Equal(t, []string{"POST /api/daemon/telemetry/events"}, *requests)
+}
+
 func TestCLICompletedSearchAndContentActions(t *testing.T) {
 	withoutTimeLimit(t, &actionReportContext)
 	t.Setenv("CLAUDECODE", "")
@@ -67,7 +91,7 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 	badDigest := false
 	var concurrentDestination string
 	var hits []api.SearchHit
-	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v1/miss-log":
 			w.WriteHeader(http.StatusNoContent)
@@ -77,14 +101,14 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 			events <- string(body)
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = io.WriteString(w, `{"status":"queued"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/vault":
+			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: "22222222-2222-4222-8222-222222222222"}))
 		case fail:
 			http.Error(w, "synthetic failure", http.StatusInternalServerError)
 		case r.URL.Path == "/api/v1/ingest":
 			assert.NoError(t, json.MarshalWrite(w, api.IngestReport{Added: added, Failed: failedItems}))
 		case r.URL.Path == "/api/v1/processing/profiles":
 			assert.NoError(t, json.MarshalWrite(w, []api.ProcessingProfileSummary{{Name: "private", EmbeddingBindings: []string{"semantic"}}}))
-		case r.URL.Path == "/api/v1/vault":
-			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: "22222222-2222-4222-8222-222222222222"}))
 		case r.URL.Path == "/api/v1/search/similar":
 			assert.NoError(t, json.MarshalWrite(w, api.DocumentSimilarReport{State: "ready", Source: api.DocumentSimilarSource{NodeID: 42, ContentVersionID: version}, BindingID: "semantic", Coverage: api.DocumentSearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}}))
 		case r.URL.Path == "/api/v1/search":
@@ -251,7 +275,7 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 		kind = "dir"
 		defer func() { kind = "file" }()
 		err := execute(false, true, []string{"cat", "id:42"})
-		require.ErrorIs(t, err, store.ErrNotFile)
+		require.ErrorIs(t, err, corestore.ErrNotFile)
 		require.Len(t, events, 1)
 		assert.JSONEq(t, fmt.Sprintf(shown, "open"), <-events)
 	})

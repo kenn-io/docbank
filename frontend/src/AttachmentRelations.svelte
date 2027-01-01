@@ -142,18 +142,26 @@
             ? relation.filename || "Unnamed attachment"
             : (names[relation.parent.node_id] ?? "Document")}
           <li>
-            {#if target}<button type="button" onclick={() => onopen(target)}>{name}</button
-              >{:else}<span class="unavailable">{name}</span><span>{relation.outcome}</span>{/if}
+            {#if target}
+              <button type="button" onclick={() => onopen(target)}>
+                {name}
+              </button>
+            {:else}
+              <span class="unavailable">{name}</span><span>
+                {relation.outcome}
+              </span>
+            {/if}
           </li>
         {/each}
       </ul>
       {#if page.next && error === null}
-        {#if page.items.length >= relationDisplayLimit}<p role="status">
-            Showing the first {relationDisplayLimit}.
-          </p>
-        {:else}<Button size="sm" surface="soft" disabled={loading} onclick={() => void loadMore()}
-            >Show more</Button
-          >{/if}
+        {#if page.items.length >= relationDisplayLimit}
+          <p role="status">Showing the first {relationDisplayLimit}.</p>
+        {:else}
+          <Button size="sm" surface="soft" disabled={loading} onclick={() => void loadMore()}>
+            Show more
+          </Button>
+        {/if}
       {/if}
     {/if}
     {#if error !== null}
@@ -163,13 +171,16 @@
             ? "Couldn't load attachments"
             : "Couldn't load the document this file is attached to"}{#if error}: {error}{/if}
         </p>
-        {#if retryable}<Button
+        {#if retryable}
+          <Button
             size="sm"
             surface="soft"
             disabled={loading}
             onclick={() => (page ? void loadMore(false) : void load(undefined, false))}
-            >Try again</Button
-          >{/if}
+          >
+            Try again
+          </Button>
+        {/if}
       </div>
     {/if}
   </section>

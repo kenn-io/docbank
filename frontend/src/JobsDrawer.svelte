@@ -194,8 +194,9 @@
       ariaLabel={`${control.paused ? "Resume" : "Pause"} ${lane.title}`}
       disabled={updating.has(lane.lane)}
       onclick={() => void setControl(control, !control.paused, control.concurrency)}
-      >{control.paused ? "Resume" : "Pause"}</Button
     >
+      {control.paused ? "Resume" : "Pause"}
+    </Button>
   {/if}
 {/snippet}
 
@@ -207,29 +208,34 @@
       size="sm"
       ariaLabel={`Cancel ${title} ${member.operation_id}`}
       disabled={cancelling.has(member.operation_id!)}
-      onclick={() => void cancelJob(member)}>Cancel</Button
+      onclick={() => void cancelJob(member)}
     >
+      Cancel
+    </Button>
   {/if}
 {/snippet}
 
 {#snippet processingStatus(status: WatchProcessingStatus)}
   <p class="operation processing">
-    {#if status.media_family}{status.media_family.replaceAll("_", " ")}:
+    {#if status.media_family}
+      {status.media_family.replaceAll("_", " ")}:
     {/if}
     {#if status.error}
       {status.media_family ? "" : "Processing profile: "}{status.profile}. {status.error}
     {:else if status.consent_state === "active"}
       {status.media_family ? "" : "Processing profile: "}{status.profile}
     {:else}
-      {status.media_family ? "waiting" : "Waiting"} on consent for {status.profile} ({status.consent_state})
+      {status.media_family ? "waiting" : "Waiting"} on consent for {status.profile} ({
+        status.consent_state
+      })
     {/if}
   </p>
 {/snippet}
 
 {#snippet laneStateText(state: string)}
-  <span class="state" data-state={state} data-kit-tone={state === "Paused" ? "warning" : undefined}
-    >{state}</span
-  >
+  <span class="state" data-state={state} data-kit-tone={state === "Paused" ? "warning" : undefined}>
+    {state}
+  </span>
 {/snippet}
 
 <DrawerShell title="Running now" closeLabel="Close background jobs" {onclose}>
@@ -295,8 +301,22 @@
                 </div>
               </div>
             {/if}
-            {#each lane.members.filter((member) => member.busy || member.status === "queued" || member.status === "failed" || member.error) as member (member.name)}
-              {#if member.error || member.total_bytes || member.checkout_results || (member.kind && member.kind !== lane.lane) || lane.members.filter((member) => member.can_cancel).length > 1}
+            {#each
+              lane.members.filter(
+                (member) =>
+                  member.busy ||
+                  member.status === "queued" ||
+                  member.status === "failed" ||
+                  member.error,
+              ) as member (member.name)
+            }
+              {#if
+                member.error ||
+                member.total_bytes ||
+                member.checkout_results ||
+                (member.kind && member.kind !== lane.lane) ||
+                lane.members.filter((member) => member.can_cancel).length > 1
+              }
                 <div class="operation">
                   {#if member.operation_id}
                     <div class="operation-row">
@@ -307,18 +327,17 @@
                         <code>{member.operation_id}</code>
                       {/if}
                       {#if member.total_bytes}
-                        <span
-                          >Verified {formatBytes(member.processed_bytes ?? 0)} of {formatBytes(
-                            member.total_bytes,
-                          )}</span
-                        >
+                        <span>
+                          Verified {formatBytes(member.processed_bytes ?? 0)} of
+                          {formatBytes(member.total_bytes)}
+                        </span>
                       {/if}
                       {#if member.checkout_results}
-                        <span
-                          >{Object.entries(member.checkout_results)
+                        <span>
+                          {Object.entries(member.checkout_results)
                             .map(([state, count]) => `${count} ${state}`)
-                            .join(", ")}</span
-                        >
+                            .join(", ")}
+                        </span>
                       {/if}
                       {#if lane.members.filter((member) => member.can_cancel).length > 1}
                         {@render cancellation(member, lane.title)}
@@ -334,13 +353,15 @@
       </div>
       {#if lanes.length > 0}
         <Table bare unsorted aria-label="All workers" class="workers">
-          <thead
-            ><tr
-              ><th scope="col">Worker</th><th scope="col">Status</th><th scope="col"
-                ><span class="kit-sr-only">Controls</span></th
-              ></tr
-            ></thead
-          >
+          <thead>
+            <tr>
+              <th scope="col">Worker</th>
+              <th scope="col">Status</th>
+              <th scope="col">
+                <span class="kit-sr-only">Controls</span>
+              </th>
+            </tr>
+          </thead>
           <tbody>
             {#each lanes as lane (lane.key)}
               {@const processing = lane.members.find((item) => item.processing)?.processing}
@@ -348,11 +369,14 @@
                 lane.members.find((item) => item.processing_routes?.length)?.processing_routes ??
                 []}
               {@const watch = lane.members.find((item) => item.tags?.length)}
+              {@const tagShown = lane.members.some((member) =>
+                member.error?.includes(watch?.tag_error ?? ""),
+              )}
               {@const hasControls =
                 !lane.visible && (lane.control || lane.members.some((member) => member.can_cancel))}
               <tr>
-                <th scope="row"
-                  >{lane.title}
+                <th scope="row">
+                  {lane.title}
                   {#if lane.description}<span class="muted">{lane.description}</span>{/if}
                   {#if processing}
                     {@render processingStatus(processing)}
@@ -363,13 +387,14 @@
                   {#if watch}
                     <p class="operation processing">
                       Tags: {watch.tags?.join(", ")}
-                      {#if watch.tag_error}
-                        ({watch.tag_error}){/if}
+                      {#if watch.tag_error && !tagShown}
+                        ({watch.tag_error})
+                      {/if}
                     </p>
                   {/if}
                 </th>
-                <td colspan={hasControls ? 1 : 2}
-                  >{@render laneStateText(laneState(lane))}
+                <td colspan={hasControls ? 1 : 2}>
+                  {@render laneStateText(laneState(lane))}
                   {#if !lane.visible}
                     {#each lane.members.filter((member) => member.error) as member (member.name)}
                       <p class="error">{member.error}</p>
@@ -380,7 +405,9 @@
                   <td class="actions">
                     <div class="controls">
                       {@render laneControls(lane)}
-                      {#each lane.members.filter((member) => member.can_cancel) as member (member.name)}
+                      {#each
+                        lane.members.filter((member) => member.can_cancel) as member (member.name)
+                      }
                         {@render cancellation(member, lane.title)}
                       {/each}
                     </div>

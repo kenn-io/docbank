@@ -25,9 +25,7 @@ import (
 
 func newHTTPServiceVault(t *testing.T) *docbank.Vault {
 	t.Helper()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 	return vault
 }
 

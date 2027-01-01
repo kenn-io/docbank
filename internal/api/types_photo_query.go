@@ -7,7 +7,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 // PhotoBrowseRequest carries strict QueryV1 JSON and live-page options.
@@ -25,7 +26,7 @@ type PhotoBrowseRequest struct {
 }
 
 func (PhotoBrowseRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["page_size"].Maximum = new(float64(store.MaxPhotoMapPageSize))
+	schema.Properties["page_size"].Maximum = new(float64(querystore.MaxPhotoMapPageSize))
 	return schema
 }
 
@@ -120,7 +121,7 @@ type PhotoSearchStatus struct {
 	CoverageIncomplete bool   `json:"coverage_incomplete,omitempty"`
 }
 
-func fromStorePhotoSearchStatus(ranking *store.PhotoRanking) PhotoSearchStatus {
+func fromStorePhotoSearchStatus(ranking *photostore.PhotoRanking) PhotoSearchStatus {
 	if ranking == nil {
 		return PhotoSearchStatus{}
 	}
@@ -194,8 +195,8 @@ type PhotoTimeline struct {
 	Facets       []PhotoCaptureDayFacet     `json:"facets" minItems:"1" maxItems:"1"`
 }
 
-func fromStorePhotoTimeline(projection store.SnapshotProjection) (PhotoTimeline, error) {
-	wire, err := fromStoreWorkspacePage(store.SnapshotPage{SnapshotProjection: projection})
+func fromStorePhotoTimeline(projection querystore.SnapshotProjection) (PhotoTimeline, error) {
+	wire, err := fromStoreWorkspacePage(querystore.SnapshotPage{SnapshotProjection: projection})
 	if err != nil {
 		return PhotoTimeline{}, err
 	}

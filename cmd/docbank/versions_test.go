@@ -14,8 +14,7 @@ import (
 func TestVersionsShowIncludesAuxiliaryMD5(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "versioned.txt", "versioned content")
-	_, err := runCLI(t, "add", source, "--dest", "/archive")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/archive")
 
 	c, err := daemonconn.Ensure(context.Background())
 	require.NoError(t, err)
@@ -24,8 +23,7 @@ func TestVersionsShowIncludesAuxiliaryMD5(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, node.MD5)
 
-	out, err := runCLI(t, "versions", "show", node.CurrentVersionID)
-	require.NoError(t, err, out)
+	out := mustCLI(t, "versions", "show", node.CurrentVersionID)
 	assert.Contains(t, out, "Blob:           "+node.BlobHash)
 	assert.Contains(t, out, "MD5:            "+node.MD5)
 }

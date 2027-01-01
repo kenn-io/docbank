@@ -295,9 +295,23 @@ func TestUndeclaredSlashDateOnlyAcceptsAnUnambiguousOrder(t *testing.T) {
 	require.Len(t, diagnostics, 1)
 	assert.Equal(t, "package_mapping_ambiguous", diagnostics[0].Code)
 
-	unambiguous, diagnostics := ParseTimeClaim("13/04/2026", p)
-	require.Empty(t, diagnostics)
-	assert.Equal(t, "2026-04-13", unambiguous.DateValue)
+	for _, tc := range []struct{ format, raw, want string }{
+		{"", "13/04/2026", "2026-04-13"},
+		{"", "1/15/2024", "2024-01-15"},
+		{"", "01/15/2024 3:30 PM", "2024-01-15T15:30"},
+		{"", "2024-01-15 12:05:09am", "2024-01-15T00:05:09"},
+		{"", "2024-01-15 12 PM", "2024-01-15T12"},
+		{"MM/DD/YYYY", "3/4/2024", "2024-03-04"},
+		{"DD/MM/YYYY", "3/4/2024 9:15", "2024-04-03T09:15"},
+		{"", "3/4/2024", ""},
+		{"", "1/15/2024 13:00 PM", ""},
+		{"", "1/15/2024 3", ""},
+	} {
+		p.DateFormat = tc.format
+		claim, diagnostics := ParseTimeClaim(tc.raw, p)
+		assert.Equal(t, tc.want, claim.DateValue, tc.raw)
+		assert.Equal(t, tc.want == "", Blocking(diagnostics), tc.raw)
+	}
 }
 
 func TestDeclaredDateFormatIsAuthoritative(t *testing.T) {

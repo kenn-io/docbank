@@ -10,7 +10,12 @@
   } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { canonicalQuery, parseQuery, type Query } from "./query.js";
-  import { previewQuery, querySelection, type QueryPreview } from "./queryPreview.js";
+  import {
+    previewQuery,
+    queryErrorCodes,
+    querySelection,
+    type QueryPreview,
+  } from "./queryPreview.js";
   import type { ProcessingProfileSummary } from "./generated/docbank.js";
   import type { SnapshotOptions } from "./snapshots.js";
 
@@ -20,7 +25,9 @@
     showExpression?: boolean;
     profiles?: ProcessingProfileSummary[];
     ondirty?: (dirty: boolean, state: { invalid: boolean; options: SnapshotOptions }) => void;
-    oncancel: () => void;
+    /** The query differs from the one in use, so there is something to discard. */
+    changed?: boolean;
+    ondiscard: () => void;
     query: Query;
     profile?: string;
     initialPageSize?: 50 | 100 | 250;
@@ -38,7 +45,8 @@
     showExpression = false,
     profiles = [],
     ondirty,
-    oncancel,
+    changed = false,
+    ondiscard,
     query,
     profile = "",
     initialPageSize = 100,
@@ -81,13 +89,6 @@
     ...[...new Set([...profiles.map((item) => item.name), ...(profile ? [profile] : [])])]
       .sort()
       .map((name) => ({ value: name, label: name })),
-  ]);
-  // Server validation codes whose 400/422 body may carry an expression byte span.
-  const positionedErrorCodes = new Set([
-    "invalid_query",
-    "invalid_date",
-    "invalid_timezone",
-    "date_not_in_zone",
   ]);
   const directionOptions: SelectDropdownOption[] = [
     { value: "asc", label: "Ascending" },
@@ -174,7 +175,7 @@
             return;
           }
           failure = cause instanceof Error ? cause.message : String(cause);
-          if (cause instanceof APIError && positionedErrorCodes.has(cause.code))
+          if (cause instanceof APIError && queryErrorCodes.has(cause.code))
             position = cause.position;
         })
         .finally(() => {
@@ -232,9 +233,9 @@
     invalidate();
     onclose();
   }
-  function cancel() {
+  function discard() {
     invalidate();
-    oncancel();
+    ondiscard();
   }
   function focusError() {
     if (!selection || !expression) return;
@@ -259,9 +260,9 @@
     <div class="query-bar">
       {#if showExpression}
         <div class="field">
-          <label for="query-expression"
-            >{draft.syntax === "advanced" ? "Query syntax" : "Plain words"}</label
-          >
+          <label for="query-expression">
+            {draft.syntax === "advanced" ? "Query syntax" : "Plain words"}
+          </label>
           <textarea
             id="query-expression"
             bind:this={expression}
@@ -273,34 +274,40 @@
             oninput={(event) => {
               draft = { ...draft, text: event.currentTarget.value };
               validate(true);
-            }}></textarea>
-          {#if expressionError}<p id="query-expression-error" class="error" role="alert">
+            }}
+          ></textarea>
+          {#if expressionError}
+            <p id="query-expression-error" class="error" role="alert">
               {expressionError}
-            </p>{/if}
+            </p>
+          {/if}
           {#if selection}<Button size="sm" onclick={focusError}>Focus query error</Button>{/if}
-          {#if draft.syntax === "advanced"}<Disclosure
-              variant="plain"
-              class="syntax-help"
-              title="Syntax help"
-            >
+          {#if draft.syntax === "advanced"}
+            <Disclosure variant="plain" class="syntax-help" title="Syntax help">
               <p>Phrases, AND, OR, NOT, parentheses, suffix *, and NEAR/5.</p>
               <code>name:manual OR collection:archive</code>
               <p>
                 PDF evidence: <code>pdf_embedded_file_count_min:1 OR pdf_has_javascript:true</code>.
               </p>
+              <p>
+                Documents: <code>id:12 OR id:13</code>. Each <code>id:</code> takes one node ID or
+                the current version’s lowercase UUIDv4.
+              </p>
               <p>References: <code>tag:</code>, <code>collection:</code>, <code>saved:</code>.</p>
               <p>
                 People by role: <code>author:</code>, <code>from:</code>, <code>to:</code>,
                 <code>cc:</code>, <code>custodian:</code>, <code>participant:</code>,
-                <code>organizer:</code>, <code>attendee:</code>, and <code>person:</code> for any role.
+                <code>organizer:</code>, <code>attendee:</code>, and <code>person:</code> for any
+                role.
               </p>
               <code>between:("Mara Okonkwo-Fell", "Ines Albarrán")</code>
-              <p>
-                <code>mentions:</code> searches the text for a person's names.
-              </p>
-            </Disclosure>{/if}
+              <p><code>mentions:</code> searches the text for a person's names.</p>
+            </Disclosure>
+          {/if}
         </div>
-      {:else if expressionError}<p class="error" role="alert">{expressionError}</p>{/if}
+      {:else if expressionError}
+        <p class="error" role="alert">{expressionError}</p>
+      {/if}
       <div class="fields">
         <div class="field">
           <span class="field-label">Sort by</span>
@@ -332,9 +339,11 @@
               }}
             />
           </div>
-          {#if executionError}<p class="error" role="alert">
+          {#if executionError}
+            <p class="error" role="alert">
               {executionError}
-            </p>{/if}
+            </p>
+          {/if}
         </div>
         <div class="field">
           <span class="field-label">Documents per page</span>
@@ -375,7 +384,8 @@
               oninput={(event) => {
                 facets = event.currentTarget.value;
                 validate(true);
-              }}></textarea>
+              }}
+            ></textarea>
             {#if filtersError}<p class="error" role="alert">{filtersError}</p>{/if}
           </div>
           {#if profileError}<p class="error" role="alert">{profileError}</p>{/if}
@@ -385,18 +395,23 @@
     </div>
     {#snippet footer()}
       <div class="validation" aria-live="polite">
-        {#if pending}<span role="status" aria-label="Checking query"><Spinner size={14} /></span>
-        {:else if preview}<span role="status" aria-label="Query valid" class="kit-sr-only"
-          ></span>{/if}
+        {#if pending}
+          <span role="status" aria-label="Checking query"><Spinner size={14} /></span>
+        {:else if preview}
+          <span role="status" aria-label="Query valid" class="kit-sr-only"></span>
+        {/if}
       </div>
-      <Button onclick={cancel}>Cancel</Button>
+      {#if changed}<Button onclick={discard}>Discard</Button>{/if}
+      <Button onclick={close}>Cancel</Button>
       <Button disabled={schemaError !== "" || profileError !== ""} onclick={onsave}>Save…</Button>
       <Button
         tone="info"
         surface="solid"
         disabled={schemaError !== "" || profileError !== "" || executionError !== ""}
-        onclick={run}>Search</Button
+        onclick={run}
       >
+        Search
+      </Button>
     {/snippet}
   </Modal>
 {/if}

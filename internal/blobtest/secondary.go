@@ -7,15 +7,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
 
 // Secondaries registers filesystem stores using the supplied blob backend constructors.
-func Secondaries(t *testing.T, metadata *store.Store, root string, ensure func(string) error, open func(string, *packstore.Ownership) (*packstore.FilesystemBackend, error), names ...string) ([]store.BlobStore, map[string]config.StoreBindingConfig) {
+func Secondaries(t *testing.T, metadata *store.Store, root string, ensure func(string) error, open func(string, *packstore.Ownership) (*packstore.FilesystemBackend, error), names ...string) ([]corestore.BlobStore, map[string]config.StoreBindingConfig) {
 	t.Helper()
 	bindings := make(map[string]config.StoreBindingConfig, len(names))
-	secondaries := make([]store.BlobStore, 0, len(names))
+	secondaries := make([]corestore.BlobStore, 0, len(names))
 	for index, name := range names {
 		secondary, err := metadata.PrepareSecondaryBlobStore(name, "filesystem", name)
 		require.NoError(t, err)

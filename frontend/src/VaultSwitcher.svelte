@@ -8,7 +8,8 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import { Button, IconButton, Spinner } from "@kenn-io/kit-ui";
   import {
-    providerHostLabel,
+    serviceName,
+    servicePlace,
     type HostedBlockingProblem,
     type HostedVaultRoute,
     type ProviderDiscoveryState,
@@ -64,7 +65,7 @@
   const currentSubtitle = $derived(
     activeHosted
       ? activeProvider
-        ? providerHostLabel(activeProvider.origin)
+        ? servicePlace(serviceName(activeProvider), activeProvider.origin)
         : activeHosted.provider
       : "Local vault",
   );
@@ -149,15 +150,17 @@
 
           {#each providers as provider (provider.name)}
             {@const state = discoveries[provider.name]}
+            {@const service = serviceName(provider)}
+            {@const place = servicePlace(service, provider.origin)}
             <div class="provider-section">
               <div class="provider-header">
                 <div class="provider-heading">
-                  <span class="provider-name">{provider.name}</span>
-                  <span class="provider-host">{providerHostLabel(provider.origin)}</span>
+                  <span class="provider-name">{service}</span>
+                  {#if place !== service}<span class="provider-host">{place}</span>{/if}
                 </div>
                 <IconButton
                   size="sm"
-                  ariaLabel={`Refresh vaults for ${provider.name}`}
+                  ariaLabel={`Refresh vaults for ${service}`}
                   title="Refresh vaults"
                   disabled={Boolean(state?.loading)}
                   onclick={() => ondiscover(provider.name, true)}
@@ -173,17 +176,17 @@
                 </div>
               {:else if state.code === "sign_in_required"}
                 <div class="provider-status provider-action" role="status">
-                  <span>Sign in to {provider.name}</span>
-                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}
-                    >Retry</Button
-                  >
+                  <span>Sign in to {service}</span>
+                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}>
+                    Retry
+                  </Button>
                 </div>
               {:else if state.error}
                 <div class="provider-status provider-action" role="alert">
                   <span>{state.error}</span>
-                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}
-                    >Retry</Button
-                  >
+                  <Button size="sm" surface="soft" onclick={() => ondiscover(provider.name, true)}>
+                    Retry
+                  </Button>
                 </div>
               {:else if state.result && !state.result.enabled}
                 <p class="provider-status">Vault storage is off</p>

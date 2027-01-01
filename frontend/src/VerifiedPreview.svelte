@@ -22,6 +22,7 @@
   } from "./selectedSource.js";
   import TabStrip from "./TabStrip.svelte";
   import VerifiedText from "./VerifiedText.svelte";
+  import ZipEntries from "./ZipEntries.svelte";
 
   type HighlightChoice = { id: string; name: string; terms: HighlightTerm[] };
   let {
@@ -253,7 +254,8 @@
   aria-label={`Verified content of ${displayedSource.name}`}
   data-source-version={displayedSource.versionID}
 >
-  {#if !ondisplay}<div class="preview-actions">
+  {#if !ondisplay}
+    <div class="preview-actions">
       <DownloadButton
         {session}
         {hosted}
@@ -262,7 +264,8 @@
         {onauthfailure}
         {onhostederror}
       />
-    </div>{/if}
+    </div>
+  {/if}
   {#if hosted}
     <div class="tab-content-frame" bind:this={tabContentFrame}>
       <div
@@ -295,9 +298,9 @@
         />
         <div class="related-actions">
           <Button size="sm" surface="soft" onclick={backRelated}>Back to previous document</Button>
-          <Button size="sm" surface="soft" onclick={() => void returnToOrigin()}
-            >Return to selected document</Button
-          >
+          <Button size="sm" surface="soft" onclick={() => void returnToOrigin()}>
+            Return to selected document
+          </Button>
         </div>
       </div>
     {:else if duplicateSource}
@@ -311,30 +314,39 @@
             { label: "SHA-256", value: duplicateSource.blobHash, copy: true, wrap: true },
           ]}
         />
-        <Button size="sm" surface="soft" onclick={closeDuplicate}
-          >Return to selected document</Button
-        >
+        <Button size="sm" surface="soft" onclick={closeDuplicate}>
+          Return to selected document
+        </Button>
       </div>
     {/if}
-    {#if !duplicateSource && !relatedSource && snapshotPosition !== undefined && snapshotTotal !== undefined}
+    {#if
+      !duplicateSource &&
+      !relatedSource &&
+      snapshotPosition !== undefined &&
+      snapshotTotal !== undefined
+    }
       <nav class="document-navigation" aria-label="Document navigation">
         <Button
           size="sm"
           surface="soft"
           disabled={!canPrevious || snapshotExpired}
-          onclick={() => void onnavigate("previous")}>Previous</Button
+          onclick={() => void onnavigate("previous")}
         >
+          Previous
+        </Button>
         <span aria-live="polite">Document {snapshotPosition + 1} of {snapshotTotal}</span>
         <Button
           size="sm"
           surface="soft"
           disabled={!canNext || snapshotExpired}
-          onclick={() => void onnavigate("next")}>Next</Button
+          onclick={() => void onnavigate("next")}
         >
+          Next
+        </Button>
       </nav>
-      {#if snapshotExpired}<p class="expired" role="status">
-          These results expired. Run the query again to continue.
-        </p>{/if}
+      {#if snapshotExpired}
+        <p class="expired" role="status">These results expired. Run the query again to continue.</p>
+      {/if}
     {/if}
     <TabStrip
       tabs={tabList}
@@ -396,8 +408,10 @@
                           size="sm"
                           surface="soft"
                           class="search-context-toggle"
-                          onclick={showSearchContextView}>Back to matches</Button
+                          onclick={showSearchContextView}
                         >
+                          Back to matches
+                        </Button>
                       </div>
                     {/if}
                     {@render originalPreview()}
@@ -459,14 +473,24 @@
 </section>
 
 {#snippet showOriginal()}
-  <Button size="sm" surface="soft" class="search-context-toggle" onclick={showOriginalView}
-    >{isEmail ? "Email" : "Original"}</Button
-  >
+  <Button size="sm" surface="soft" class="search-context-toggle" onclick={showOriginalView}>
+    {isEmail ? "Email" : "Original"}
+  </Button>
 {/snippet}
 
 {#snippet originalPreview()}
-  {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
+  {#if
+    parseMediaType(displayedSource.mimeType) === "application/pdf" ||
+    displayedSource.mimeType === "image/png"
+  }
     <PageViewer
+      {session}
+      source={displayedSource}
+      authorizationRevision={displayedRevision}
+      {onauthfailure}
+    />
+  {:else if parseMediaType(displayedSource.mimeType) === "application/zip"}
+    <ZipEntries
       {session}
       source={displayedSource}
       authorizationRevision={displayedRevision}

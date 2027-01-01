@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-07
+last_edited: 2026-12-24
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -74,6 +74,7 @@ authenticated vault principal, never from a supplied owner field.
 
 | Route | Contract |
 | --- | --- |
+| `GET /containers` | List unfinished uploads that haven't expired, newest first, with their saved chunks. |
 | `POST /containers` | Declare stable `id`, `sha256`, `size`, and `format` (`mbox` or `zip`). JSON is limited to 1 MiB. |
 | `PUT /containers/{id}/chunks/{index}` | Stream one ordered 64 MiB chunk (short final chunk allowed), declaring `X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size`. The response repeats the verified identity. |
 | `GET /containers/{id}` · `POST /containers/{id}/seal` · `DELETE /containers/{id}` | Inspect, verify the complete source and seal it, or abort an incomplete upload. Sealed sources cannot be aborted. |
@@ -103,12 +104,22 @@ browser credentials cannot register external archives or transfer explicitly
 identified EML. No mailbox endpoint accepts an arbitrary daemon-host path.
 
 Conflicting immutable declarations, changed resume settings, and changed
-targets return 409. Invalid input and capacity limits return 422, oversized
+targets return 409. A transfer whose expected revision does not match the
+target returns 412 (`stale_revision`). Invalid input and capacity limits return 422, oversized
 request bodies return 413, and unexpected server failures return 500. Preview
 samples messages, while the background job verifies all ZIP entries before
 publishing and retains their hashes for resume. For retention, capacity, and
 retry guarantees, see
 [Mailbox archives](../usage/importing.md#mailbox-archives).
+
+## Package import receipts
+
+`GET /api/v1/packages/by-id/{package_id}/receipts` lists committed rows in
+ascending `row_id` hash order, with their retained content version IDs. Set
+`limit` to 1–250 (default 100) and pass `next_after_row_id` as `after_row_id`
+to continue; the final page can be empty. An unknown package returns 404; a
+malformed cursor returns 422. Page after the import stops, or start
+over then: rows committed during an import may sort before the cursor.
 
 ## Shape
 
@@ -125,7 +136,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /nodes/{id}` | stat by id (live or trashed) | Implemented |
 | `GET /path?path=/a/b` | stat by virtual path | Implemented |
 | `GET /formats/capabilities?family=&format=&extension=` | read the running binary's per-format capability snapshot | Implemented |
-| `GET /nodes/{id}/children` | list a directory, paginated (`limit`/`offset`) | Implemented |
+| `GET /nodes/{id}/children` | list a directory, sorted (`sort`/`direction`) and paginated (`limit`/`offset`) | Implemented |
 | `GET /nodes/{id}/content` | stream document bytes with catalog identity and a computed digest trailer | Implemented |
 | `PUT /nodes/{id}/content` | replace raw content under revision, size, and digest preconditions (see [addendum](#addendum-put-nodesidcontent)) | Implemented |
 | `POST /nodes/{id}/revert` | create a new head from a prior version of the same file | Implemented |
@@ -159,6 +170,9 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `PUT /versions/{version_id}/text` | supply or replace [searchable PDF or image text](../usage/document-processing.md#supply-text-for-a-scan-or-photo) with JSON `{provider, text}` (4 MiB body limit); returns `version_id` and `attachment_id`, 404 for an unknown version, or 422 for invalid input | Implemented |
+| `GET /versions/{version_id}/zip-entries` | page through the ZIP directory for a retained version | Implemented |
+| `GET /versions/{version_id}/zip-entries/content?path=…` | stream and verify one ZIP entry | Implemented |
 | `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |
 | `GET\|POST /versions/{version_id}/email` | read or synchronously ensure canonical email metadata for one immutable version | Implemented |
 | `GET /versions/{version_id}/email/generations/{generation_id}` | read one immutable email generation attached to that version | Implemented |
@@ -182,10 +196,14 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /search/highlights` | return bounded literal highlight terms for a plain-words query using the live search analyzer | Implemented |
 | `GET\|POST\|DELETE /miss-log` · `PUT /miss-log/{id}/label` · `DELETE /miss-log/{id}` | record, list (`Cache-Control: no-store`), label, delete, or purge private empty-search receipts; browser sessions can only `POST /miss-log` (capped at 64 KiB) | Implemented |
 | `GET /processing/profiles` · `POST /processing/plans` | list executable profiles / preview one source version and its provider disclosures | Implemented |
-| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason`, `restart_required`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `POST /processing/local/enabled` | turn search by meaning on or off with `{"enabled": true}` or `{"enabled": false}`, keeping the index and any saved provider without granting consent; returns `restart_required: true`, and the change applies at the next restart | Implemented |
+| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason` (`consent_withdrawn` or `turned_off`), `restart_required`, and optional `photo_setup`: `models_starting`, `models_downloading`, or `provider_unavailable`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `POST /processing/image-reader/plans` · `POST /processing/image-reader/setup` | preview or grant consent for an app-managed image reader for photo descriptions | Implemented |
+| `POST /processing/image-reader/pdf/plans` · `POST /processing/image-reader/pdf/setup` | preview or grant separate vault-wide consent to read scanned PDF pages (first 20 pages) with the active image reader | Implemented |
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
 | `POST /processing/consent/grants` · `POST /processing/consent/revocations` | grant reviewed profile consent / revoke this operator's processing consent | Implemented |
 | `GET /renditions/{attachment_id}` · `POST /renditions/select` | stream retained sanitized Markdown by attachment or source selector | Implemented |
+| `POST /renditions/resolve` | find existing Markdown by version or hash and size | Implemented |
 | `POST /evidence/windows` | read bounded text from an exact current/live file and active rendition | Implemented |
 | `POST /text-citations/resolve` | reopen an exact quote from retained rendition text | Implemented |
 | `POST /text-citations/outline` | read headings and whole-section bounds from retained text | Implemented |
@@ -210,9 +228,9 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /trash` · `POST /trash/empty` `{run, older_than}` | list nodes, grouping photos on paginated requests / report or hard-delete eligible complete groups | Implemented |
 | `POST /gc` `{run}` · `POST /verify` | reclaim unreachable blobs / validate metadata and re-hash all blobs | Implemented |
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
-| `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run, and clients show it as idle | Implemented |
+| `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run (`checking: true` while a watcher waits to open and scan its folder), and clients show it as idle or checking | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
-| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (an optional `{"open_window": false}` body restarts without opening a browser window; a missing body or field opens one), or manage saved watched folders (backup folder, map provider, watched folders, and restart are loopback-only). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
+| `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (returns `202` with `open_window`, which says whether a browser window will open; `{"open_window": false}` in the request prevents one, and a client on another computer or behind a proxy that adds a forwarding header never gets one; with `{"when_idle": true}`, a queued or running export or load-file import returns `409` `work_running` instead), or manage saved watched folders (backup folder, map provider, and watched folders are loopback-only; any authenticated client can restart to apply pending map, folder, or search by meaning changes). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
 | `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
 | `GET\|PUT /backup/schedule` | inspect or override the scheduled interval and retention | Implemented |
 | `POST /backup/init` · `POST /backup/claim` · `POST /backup/snapshots` · `POST /backup/snapshots/stream` · `GET /backup/snapshots` | initialize or claim a repository / create with JSON or streamed progress / list snapshots | Implemented |
@@ -228,7 +246,7 @@ members. If you pass `format` or `extension`, the response also includes
 
 `family` and `format` accept at most 64 bytes, and `extension` accepts at most
 16 bytes. Pass either `format` or `extension`, not both; supplying both returns
-`422 invalid_format_query`. Pending and unknown queries return HTTP 200 with
+`422 invalid_format_query`, as does a `family` that no format row has. Pending and unknown queries return HTTP 200 with
 `lookup.match` set to `pending` or `unknown_format`. For the capability and
 state contract, see [Format coverage](format-coverage.md).
 
@@ -302,6 +320,18 @@ coverage, search, and attachment-read routes, while selector reads and
 derivative purge require the master API credential. A rendition is a derived,
 readable representation of a document.
 
+In `POST /processing/local/plans`, `/lanes`, and `/setup`, the optional
+`embedding_api_key_file` names a file on the daemon host that holds the
+embedding server's API key. The path must be absolute or start with `~/`, and
+the request must come directly from a loopback address; others get `403`
+(`loopback_only`). If the daemon can't use the file, it returns `422`
+(`validation`) with the reason. If the embedding server answers the setup
+check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
+server may require a different key, or may not allow requests from the daemon
+host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
+Setup returns the same code, with the cause, when the built-in model can't be
+downloaded or started.
+
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
 profiles are executable, which is the default configuration. Pick one of the
@@ -332,7 +362,33 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
+`rendition_source_ineligible`.
+
+A zero-byte file returns `empty_source`. Blank JSON, XML, YAML, LaTeX, and email files, and CSV files holding only line breaks, return `malformed_input`.
+
+Docbank returns `no_readable_text` and skips the rendition job for plain text, reStructuredText, source code, CSV, JSONL, and Markdown files that contain only white space. It also skips plain text, reStructuredText, source code, and CSV files when normalization removes every character.
+
+For Markdown up to 64 KiB, Docbank also skips files that leave no text after formatting, comments, empty tags, and control characters are removed. A single `text` code block keeps the spaces inside it. For larger Markdown files, inspection checks only for white space. A file containing only comments, for example, can still be queued and fail.
+
+For `office_external_reference`, a client can ask the user to approve
+processing a DOCX, PPTX, XLSX, ODT, ODS, or ODP file whose converter may contact
+external sites or read linked files. Send `allow_office_external_references: true` in the start
+request only for that run. A background worker verifies the approved
+inspection against the queued job's checksum. Later runs still require their
+own approval. Provider consent alone leaves this check in place.
+
+If Docbank can't tell whether the provider accepted an earlier upload and has
+no saved provider task, set `retry_unknown_outcome` to `true` only when a person
+asks to upload again. The provider may process the file twice. This field
+doesn't grant consent, and `consent` alone never retries the upload.
+Without `retry_unknown_outcome`, an ambiguous submission stays
+`rendition_operator_required`. An original file upload interrupted by withdrawal stays
+`rendition_failed` after consent is renewed unless the user confirms a retry
+or Docbank can resume a saved provider task. With renewed consent, Docbank can
+restart local PDF text extraction, repeat a canceled page scan, or generate
+a fresh photo description if it discarded the previous result.
+
+For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
@@ -579,13 +635,15 @@ explicit processing as described above.
 
 `POST /processing/consent/revocations` takes no body, returns `revoked_at`, and
 revokes this operator's processing grants across all profiles, including any
-watch grants. Any new grant
-must come from a reviewed plan, and revocation does not delete existing
-derivatives.
+watch grants. Withdrawal cancels active provider requests and stops further
+pages of a scan. It leaves existing derivatives in place. A restored withdrawal
+also blocks automatic grants. A new grant requires a reviewed plan.
 
 Semantic and hybrid searches require active `query_text` consent for the
 selected binding's provider disclosure. When `rerank` is true, every mode also
 requires a separate `query_text_and_excerpt` grant for the reranking provider.
+Filename-only hits stay local. Reranking can return `skipped` with results
+when none of the leading hits have eligible excerpts.
 Lexical and auto searches read retained local text without query embedding or
 query-text consent. Provider work checks consent before egress and before
 publication, and stored vectors alone do not authorize a query disclosure.
@@ -612,7 +670,8 @@ Read `state` and `failure_code` from a status response. Once accepted, work
 continues under the daemon lifecycle even if your connection closes. If the
 stream ends early, keep the first job ID and call `GET /processing/jobs/{id}`
 to read `job_id`, `state`, `phase`, `embedding_job_ids`, `completed_bindings`,
-and any `failure_code`. Job IDs are lowercase SHA-256 strings.
+`reused_rows`, `provider_calls`, and any `failure_code`. Job IDs are lowercase
+SHA-256 strings.
 
 #### Read a rendition
 
@@ -639,6 +698,31 @@ rendition, while the digest trailer covers only the returned range. Invalid or
 unsatisfiable ranges return `416 invalid_rendition_range`. For the envelope and
 body-relative navigation, see the
 [Markdown contract](document-derivatives.md#sanitized-markdown-contract).
+
+#### Resolve existing Markdown
+
+Use `POST /api/v1/renditions/resolve` to check whether compatible Markdown
+already exists for a document and, when it is ready, get the reference you need
+to read evidence windows. This route never starts work.
+
+Send `profile` with either `node_id` and `content_version_id`, or `sha256` and
+`size` in bytes. Hash lookups also accept `limit` (1 to 100, default 20) and
+`after_node_id`; those paging fields apply only to hash lookups. Non-final
+pages contain `limit` items, and `next_after_node_id` appears only when more
+items remain. Continue passing `next_after_node_id` as `after_node_id` until it
+is absent.
+
+Each returned item reports one of four states: `ready`, `processing`,
+`missing`, or `stale` (for a replaced version). A `ready` item includes the
+seven-field `reference` for evidence windows, `completeness`, and build
+`warnings` when present. Warning lists are bounded, with a final
+`warnings_truncated` entry marking an incomplete list. A `ready` state requires
+the selected version's own attachment; a later copy stays `missing` until an
+explicit `start_processing` attaches the compatible build. Embedding-only
+changes preserve compatible Markdown.
+
+Hidden and absent sources look the same, and reads of revoked media are
+refused. Check source-application access separately from the vault API key.
 
 #### Exact evidence windows
 
@@ -897,9 +981,15 @@ one-based PDF page numbers that have no text layer. Each response inspects at
 most 16 candidate builds and returns at most 8,192 page numbers; if
 `page_coverage` is `partial`, narrow the source fence to inspect more pages.
 `page_coverage_unavailable` reports evidence the daemon could not read. Text
-rendition receipts also expose `pages_without_text` for the source PDF
-independently of the selected profile, or `page_coverage: "unavailable"` when
-the daemon could not read its evidence.
+rendition receipts list PDF pages without a text layer in `pages_without_text`
+regardless of the selected profile, or report `page_coverage: "unavailable"`
+when the daemon could not read the evidence. The daemon returns the scan
+alone if it covers every typed page. Otherwise, it returns the text layer
+and includes `scanned` only if the scan adds pages. This second reading has
+its own `profile_fingerprint`, `attachment_id`, `build_id`, and `artifact`.
+When both readings are present, each `artifact.pages` lists the one-based
+page numbers of its Markdown sections in order. Keep all typed sections,
+add scanned sections only for pages without typed text, and sort by page.
 
 `POST /search` takes a JSON body and is separate from ordinary lexical
 `GET /search`:
@@ -962,18 +1052,21 @@ returns that same error. An index without an active generation returns
 selections still return `404 not_found`. Daemon protocol revision 123 requires
 these distinct errors for MCP profile selection.
 
-Optional `as_of` is a calendar date in `YYYY-MM-DD` form and defaults to today.
-The report returns the resolved `as_of`. Invalid dates return 422. Processing
-search ranks documents in force first after reranking and before applying the
-result limit. Out-of-force matches fill any remaining slots and include reasons.
-Reranking receives the candidate pool, bounded by the profile's `MaxCandidates`,
-so its receipt may count candidates omitted from the returned page. Results with
-declarations include `validity` with `state`, optional `effective_from` and
-`effective_to`, and `superseded_by` objects containing `node_id`, `path`, and
-optional `effective_from`. Only direct, live successors within the fence or
-filtered scope count. Search does not traverse replacement chains. See
-[Search by effective date](../usage/search.md#search-by-effective-date) for
-candidate bounds. This contract uses daemon protocol revision 137.
+To evaluate document standing on a specific date, pass an optional `as_of`
+calendar date in `YYYY-MM-DD` form. It defaults to today, the report echoes the
+resolved `as_of`, and invalid dates return `422`. After reranking and before
+applying the result limit, processing search ranks documents in force first;
+out-of-force matches fill any remaining slots and include reasons. Reranking
+receives the candidate pool bounded by the profile's `MaxCandidates`, so its
+receipt may count candidates omitted from the returned page.
+
+Results with declarations include a `validity` object with `state`, optional
+`effective_from` and `effective_to`, and `superseded_by` entries carrying
+`node_id`, `path`, and optional `effective_from`. Only direct, live successors
+within the fence or filtered scope count, and search does not traverse
+replacement chains. For candidate bounds, see
+[Search by effective date](../usage/search.md#search-by-effective-date). This
+contract uses daemon protocol revision 137.
 
 For exact recording attribution, add `media_sources` with up to 4,096 distinct
 objects. Omitting it keeps ordinary search, while empty arrays and `null` are
@@ -1085,7 +1178,7 @@ envelope. Common processing codes include:
 | 422 | `processing_profile_unavailable`, `foreign_vault`, `version_node_mismatch` | Profile or source identity does not match |
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
-| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required` or `provider_task_failed` |
+| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required`, `provider_task_failed`, `provider_authentication`, `unsupported_input`, `provider_rejected`, or `document_chars_exceeded`, which comes with `failure_characters` and `failure_character_limit` (a refused restart of that file carries both in the 422 body). Starting the plan again sends a failed conversion once more, except for `document_chars_exceeded`: that file is sent again only after `max_document_chars` is raised (audio and video must also fit `max_transcript_chars`) and Docbank restarted. Raising `max_transcript_chars` also [changes two fingerprints](../configuration.md#supplied-audio-transcription) |
 | 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
 | 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
@@ -1114,8 +1207,8 @@ authenticated API clients and browser sessions can call this endpoint, though
 browser requests must use POST without query parameters.
 
 The compiler preserves expression scope and separate structured filters.
-Missing references, including negative tag and collection operands, fail with
-`422 invalid_query`, and expression errors include a `position` object with
+Missing references, including excluded paths, tags, and collections, return
+`422 unknown_query_reference`. Expression errors include a `position` object with
 half-open UTF-8 byte `offset` and `end`. Backend failures stay server errors.
 
 Document date terms report their own errors. A malformed date or a date range
@@ -1477,6 +1570,8 @@ The running daemon leaves `POST /api/daemon/shutdown` out of the OpenAPI
 document it serves, though the committed `internal/api/openapi.yaml` includes
 it (operation `shutdownDaemon`). It backs `docbank daemon stop` and is not
 auth-exempt: it requires both the API key and its own shutdown token.
+With `?restart=true`, a daemon that advertises in-place restart in its runtime
+record reopens the vault after shutdown. Without it, the daemon exits.
 `POST /api/daemon/web-session` exchanges that master authority for a random
 daemon-lifetime browser token, an independent upload-proof secret, and the
 fresh loopback origin dedicated to that daemon lifetime.
@@ -1529,9 +1624,12 @@ recoverable-trash, folder-upload directory creation (`POST /api/v1/nodes`,
 directories only), storage, job, configured-backup, verified-download,
 map-tile, and usage-event workflows. They are not general API credentials.
 Browser file bytes travel over the hidden `/api/daemon/web-upload` WebSocket
-instead: the page verifies a challenge proof over the upload secret before
-sending bytes, binds the socket to one session, and verifies a fresh proof when
-replacing it. On an unconfirmed file retry, the daemon checks for an existing
+instead. A browser session can have several sockets. Each socket belongs to
+one session, and the page verifies a fresh challenge proof over the upload
+secret on each connection before sending bytes, including on reconnect.
+While a backup blocks an upload, the daemon sends `waiting` with the request ID
+every 20 seconds to renew the browser’s 60-second response deadline.
+On an unconfirmed file retry, the daemon checks for an existing
 matching upload before receiving bytes. During stored-content verification,
 `verification_progress` messages carry the request ID and the increasing
 `verified_size` read from storage, and each message renews the browser's
@@ -1550,7 +1648,7 @@ group must reference it and match the planned paths and sizes. The selection
 shares one ingest run. An optional `source_id` UUID in the plan is kept
 separately from the connection's plan ID and appears in browser provenance
 paths; omitting it creates a new source, and browser source IDs preserve
-provenance and grouping. The `GET /api/v1/photos/browser-imports` route returns an `import` summary by optional `source_id`, or the newest recorded browser import. The vault records no completion marker, so a finished import may also be offered. Recovery keeps a checkpoint's source ID. Without a checkpoint, it reuses the sole earlier import with at least one selected file at the same relative path and hash, provided no selected path has different recorded bytes; no match or multiple matches starts a fresh import. Recovery requests every file's hash and marks a group present only when every member matches the chosen import's exact path and bytes. For a checkpointed import, a selected path with different recorded bytes returns `photo_import_changed`. Recovery keeps paths under its chosen source and ignores folder-continuation records, so renamed or previously continued folders can be uploaded again; new selections retain their usual continuation behavior.
+provenance and grouping. The `GET /api/v1/photos/browser-imports` route returns an `import` summary. With a `source_id`, it returns that import whether or not it finished. Without one, it returns the newest recorded browser import only if it can confirm that import's unfinished mark exists, and otherwise omits `import`. The daemon marks an import run unfinished before saving its first group and clears that run's mark once every planned group is added, skipped, or ambiguous; a failed group leaves it unfinished. A recovery plan that finds every selected group already present starts no run and clears no mark, so the route may still return that import. If the daemon can't write the mark, it logs a warning and the import continues, but the route without a `source_id` won't return that import if it's interrupted. Finishing after a reconnect clears only the new run's mark. If a recovery without a checkpoint selects only some of the original files and its run finishes, the route stops returning the import, because the vault doesn't record which files were left out. If the remaining photos were already in the vault from an earlier import, the new run may record nothing, so the route may still return the finished import from its first run. The mark survives daemon restarts, but backups leave it out. After a restore, or for an import interrupted before upgrading to a release with these marks, only a browser that still has its checkpoint can offer the import. Recovery keeps a checkpoint's source ID. Without a checkpoint, it reuses the sole earlier import with at least one selected file at the same relative path and hash, provided no selected path has different recorded bytes; no match or multiple matches starts a fresh import. Recovery requests every file's hash and marks a group present only when every member matches the chosen import's exact path and bytes. For a checkpointed import, a selected path with different recorded bytes returns `photo_import_changed`. Recovery keeps paths under its chosen source and ignores folder-continuation records, so renamed or previously continued folders can be uploaded again; new selections retain their usual continuation behavior.
 
 Before uploading, the browser saves the source ID, destination, picker kind,
 and a versioned SHA-256 digest over the sorted complete manifest of paths,
@@ -1594,7 +1692,10 @@ content.
 `GET /nodes/{id}/children` binds the live directory projection (including its
 current canonical path) and the requested child page to one read transaction,
 so refresh clients never mix an earlier directory name with a later child
-listing.
+listing. `sort` (`name`, `type`, `size`, or `modified_at`) and `direction`
+(`asc` or `desc`) order the whole directory before `limit` and `offset` apply.
+Directories come before files, and ties order by name, then ID. The default is
+names A to Z.
 
 IDs are canonical everywhere: every response carries them, and mutating
 endpoints address nodes by ID so a rename cannot strand a concurrent client's
@@ -1671,8 +1772,8 @@ pagination can be added later without breaking a top-level array contract. A
 browser session can call this GET only without `repo`, confining the web app to
 the daemon's configured repository. Backup mutations and arbitrary server-path
 selection still require the master API authority. Because explicit `repo`
-values and every restore name daemon-host paths, they also require a loopback
-peer; non-loopback clients get `403` (`loopback_only`) and can create, list,
+values and every restore name daemon-host paths, they also require a direct
+loopback request; other clients get `403` (`loopback_only`) and can create, list,
 and verify snapshots only in the configured repository.
 
 Explicit repository paths are paths on the server's filesystem and must be
@@ -1922,7 +2023,7 @@ people and 40,000 photos, and 50,000 people, 10,000 mail contacts, and
 The assertion index occupies 201.8 MiB on the mail-heavy fixture, and an
 existing vault builds it once on its first open after upgrade. To measure the
 standard cases, run
-`CGO_ENABLED=1 go test -tags fts5 ./internal/store -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
+`CGO_ENABLED=1 go test -tags fts5 ./internal/peoplestore -run '^$' -bench 'BenchmarkPeopleRecentAtVaultScale/(3000|50000)' -benchtime=3x -count=1`.
 
 Browser rename and merge apply the same visibility rule to the canonical person
 inside the write transaction. A person the browser cannot list, such as a
@@ -1967,7 +2068,12 @@ person IDs and include saved `depicted` links with action `assert` as well as
 suppressed links still referenced by a face; check `action` before treating a
 person as depicted. Each assertion includes its ID, canonical `person_id`,
 version, revision, and recording time. Whole-photo marks appear in `assertions`
-even when there are no face boxes. MCP `get_photo_faces` returns canonical
+even when there are no face boxes. `earlier_people`, omitted when empty, lists
+up to 1,000 non-retired people marked on another version of any image or RAW
+file in the photo, including a paired file's current version, with no later depicted decision on that file or on the
+requested version. Each carries `created_at`, which tells apart people who
+share a name. A superseded version returns none. They are not depicted on the requested version
+until you mark them. MCP `get_photo_faces` returns canonical
 `people` only for its current face/assertion page and recalculates them when
 the response byte limit trims that page.
 
@@ -2069,10 +2175,13 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/assets/{asset_id}` and
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
-and the asset ETag. The default display order is RAW, image, then video; the
-vault `image` preference puts image before RAW, and an asset override wins over
-both. A sidecar must point to a same-asset RAW or image member and is never
-displayable.
+and the asset ETag. The default display order is RAW, image, then video. The
+vault `image` preference puts image before RAW. Trashed members are skipped
+while the asset has a live RAW or image, previewable or not. If Docbank can't
+preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
+TIFF, the asset displays its first previewable RAW or image in the same order,
+when it has one. An asset override wins over all of these. A sidecar must point
+to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,
 display, and settings mutations require `If-Match`. The store verifies the
@@ -2177,14 +2286,15 @@ an existing folder. The import runs as a durable `photo_import` job.
 `GET /jobs/{operation_id}` returns its group progress and receipt (added,
 skipped, changed, failed, ambiguous, and unsupported counts, plus groups left
 unpaired), and `POST /jobs/{operation_id}/cancel` stops it before the next
-group. Starting an import requires the API key on a loopback connection.
+group. Starting an import requires the API key on a direct loopback
+connection.
 
 `POST /photos/checkouts/estimate` accepts `asset_ids`, `album_ids`, inclusive
 `years: {from, to}`, or `all`; combine asset, album, and year selectors to copy
 their union, or pass `all` alone. `POST /photos/checkouts` accepts
 `{selection, destination, byte_limit}` and returns `202` with
-`{checkout, operation}`. Creation requires a loopback connection and daemon API
-credentials, and all checkout routes refuse browser sessions.
+`{checkout, operation}`. Creation requires a direct loopback connection and daemon
+API credentials, and all checkout routes refuse browser sessions.
 
 `GET /photos/checkouts/{id}` returns
 `{checkout, files, bytes, published_files, published_bytes, entries, next_after}`,
@@ -2441,7 +2551,7 @@ counts.
 
 The values array holds up to 250,000 days. The facet returns `available: false`
 with `member_budget_exceeded` when the scope spans more days, and with
-`time_budget_exceeded` when counting passes the five-second facet budget; it
+`time_budget_exceeded` when counting passes its 25-second budget; it
 never returns incomplete days. Counting runs on the snapshot service, reserving
 serialized bytes without cached rows, and has its own two builder slots. A
 third concurrent count returns `429 snapshot_busy`; a full byte budget evicts
@@ -2556,6 +2666,44 @@ window. MCP clients verify the assembled bytes against the selected version's
 size and SHA-256. Because every window streams from the start of the blob up to
 the requested bytes, a window's cost grows in proportion to its offset.
 
+To list entries inside a retained ZIP archive in directory order, call
+`GET /versions/{version_id}/zip-entries`. The response returns `items`,
+`total`, `limit` (1 to 1000, default 100), and `offset` (default 0). Each item
+includes a sanitized `path`, an uncompressed `size` in bytes, a `modified`
+date, and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags. When
+`modified_is_local` is `true`, `modified` holds the time as written in the ZIP,
+with no time zone; its trailing `Z` is not a real zone, so show the clock value
+without converting it (`09:00:00Z` means 09:00). Otherwise, `modified_is_local`
+is omitted.
+
+Use the returned `path` exactly. Docbank normalizes separators and traversal
+segments, escapes invalid UTF-8 bytes and percent signs, and replaces control
+and bidirectional formatting characters. Any paths that become identical are
+marked `ambiguous` across the entire archive. Before caching a directory, the
+daemon verifies the archive. It caches up to four directories keyed by blob
+SHA-256 and resolves the requested version on every request, including cache
+hits. Trashed versions remain readable by ID until removed. Invalid ZIPs return
+`422 zip_invalid`, and archives over 256 GiB or directories over 8 MiB return
+`413 zip_limit`.
+
+To read a single entry with an API key, call
+`GET /versions/{version_id}/zip-entries/content` with the URL-encoded `path`
+query parameter. Missing paths return `404 zip_entry_not_found`, collisions
+return `409 zip_entry_ambiguous`, and entries other than unencrypted stored or
+deflated regular files return `422 zip_entry_unsupported`. The three identity
+headers describe the archive. The API imposes no separate entry size cap; the
+declared size bounds the stream. Browser previews cap entries at 64 MiB. For a
+browser's ZIP entry ticket, `X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size`
+identify the entry bytes, while `X-Docbank-Content-Version` identifies the
+archive version.
+
+On every open, the daemon checks the entry length and CRC and reads through the
+end of the archive to verify the blob. If the transfer fails or the
+`Content-Digest` trailer is missing, discard the result; otherwise, compare the
+trailer's SHA-256 with your own hash of the entry bytes. Cite the version ID,
+returned `path`, and entry SHA-256 together, and to verify a citation later,
+fetch that path again and compare both hashes with the citation.
+
 `POST /api/v1/versions/{version_id}/download-ticket` issues an original
 download ticket and requires API authentication and a live file node. The
 request body binds `vault_id`, `node_id`, `blob_hash`, and `size` to the path's
@@ -2607,7 +2755,9 @@ returns `413` before the append runs.
 ### Document validity declarations
 
 Owners can record that one live file replaces another, independently of content
-versions and provenance facts. These routes do not change search order.
+versions and provenance facts. You can also use these routes to set inclusive
+effective dates or inspect a file's standing. These routes do not change search
+order.
 
 | Route | Behavior | Revision guarded by `If-Match` |
 | --- | --- | --- |
@@ -2617,36 +2767,48 @@ versions and provenance facts. These routes do not change search order.
 | `DELETE /nodes/{id}/effective-window` | Clear the window; no request body | Node |
 | `GET /nodes/{id}/validity?as_of=YYYY-MM-DD` | Inspect the node, direct live links, window and evaluated standing | None |
 
-On `PUT /nodes/{id}/superseded-by/{successor_id}`, omitting `note` or setting it
-to `null` preserves an existing declaration's note and defaults to empty for a
-new declaration. Set `note` to an empty string to clear it.
+On `PUT /nodes/{id}/superseded-by/{successor_id}`, omitting `note` or sending
+`null` keeps an existing declaration's note and defaults to an empty note on a
+new declaration. To clear an existing note, send an empty string.
 
-Mutation responses contain `node` and `changed`, with an ETag matching the
-returned node revision. The receipt describes the guarded node: the predecessor
-for a link, or the node whose effective window changed.
-A changed declaration advances the guarded revision
-once. Repeating the same declaration, removing an absent link, or clearing an
-absent window leaves it unchanged, but still requires the current revision.
-Missing `If-Match` returns `428`; a malformed value returns `400`; a stale
-revision returns `412`.
+Every mutation returns `node` and `changed`, along with an `ETag` matching the
+returned node revision. The `If-Match` header guards the predecessor's revision
+for links and the node's revision for effective windows, and the receipt
+describes that guarded node. A change advances that revision once. Repeating an
+existing declaration, removing an absent link, or clearing an absent window
+leaves the revision unchanged, though the request still requires the current
+revision in `If-Match`. Missing `If-Match` returns `428`, a malformed value
+returns `400`, and a stale revision returns `412`.
 
-Dates are inclusive calendar dates in `YYYY-MM-DD` form. Omit a boundary to
-leave that end open; use DELETE to clear both. The inspection date defaults to
-the daemon host's local date and is echoed in `as_of`. The response `state` is
-`not_yet_effective` when the node's start is later than that date, then
-`superseded` when a live successor has started, then `expired` when the node's
-end has passed, otherwise `current`. An undated successor applies after the predecessor's own end date, or at every inspection date if that end is open, and sets `undated` to true. A successor whose effective window
-has ended still marks its predecessor superseded once its start applies, unless
-the predecessor is itself not yet effective.
+Effective dates are inclusive calendar dates in `YYYY-MM-DD` form. To leave
+either end of a window open, omit that boundary; to clear both ends, send
+`DELETE`. On `GET /nodes/{id}/validity`, the inspection date defaults to the
+daemon host's local date and is echoed in `as_of`.
 
-Declaring links requires distinct live file endpoints. Setting windows also requires a live file. Removing links and clearing windows accept trashed files. Notes may contain at most 1024
-UTF-8 bytes. Each node may have at most 16 direct predecessors and successors;
-cycles are rejected. Graph validation visits
-at most 4096 nodes and fails explicitly on overflow. Invalid
-declarations return `422` with code `invalid_supersession`. Links remain stored
-when an endpoint is trashed, but trashed successors do not change standing.
-Purging an endpoint removes its links. Audited vaults reject declaration
-mutations with `409` and code `audit_mutation_unsupported`.
+The daemon evaluates `state` in this order:
+
+1. **`not_yet_effective`.** The node's start date is later than `as_of`.
+2. **`superseded`.** A live successor has started, or an undated live
+   successor applies.
+3. **`expired`.** The node's end date has passed.
+4. **`current`.** None of those conditions apply.
+
+An undated successor applies after the predecessor's own end date, or on every
+inspection date if that end is open, and sets `undated` to `true`. A successor
+whose own effective window has ended still marks its predecessor `superseded`
+once the successor's start applies, unless the predecessor itself is
+`not_yet_effective`.
+
+Declaring a link requires two distinct live files, and setting an effective
+window also requires a live file. Removing a link or clearing a window accepts
+trashed files. Notes can contain at most 1024 UTF-8 bytes. Each node can have
+at most 16 direct predecessors and 16 direct successors, cycles are rejected,
+and graph validation visits at most 4096 nodes and fails explicitly on
+overflow. Invalid declarations return `422` with code `invalid_supersession`.
+
+Trashing an endpoint keeps its links stored, though trashed successors do not
+change standing. Purging an endpoint removes its links. In audited vaults,
+declaration mutations fail with `409` and code `audit_mutation_unsupported`.
 
 ### Email metadata and exact parts
 
@@ -2804,9 +2966,10 @@ retry also leaves the revision unchanged and does not expose an unused run
 identifier.
 
 Because they grant "read any daemon-readable local path," `POST /ingest` and
-`POST /ingest/stream` check `RemoteAddr` on every request and are **restricted
-to loopback callers** regardless of bind address or API key; non-loopback
-clients receive `403` (`loopback_only`). This route has no remote file-upload
+`POST /ingest/stream` are **restricted to requests that come directly from a
+loopback address**, regardless of bind address or API key. Other requests,
+including any with a forwarding header such as `X-Forwarded-For` or `Via`,
+receive `403` (`loopback_only`). This route has no remote file-upload
 capability: send remote bytes to `POST /uploads`, or tunnel remote access over
 SSH or VPN to a loopback listener.
 
@@ -2977,10 +3140,10 @@ URL imports can include `X-Docbank-URL-Fetch`, a version-1 JSON descriptor with
 versions, unknown fields, and invalid descriptors fail before content
 preparation. The daemon consumes the supplied bytes and evidence without
 fetching the URL; content, missing directories, the ingest run, and its URL
-origin publish together after envelope verification. URL retries match the
-exact requested URL and equal current bytes within the destination, even after
-a rename, while distinct requested URLs keep separate documents even when their
-bytes match. A skip adds no ingest record or provenance. Readers expose
+origin publish together after envelope verification. The daemon rejects URL
+userinfo and removes queries and fragments from both URLs before saving.
+Retries match the saved requested URL and equal current bytes within the
+destination, even after a rename. A skip adds no ingest record or provenance. Readers expose
 supported evidence as `url_fetch` on provenance and collections while keeping
 the raw source description for metadata export and unsupported stored formats.
 
@@ -3040,14 +3203,15 @@ admission limits, maintenance gate, and timeout exemption of
   the same `run_id` joins one operational ingest run (one import collection).
   A `run_id` that names another source's run returns `409`.
 
-Optional `previous_cursor` carries the source's last observed `token`, or
-`none` if the source was absent from the listing. It has a maximum length of
-64 characters. If the source changed after the listing, an upload with different
-bytes returns `412 stale_revision`. An upload matching the current source bytes
-returns `200 skipped`. If the source was purged after the listing, the upload
-returns `412 stale_revision`. Omit `previous_cursor` to accept
-the last upload to arrive.
-An upload targeting a trashed source returns `409 push_source_trashed`.
+To guard an upload against changes since your last listing, pass the optional
+`previous_cursor` query parameter (at most 64 characters) with the source's
+last observed `token`, or `none` if the source was absent from the listing. If
+the source changed after the listing, an upload with different bytes returns
+`412 stale_revision`, while an upload matching the current source bytes returns
+`200 skipped`. If the source was purged after the listing, the upload also
+returns `412 stale_revision`. To accept the last upload to arrive instead, omit
+`previous_cursor`. An upload targeting a trashed source returns
+`409 push_source_trashed`.
 
 Optional `modified_at` carries the original source modification time in
 canonical UTC RFC3339Nano. `parent_path` and `name` place only a new node, and
@@ -3241,19 +3405,22 @@ publishing a snapshot manifest.
 `docbank mcp` runs as a separate process and listener rather than a second path
 into the vault. It uses the same daemon discovery and authenticated HTTP client
 as the CLI, so the daemon stays the sole standalone owner of SQLite, blob,
-pack, rendition, processing, and lock authority. MCP has no direct-vault or
-remote-daemon mode.
+pack, rendition, processing, and lock authority. The daemon can also host the
+same read-only MCP HTTP tools at `/mcp` (or on a separate loopback
+`[mcp.http] port`), routing reads through its own HTTP API under the same
+separate MCP bearer boundary; stdio and opt-in write flags stay in standalone
+`docbank mcp`. MCP has no direct-vault or remote-daemon mode.
 
 The MCP boundary supports protocol `2026-07-28` (`server/discover`) alongside
 the legacy `initialize` handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`,
-and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
+and `2024-11-05`) through the official Go SDK v1.9.1. Stdio is newline framed,
 and its optional HTTP transport is stateless, POST-only, and separately
 authenticated, with loopback as the usual listen address. The MCP bearer
 resolves from a named credential binding and cannot equal the daemon's
 configured, ephemeral, or runtime-discovered API key; the daemon API key is
 never accepted as an inbound MCP credential.
 
-MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
+MCP exposes 56 bounded read tools by default, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,
 exports, reports, and kata citations. Enqueue keeps the daemon's existing consent and
 plan-fingerprint checks and cannot grant consent or replay an ambiguous start.
@@ -3285,7 +3452,7 @@ operator must provide a trusted network or encrypted transport (see
 [Configuration](../configuration.md#bind-validation)). Host checks run before
 authentication and accept loopback, the concrete bind IP, the dedicated browser
 origin, and explicit `allowed_hosts`; wildcard listeners never accept arbitrary
-names. Server-path ingest stays loopback-peer only.
+names. Server-path ingest accepts only direct loopback requests.
 
 These routes are auth-exempt: `/health`, `/api/ping`, `/docs`, the OpenAPI
 documents, the `/schemas` documents, `/api/daemon/challenge`,
@@ -3345,7 +3512,8 @@ include a `position` span:
 | `photo_snapshot_export_unsupported` | 422 | a Photos snapshot cannot use the generic export API because it would omit related RAW and sidecar files; export it from Photos |
 | `photo_node_not_eligible` | 422 | the selected node is not a live eligible file |
 | `photo_node_owned` | 409 | the selected node already belongs to another photo asset |
-| `invalid_query` | 422 | invalid or unsupported expression, missing reference, or query compilation bound exceeded |
+| `invalid_query` | 422 | invalid or unsupported expression, or query compilation bound exceeded |
+| `unknown_query_reference` | 422 | an expression or filter refers to a missing item |
 | `invalid_cursor` | 400 | malformed, tampered, wrong-direction, or otherwise invalid snapshot cursor |
 | `snapshot_gone` | 410 | snapshot is missing, expired, revoked, owned by another session, or lost with its daemon |
 | `snapshot_member_hash` | 400 | `store.ErrSnapshotMemberHash`: supplied member hash doesn't match the snapshot |
@@ -3361,7 +3529,7 @@ include a `position` span:
 | `validation` | 400, 415, or 422 | malformed request (bad `If-Match`, paths, media type, multipart envelope, or generated validation) |
 | `precondition_required` | 428 | required `If-Match` header missing |
 | `host_forbidden` | 403 | Host is outside the configured authority allowlist |
-| `loopback_only` | 403 | server-path ingest, preflight, backup restore, or explicit backup `repo` called by a non-loopback peer |
+| `loopback_only` | 403 | server-path ingest, preflight, backup restore, explicit backup `repo`, or `embedding_api_key_file` sent from a non-loopback address or with a forwarding header |
 | `digest_mismatch` / `size_mismatch` | 422 | uploaded file bytes disagree with the required declaration; no node/blob authority committed |
 | `too_large` | 413 | upload exceeded its declared size plus bounded multipart overhead |
 | `upload_timeout` | 408 | upload stopped sending data for five minutes |
@@ -3384,6 +3552,10 @@ include a `position` span:
 - **No multi-user model.** One vault has one master authority. Browser sessions
   are attenuated local capabilities, not accounts, and sharing is out of scope
   for v1.
-- **No MCP endpoint inside `docbank daemon run`.** `docbank mcp` stays a
-  bounded client process with its own transport and credential boundary.
+- **No daemon-hosted MCP write tools or shared API key.** `docbank daemon run`
+  can host read-only MCP HTTP at `/mcp` (or on a separate loopback
+  `[mcp.http] port`), routing reads through its own HTTP API under a separate
+  MCP bearer. Stdio transport and opt-in write tools stay in standalone
+  `docbank mcp`, which runs as a separate client process with no direct path
+  into the vault.
 - **No remote-daemon mode or `[remote]` configuration.**

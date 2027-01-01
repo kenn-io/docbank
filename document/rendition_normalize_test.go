@@ -17,6 +17,19 @@ import (
 	"github.com/yuin/goldmark/v2/text"
 )
 
+func TestReadableTextLargeMarkdown(t *testing.T) {
+	t.Parallel()
+	comments := strings.Repeat("<!-- comment -->\n", 300)
+	assert.False(t, HasReadableText([]byte(comments), true))
+	assert.True(t, HasReadableText([]byte(comments+"word"), true))
+	assert.False(t, HasReadableText([]byte("<!--\n"+strings.Repeat("hidden\n", 700)+"-->"), true))
+
+	atLimit := strings.Repeat("<!-- comment -->", 4096) // Exactly 64 KiB.
+	assert.False(t, HasReadableText([]byte(atLimit), true))
+	assert.True(t, HasReadableText([]byte(atLimit+" "), true))
+	assert.False(t, HasReadableText([]byte(strings.Repeat(" ", len(atLimit)+1)), true))
+}
+
 func TestBuildRenditionV1(t *testing.T) {
 	evidence := normalizeRenditionEvidence(t, SourceEvidenceV1{
 		ContractVersion: SourceEvidenceContractV1,
@@ -84,6 +97,39 @@ func TestBuildRenditionV1(t *testing.T) {
 	assert.NotContains(t, markdown, "active_markup")
 	assert.NotContains(t, markdown, "<iframe")
 	assert.Contains(t, renderUnsafeMarkdown(t, rendered.Markdown), "<table>")
+}
+
+func TestBuildRenditionV1KeepsPlainText(t *testing.T) {
+	const literal = "Sam: <inaudible> so we agreed\nif a<beta and c>d, then &amp; `stop`.\n\n  # 1\\2\n---"
+	for _, tc := range []struct {
+		name, family, text, want, markdown string
+		kind                               EvidenceUnitKind
+		locator                            SourceEvidenceLocatorV1
+		limit                              int
+	}{
+		{name: "speech", family: "audio", text: literal, want: literal, markdown: "```\n" + literal + "\n```\n",
+			kind: EvidenceUnitSegment, locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorSegment, IndexOrigin: EvidenceIndexOriginZero, End: 1}, limit: 1000},
+		{name: "literal block", family: "pdf", text: LiteralMarkdown("```\n<x> a\n```"), want: "```\n<x> a\n```",
+			markdown: "````\n```\n<x> a\n```\n````\n", kind: EvidenceUnitPage,
+			locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorPage, IndexOrigin: EvidenceIndexOriginOne, Start: 1, End: 1}, limit: 1000},
+		{name: "literal block over the limit is cut, not dropped", family: "pdf", text: LiteralMarkdown("one\ntwo\nthree"),
+			want: "one\ntwo", markdown: "```\none\ntwo\n```\n", kind: EvidenceUnitPage,
+			locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorPage, IndexOrigin: EvidenceIndexOriginOne, Start: 1, End: 1}, limit: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := normalizeRenditionEvidence(t, SourceEvidenceV1{
+				ContractVersion: SourceEvidenceContractV1, Completeness: EvidenceComplete, Family: tc.family, UnitKind: tc.kind,
+				Units: []SourceEvidenceUnitV1{{Order: 0, Text: tc.text, Locator: tc.locator}},
+			})
+			policy, err := NewRenditionPolicy(RenditionLimits{MaxDocumentChars: 1000, MaxUnitRunes: tc.limit, MaxSegmentRunes: 1000})
+			require.NoError(t, err)
+			rendered, err := BuildRenditionV1(evidence, policy)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rendered.Units[0].Text)
+			assert.Equal(t, tc.want, rendered.LexicalSegments[0].Text)
+			assert.Equal(t, tc.markdown, string(rendered.Markdown))
+		})
+	}
 }
 
 func TestImageUnderstandingReaderFixture(t *testing.T) {
@@ -1085,6 +1131,14 @@ func TestBuildRenditionV1PreservesEveryListTopologyAtFullAndBoundedBudgets(t *te
 			boundedMarkdown: "2. two\n7) se",
 			fullTopology:    `ol(start=2,tight=true)[item[paragraph("two")]] | ol(start=7,tight=true)[item[paragraph("seven")]]`,
 			boundedTopology: `ol(start=2,tight=true)[item[paragraph("two")]] | ol(start=7,tight=true)[item[paragraph("se")]]`,
+		},
+		{
+			name:            "items with their own numbers",
+			source:          `<ol><li value="7">seven<ol><li>a</li><li value="5">e</li></ol></li><li value=" 12 ">twelve</li><li>next</li></ol>`,
+			fullMarkdown:    "7. seven\n   1. a\n   5) e\n12) twelve\n13) next",
+			boundedMarkdown: "7. seven\n   1. a\n   5) e\n12) twelve\n13) ne",
+			fullTopology:    `ol(start=7,tight=true)[item[paragraph("seven"),ol(start=1,tight=true)[item[paragraph("a")]],ol(start=5,tight=true)[item[paragraph("e")]]]] | ol(start=12,tight=true)[item[paragraph("twelve")],item[paragraph("next")]]`,
+			boundedTopology: `ol(start=7,tight=true)[item[paragraph("seven"),ol(start=1,tight=true)[item[paragraph("a")]],ol(start=5,tight=true)[item[paragraph("e")]]]] | ol(start=12,tight=true)[item[paragraph("twelve")],item[paragraph("ne")]]`,
 		},
 	}
 

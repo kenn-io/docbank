@@ -25,8 +25,12 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -82,44 +86,44 @@ type webPhotoReceipt struct {
 }
 
 type webUploadMessage struct {
-	SourceID       *uuid.UUID          `json:"source_id,omitzero"`
-	ImportID       string              `json:"import_id,omitzero"`
-	Files          []webPhotoFile      `json:"files,omitzero"`
-	Groups         [][]int             `json:"groups,omitzero"`
-	Present        []int               `json:"present,omitzero"`
-	Unsupported    []int               `json:"unsupported,omitzero"`
-	SkipReasons    map[int]string      `json:"skip_reasons,omitzero"`
-	Destination    string              `json:"destination,omitzero"`
-	Group          int                 `json:"group,omitzero"`
-	Hashes         []string            `json:"hashes,omitzero"`
-	Indexes        []int               `json:"indexes,omitzero"`
-	PhotoReceipt   *webPhotoReceipt    `json:"photo_group_receipt,omitempty"`
-	ContainerID    string              `json:"container_id,omitzero"`
-	ChunkIndex     int                 `json:"chunk_index,omitzero"`
-	ChunkReceipt   *store.MailboxChunk `json:"chunk_receipt,omitempty"`
-	Type           string              `json:"type"`
-	Token          string              `json:"token,omitzero"`
-	Nonce          string              `json:"nonce,omitzero"`
-	Proof          string              `json:"proof,omitzero"`
-	RequestID      string              `json:"request_id,omitzero"`
-	Provider       string              `json:"provider,omitzero"`
-	VaultID        string              `json:"vault_id,omitzero"`
-	ConfigRevision string              `json:"config_revision,omitzero"`
-	ParentID       int64               `json:"parent_id,omitzero"`
-	ParentPath     string              `json:"parent_path,omitzero"`
-	Name           string              `json:"name,omitzero"`
-	MIMEType       string              `json:"mime_type,omitzero"`
-	ExpectedHash   string              `json:"expected_hash,omitzero"`
-	ExpectedSize   int64               `json:"expected_size,omitzero"`
-	CheckExisting  bool                `json:"check_existing,omitzero"`
-	Recovering     bool                `json:"recovering,omitzero"`
-	Checkpointed   bool                `json:"checkpointed,omitzero"`
-	VerifiedSize   int64               `json:"verified_size,omitzero"`
-	Receipt        *UploadReceipt      `json:"receipt,omitempty"`
-	Status         int                 `json:"status,omitzero"`
-	Code           string              `json:"code,omitzero"`
-	Detail         string              `json:"detail,omitzero"`
-	ApprovalURL    string              `json:"approval_url,omitzero"`
+	SourceID       *uuid.UUID                    `json:"source_id,omitzero"`
+	ImportID       string                        `json:"import_id,omitzero"`
+	Files          []webPhotoFile                `json:"files,omitzero"`
+	Groups         [][]int                       `json:"groups,omitzero"`
+	Present        []int                         `json:"present,omitzero"`
+	Unsupported    []int                         `json:"unsupported,omitzero"`
+	SkipReasons    map[int]string                `json:"skip_reasons,omitzero"`
+	Destination    string                        `json:"destination,omitzero"`
+	Group          int                           `json:"group,omitzero"`
+	Hashes         []string                      `json:"hashes,omitzero"`
+	Indexes        []int                         `json:"indexes,omitzero"`
+	PhotoReceipt   *webPhotoReceipt              `json:"photo_group_receipt,omitempty"`
+	ContainerID    string                        `json:"container_id,omitzero"`
+	ChunkIndex     int                           `json:"chunk_index,omitzero"`
+	ChunkReceipt   *productionstore.MailboxChunk `json:"chunk_receipt,omitempty"`
+	Type           string                        `json:"type"`
+	Token          string                        `json:"token,omitzero"`
+	Nonce          string                        `json:"nonce,omitzero"`
+	Proof          string                        `json:"proof,omitzero"`
+	RequestID      string                        `json:"request_id,omitzero"`
+	Provider       string                        `json:"provider,omitzero"`
+	VaultID        string                        `json:"vault_id,omitzero"`
+	ConfigRevision string                        `json:"config_revision,omitzero"`
+	ParentID       int64                         `json:"parent_id,omitzero"`
+	ParentPath     string                        `json:"parent_path,omitzero"`
+	Name           string                        `json:"name,omitzero"`
+	MIMEType       string                        `json:"mime_type,omitzero"`
+	ExpectedHash   string                        `json:"expected_hash,omitzero"`
+	ExpectedSize   int64                         `json:"expected_size,omitzero"`
+	CheckExisting  bool                          `json:"check_existing,omitzero"`
+	Recovering     bool                          `json:"recovering,omitzero"`
+	Checkpointed   bool                          `json:"checkpointed,omitzero"`
+	VerifiedSize   int64                         `json:"verified_size,omitzero"`
+	Receipt        *UploadReceipt                `json:"receipt,omitempty"`
+	Status         int                           `json:"status,omitzero"`
+	Code           string                        `json:"code,omitzero"`
+	Detail         string                        `json:"detail,omitzero"`
+	ApprovalURL    string                        `json:"approval_url,omitzero"`
 }
 
 type webUploadRequest struct {
@@ -248,7 +252,7 @@ func handleWebUploadConnection(
 		return
 	}
 	secret, ok := sessions.uploadSecret(auth.Token)
-	if !ok || !sessions.bindUpload(auth.Token, conn) {
+	if !ok {
 		_ = conn.Close(websocket.StatusPolicyViolation, "upload session unavailable")
 		return
 	}
@@ -258,7 +262,6 @@ func handleWebUploadConnection(
 		return
 	}
 	isLoginSession := sessions.isLoginSession(auth.Token)
-	defer sessions.releaseUpload(auth.Token, conn)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(sessionCtx, cancel)
 	defer stop()
@@ -325,7 +328,7 @@ func handleWebUploadConnection(
 		}
 		var result ingest.UploadResult
 		ready := false
-		var matched store.Node
+		var matched corestore.Node
 		var found bool
 		var uploadErr error
 		if request.checkExisting {
@@ -356,7 +359,7 @@ func handleWebUploadConnection(
 			}
 		}
 		if uploadErr == nil {
-			uploadErr = g.mutate(ctx, func() error {
+			uploadErr = mutateWebUpload(ctx, conn, request.requestID, g, func() error {
 				if problem := validateWebUploadDestination(ctx, d, request.parentID); problem != nil {
 					return problem
 				}
@@ -414,6 +417,41 @@ func handleWebUploadConnection(
 			return
 		}
 	}
+}
+
+// A backup freeze can queue this upload behind another file for longer than
+// the browser's response timeout. Stop waiting messages before sending ready.
+func mutateWebUpload(ctx context.Context, conn *websocket.Conn, requestID string, g *gate, fn func() error) error {
+	waitCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-waitCtx.Done():
+				return
+			case <-ticker.C:
+				// Admission must not cancel a write in progress and close the socket.
+				writeCtx, stop := context.WithTimeout(ctx, webUploadInactivity)
+				err := wsjson.Write(writeCtx, conn, webUploadMessage{Type: "waiting", RequestID: requestID})
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	stopWaiting := func() {
+		cancel()
+		<-done
+	}
+	defer stopWaiting()
+	return g.mutate(ctx, func() error {
+		stopWaiting()
+		return fn()
+	})
 }
 
 // A blocked storage read cannot always be interrupted. Keep its slot until it returns.
@@ -501,13 +539,13 @@ func validateWebUploadBegin(begin webUploadMessage) (webUploadRequest, *Error) {
 			"expected_hash must be canonical lowercase SHA-256")
 	}
 	if begin.ContainerID != "" {
-		if len(begin.ContainerID) > 128 || begin.ExpectedSize < 1 || begin.ExpectedSize > store.MailboxContainerBytes || begin.ParentID != 0 || begin.Name != "" || begin.MIMEType != "" || begin.CheckExisting {
+		if len(begin.ContainerID) > 128 || begin.ExpectedSize < 1 || begin.ExpectedSize > productionstore.MailboxContainerBytes || begin.ParentID != 0 || begin.Name != "" || begin.MIMEType != "" || begin.CheckExisting {
 			return webUploadRequest{}, NewError(http.StatusUnprocessableEntity, "validation", "invalid package container upload declaration")
 		}
 		return webUploadRequest{requestID: begin.RequestID, containerID: begin.ContainerID,
 			expectedHash: begin.ExpectedHash, expectedSize: begin.ExpectedSize}, nil
 	}
-	name, err := store.NormalizeName(begin.Name)
+	name, err := vaultrecord.NormalizeName(begin.Name)
 	if err != nil {
 		return webUploadRequest{}, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}
@@ -535,7 +573,7 @@ func handleWebPackageContainer(ctx context.Context, conn *websocket.Conn, d Deps
 			return err
 		}
 		if c.Format != "zip" || c.State != "uploading" || c.SHA256 != request.expectedHash || c.Size != request.expectedSize {
-			return store.ErrMailboxConflict
+			return corestore.ErrMailboxConflict
 		}
 		defer func() {
 			if err == nil {
@@ -546,7 +584,7 @@ func handleWebPackageContainer(ctx context.Context, conn *websocket.Conn, d Deps
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			abortErr := d.Store.AbortMailboxContainer(cleanup, owner, request.containerID)
-			if abortErr != nil && !errors.Is(abortErr, store.ErrNotFound) && !errors.Is(abortErr, store.ErrMailboxConflict) {
+			if abortErr != nil && !errors.Is(abortErr, corestore.ErrNotFound) && !errors.Is(abortErr, corestore.ErrMailboxConflict) {
 				d.Logger.Error("abort incomplete browser package upload", "error", abortErr)
 			}
 		}()
@@ -580,10 +618,10 @@ func executeWebPackageContainer(ctx context.Context, d Deps, owner string, reque
 	fullHash := sha256.New()
 	remaining := request.expectedSize
 	for index := 0; remaining > 0; index++ {
-		size := min(remaining, store.MailboxChunkBytes)
+		size := min(remaining, productionstore.MailboxChunkBytes)
 		chunk := make([]byte, int(size))
 		if _, err := io.ReadFull(reader, chunk); err != nil {
-			return errors.Join(store.ErrMailboxConflict, err)
+			return errors.Join(corestore.ErrMailboxConflict, err)
 		}
 		_, _ = fullHash.Write(chunk)
 		chunkHash := sha256.Sum256(chunk)
@@ -598,7 +636,7 @@ func executeWebPackageContainer(ctx context.Context, d Deps, owner string, reque
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
-		return store.ErrMailboxConflict
+		return corestore.ErrMailboxConflict
 	}
 	return nil
 }
@@ -606,7 +644,7 @@ func executeWebPackageContainer(ctx context.Context, d Deps, owner string, reque
 func validateWebUploadDestination(ctx context.Context, d Deps, parentID int64) *Error {
 	parent, err := d.Store.NodeByID(ctx, parentID)
 	switch {
-	case errors.Is(err, store.ErrNotFound) || (err == nil && parent.TrashedAt != nil):
+	case errors.Is(err, corestore.ErrNotFound) || (err == nil && parent.TrashedAt != nil):
 		return NewError(http.StatusNotFound, "not_found",
 			"upload destination does not exist")
 	case err != nil:
@@ -745,11 +783,14 @@ func webUploadProof(secret [sha256.Size]byte, token, nonce string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// planWebPhotos groups the photo files and reports which selected .json files
+// may date each picture, keyed by the picture's index. It lists those files as
+// unsupported until the caller adds them to their groups.
 func planWebPhotos(
 	requestID string, files []webPhotoFile,
-) ([][]int, []int, map[int]string, *Error) {
-	invalid := func() ([][]int, []int, map[int]string, *Error) {
-		return nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
+) ([][]int, []int, map[int]string, map[int][]int, *Error) {
+	invalid := func() ([][]int, []int, map[int]string, map[int][]int, *Error) {
+		return nil, nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
 			"invalid photo import declaration")
 	}
 	if requestID == "" || len(requestID) > 128 || len(files) == 0 || len(files) > webPhotoMaxFiles {
@@ -759,6 +800,8 @@ func planWebPhotos(
 	candidates := make([]ingest.PhotoImportCandidate, 0, len(files))
 	unsupported := []int{}
 	skipReasons := make(map[int]string)
+	var photos, jsons []string
+	jsonIndexes := make(map[string]int)
 	for index, file := range files {
 		name := file.RelativePath
 		reason := ""
@@ -769,7 +812,7 @@ func planWebPhotos(
 			reason = "Invalid name"
 		}
 		for part := range strings.SplitSeq(name, "/") {
-			if _, err := store.NormalizeName(part); err != nil {
+			if _, err := vaultrecord.NormalizeName(part); err != nil {
 				reason = "Invalid name"
 			}
 		}
@@ -781,16 +824,33 @@ func planWebPhotos(
 			skipReasons[index] = reason
 			continue
 		}
-		source := store.ClassifyPhotoSource(name)
-		if source.Kind == store.PhotoSourceUnsupported {
+		// The first part of a longer path is the folder that the user chose.
+		_, inside, nested := strings.Cut(name, "/")
+		if !nested {
+			inside = name
+		}
+		if strings.HasPrefix(inside, ".") || strings.Contains(inside, "/.") {
+			unsupported = append(unsupported, index)
+			skipReasons[index] = "Hidden file"
+			continue
+		}
+		source := photostore.ClassifyPhotoSource(name)
+		if source.Kind == photostore.PhotoSourceUnsupported {
 			unsupported = append(unsupported, index)
 			skipReasons[index] = "Unsupported type"
+			if strings.EqualFold(path.Ext(name), ".json") && file.Size <= ingest.TakeoutDateLimit {
+				jsonIndexes[name] = index
+				jsons = append(jsons, name)
+			}
 			continue
 		}
 		if file.ExpectedHash != "" && !isCanonicalHash(file.ExpectedHash) {
 			return invalid()
 		}
 		indexes[name] = index
+		if source.Kind != photostore.PhotoSourceSidecar {
+			photos = append(photos, name)
+		}
 		candidates = append(candidates, ingest.PhotoImportCandidate{Path: name, Kind: source.Kind})
 	}
 	groups := [][]int{}
@@ -801,16 +861,33 @@ func planWebPhotos(
 		}
 		groups = append(groups, members)
 	}
-	return groups, unsupported, skipReasons, nil
+	dates := make(map[int][]int)
+	for photo, files := range ingest.TakeoutDateFiles(photos, jsons) {
+		dates[indexes[photo]] = lookupIndexes(jsonIndexes, files)
+	}
+	return groups, unsupported, skipReasons, dates, nil
+}
+
+func lookupIndexes(indexes map[string]int, names []string) []int {
+	found := make([]int, len(names))
+	for i, name := range names {
+		found[i] = indexes[name]
+	}
+	return found
 }
 
 type webPhotoImport struct {
+	// dates maps a picture's file index to its Takeout .json files' indexes,
+	// the best first, and dateFiles holds all those .json indexes.
+	dates       map[int][]int
+	dateFiles   map[int]bool
+	done        map[int]bool
 	id          string
 	files       []webPhotoFile
 	paths       []string
 	groups      [][]int
-	run         store.IngestRun
-	destination store.IngestDirectoryPlan
+	run         photostore.IngestRun
+	destination photostore.IngestDirectoryPlan
 }
 
 func (p *webPhotoImport) sourceDescription() string {
@@ -941,7 +1018,7 @@ func handleWebPhotoPlan(
 	if begin.SourceID != nil && *begin.SourceID == uuid.Nil() {
 		problem = NewError(http.StatusUnprocessableEntity, "validation", "source_id must be nonzero")
 	}
-	var destination store.IngestDirectoryPlan
+	var destination photostore.IngestDirectoryPlan
 	if problem == nil {
 		var err error
 		destination, err = d.Store.PreparePhotoImportDestination(ctx, begin.Destination)
@@ -952,8 +1029,9 @@ func handleWebPhotoPlan(
 	var groups [][]int
 	var unsupported []int
 	var skipReasons map[int]string
+	var dates map[int][]int
 	if problem == nil {
-		groups, unsupported, skipReasons, problem = planWebPhotos(begin.RequestID, begin.Files)
+		groups, unsupported, skipReasons, dates, problem = planWebPhotos(begin.RequestID, begin.Files)
 	}
 	var needed []int
 	if problem == nil {
@@ -984,11 +1062,11 @@ func handleWebPhotoPlan(
 		paths[i] = "browser:" + sourceID.String() + "/" + file.RelativePath
 	}
 	if !begin.Recovering {
-		var members []store.PhotoImportMember
+		var members []photostore.PhotoImportMember
 		var indexes []int
 		for _, group := range groups {
 			for _, index := range group {
-				members = append(members, store.PhotoImportMember{BlobHash: begin.Files[index].ExpectedHash, OriginalPath: paths[index]})
+				members = append(members, photostore.PhotoImportMember{BlobHash: begin.Files[index].ExpectedHash, OriginalPath: paths[index]})
 				indexes = append(indexes, index)
 			}
 		}
@@ -1001,9 +1079,27 @@ func handleWebPhotoPlan(
 		}
 	}
 	photoImport := &webPhotoImport{
+		done:  make(map[int]bool),
 		paths: paths,
 		id:    rand.Text(), files: begin.Files, groups: groups, destination: destination,
+		dates: dates,
 	}
+	for _, group := range present {
+		photoImport.done[group] = true
+	}
+	// Date files join their groups only now, so hashing, recovery, and path
+	// checks above see photos and XMP files alone.
+	photoImport.dateFiles = make(map[int]bool, len(dates))
+	for i, group := range groups {
+		for _, index := range group {
+			for _, file := range dates[index] {
+				groups[i] = append(groups[i], file)
+				delete(skipReasons, file)
+				photoImport.dateFiles[file] = true
+			}
+		}
+	}
+	unsupported = slices.DeleteFunc(unsupported, func(index int) bool { return photoImport.dateFiles[index] })
 	err := wsjson.Write(ctx, conn, webUploadMessage{
 		Type: "photo_import_plan", RequestID: begin.RequestID, ImportID: photoImport.id, SourceID: &sourceID,
 		Groups: groups, Present: present, Unsupported: unsupported, SkipReasons: skipReasons,
@@ -1050,7 +1146,7 @@ func handleWebPhotoGroup(
 		return writeWebUploadProblem(ctx, conn, begin.RequestID, problem) == nil
 	}
 	var reader *webUploadReader
-	var result store.PhotoImportResult
+	var result photostore.PhotoImportResult
 	err := g.mutate(ctx, func() error {
 		return d.Blobs.WithMutation(ctx, func() (retErr error) {
 			ing := &ingest.Ingester{Store: d.Store, Blobs: d.Blobs}
@@ -1060,7 +1156,11 @@ func handleWebPhotoGroup(
 					retErr = errors.Join(retErr, member.Discard(ctx))
 				}
 			}()
+			// Takeout files are read, never stored: takeout holds what each one
+			// says by its file index.
+			takeout := make(map[int]ingest.TakeoutInfo)
 			for i, member := range files {
+				index := photoImport.groups[begin.Group][i]
 				err := wsjson.Write(ctx, conn, webUploadMessage{
 					Type: "ready", RequestID: begin.RequestID,
 				})
@@ -1071,7 +1171,13 @@ func handleWebPhotoGroup(
 					ctx: ctx, conn: conn, requestID: begin.RequestID,
 					inactivity: webUploadInactivity,
 				}
-				mediaType := store.ClassifyPhotoSource(member.RelativePath).MediaType
+				if photoImport.dateFiles[index] {
+					if takeout[index], err = ingest.ReadTakeoutUpload(reader, member.Size, begin.Hashes[i]); err != nil {
+						return err
+					}
+					continue
+				}
+				mediaType := photostore.ClassifyPhotoSource(member.RelativePath).MediaType
 				body := &io.LimitedReader{R: reader, N: member.Size + 1}
 				upload, err := ing.PrepareUpload(ctx, d.Store.RootID(),
 					path.Base(member.RelativePath), mediaType, body, begin.Hashes[i], member.Size)
@@ -1080,11 +1186,20 @@ func handleWebPhotoGroup(
 				}
 				prepared = append(prepared, upload)
 			}
-			paths := make([]string, len(files))
-			mtimes := make([]string, len(files))
+			var paths, mtimes []string
+			var infos []ingest.TakeoutInfo
 			for i, member := range files {
-				paths[i] = photoImport.paths[photoImport.groups[begin.Group][i]]
-				mtimes[i] = originalMtime(member.ModifiedTime)
+				index := photoImport.groups[begin.Group][i]
+				if photoImport.dateFiles[index] {
+					continue
+				}
+				paths = append(paths, photoImport.paths[index])
+				mtimes = append(mtimes, originalMtime(member.ModifiedTime))
+				var info ingest.TakeoutInfo
+				for _, file := range photoImport.dates[index] {
+					info = info.Or(takeout[file])
+				}
+				infos = append(infos, info)
 			}
 			var err error
 			if photoImport.run.ID() == "" {
@@ -1093,10 +1208,14 @@ func handleWebPhotoGroup(
 				if err != nil {
 					return err
 				}
+				if err := d.markPhotoImport(photoImport.run.ID()); err != nil {
+					d.Logger.Warn("mark unfinished photo import", "error", err)
+				}
 			}
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
 				Destination: &photoImport.destination, Paths: paths, Mtimes: mtimes,
+				Takeout: infos,
 			}, prepared)
 			prepared = nil
 			return err
@@ -1111,6 +1230,10 @@ func handleWebPhotoGroup(
 			return false
 		}
 		return reader == nil || reader.ended
+	}
+	photoImport.done[begin.Group] = true
+	if len(photoImport.done) == len(photoImport.groups) {
+		d.clearPhotoImport(photoImport.run.ID())
 	}
 	status := "skipped"
 	if result.Ambiguity != nil {

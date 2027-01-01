@@ -2,20 +2,21 @@ package docbank
 
 import (
 	"context"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/mailbox"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"io"
 )
 
 // MailboxTransferRequest identifies one explicitly exported message. It never
 // grants access to another application's accounts or files.
-type MailboxTransferRequest = store.MailboxTransferRequest
-type MailboxTransferReceipt = store.MailboxTransferReceipt
-type MailboxLocation = store.MailboxLocation
+type MailboxTransferRequest = productionstore.MailboxTransferRequest
+type MailboxTransferReceipt = productionstore.MailboxTransferReceipt
+type MailboxLocation = productionstore.MailboxLocation
 
-var ErrMailboxConflict = store.ErrMailboxConflict
-var ErrMailboxLimit = store.ErrMailboxLimit
-var ErrMailboxInvalid = store.ErrMailboxInvalid
+var ErrMailboxConflict = corestore.ErrMailboxConflict
+var ErrMailboxLimit = productionstore.ErrMailboxLimit
+var ErrMailboxInvalid = productionstore.ErrMailboxInvalid
 
 // RegisterMailboxArchive registers a durable, application-independent source
 // identity. Its mappings have no TTL and are retained by portable backups.
@@ -28,7 +29,7 @@ func (v *Vault) RegisterMailboxArchive(ctx context.Context, id, description stri
 		return err
 	}
 	defer v.mutation.Unlock()
-	return v.metadata.RegisterMailboxArchive(ctx, store.MailboxArchive{ID: id, Owner: "vault:" + v.metadata.VaultID(), Description: description})
+	return v.metadata.RegisterMailboxArchive(ctx, productionstore.MailboxArchive{ID: id, Owner: "vault:" + v.metadata.VaultID(), Description: description})
 }
 
 // TransferEML verifies bytes and atomically publishes message, known decoded

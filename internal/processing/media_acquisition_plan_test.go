@@ -9,8 +9,7 @@ import (
 	"uuid"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 // TestMediaAcquisitionPlanRejectsTamperingAndDifferentKey catches unsigned
@@ -52,11 +51,10 @@ func checkMediaAcquisitionPlanBindsCurrentPolicyPrincipalIncarnationAndExpiry(t 
 		RetainedClasses:   []string{"recording_bytes", "caption_input"},
 		ReferencePrefixes: []string{"https://recordings.invalid/"}, AcquisitionAvailable: true}
 	newService := func(principal string, origins map[string]MediaOriginPolicy) *Service {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 			Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: principal,
 			MediaTokenKey: key, MediaOrigins: origins,
 			Clock: func() time.Time { return now }})
-		require.NoError(t, err)
 		return service
 	}
 	service := newService("daemon:operator", map[string]MediaOriginPolicy{"synthetic": policy})
@@ -107,7 +105,7 @@ func checkMediaAcquisitionPlanBindsCurrentPolicyPrincipalIncarnationAndExpiry(t 
 	future := now.Add(time.Hour)
 	_, err = service.GrantMediaAcquisition(t.Context(),
 		"00000000-0000-4000-8000-000000000201", plan.PlanToken, &future)
-	require.ErrorIs(t, err, store.ErrMediaOperationConflict)
+	require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 	_, err = service.GrantMediaAcquisition(t.Context(),
 		"00000000-0000-4000-8000-000000000205", plan.PlanToken, nil)
 	require.ErrorIs(t, err, ErrMediaPlanExpired)
@@ -146,18 +144,16 @@ func checkRemoteRecordingReplaysBeforeOriginAdmission(t *testing.T, open publica
 	policy := MediaOriginPolicy{OriginID: "original", Provider: "synthetic",
 		ReferencePrefixes: []string{"https://recordings.invalid/"}}
 	newService := func(principal string, origins map[string]MediaOriginPolicy) *Service {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 			Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: principal,
 			MediaOrigins: origins, MediaTokenKey: [32]byte{1}})
-		require.NoError(t, err)
 		return service
 	}
 	request := RemoteRecordingRequest{OperationID: uuid.New().String(),
 		ReferenceURL: "https://recordings.invalid/call", CredentialBinding: "synthetic-binding",
 		Occurrence: MediaOccurrenceInput{Ref: "call", Revision: "1", Filename: "call.wav"}}
 	service := newService("operator:owner", map[string]MediaOriginPolicy{policy.OriginID: policy})
-	first, err := service.SubmitRemoteRecording(t.Context(), request)
-	require.NoError(t, err)
+	first := mustSubmitRecording(t, service, request)
 	changed := policy
 	changed.OriginID, changed.Provider = "replacement", "replacement-provider"
 	unrecognized := policy
@@ -173,8 +169,7 @@ func checkRemoteRecordingReplaysBeforeOriginAdmission(t *testing.T, open publica
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			restarted := newService("operator:owner", test.origins)
-			replayed, err := restarted.SubmitRemoteRecording(t.Context(), request)
-			require.NoError(t, err)
+			replayed := mustSubmitRecording(t, restarted, request)
 			require.Equal(t, first, replayed)
 			fresh := request
 			fresh.OperationID, fresh.Occurrence.Ref = uuid.New().String(), "new-call"
@@ -206,11 +201,11 @@ func checkRemoteRecordingReplaysBeforeOriginAdmission(t *testing.T, open publica
 				changed.Processing = &MediaProcessingRequest{Profile: "speech"}
 			}
 			_, err := withoutOrigins.SubmitRemoteRecording(t.Context(), changed)
-			require.ErrorIs(t, err, store.ErrMediaOperationConflict)
+			require.ErrorIs(t, err, processingstore.ErrMediaOperationConflict)
 		})
 	}
 	other := newService("operator:other", nil)
-	_, err = other.SubmitRemoteRecording(t.Context(), request)
+	_, err := other.SubmitRemoteRecording(t.Context(), request)
 	require.ErrorIs(t, err, ErrMediaCapabilityUnavailable)
 }
 

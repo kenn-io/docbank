@@ -11,18 +11,25 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 const (
+	packageFileBatchSize           = 32
 	packageStateAvailable          = "available"
 	packageDirectionReceived       = "received"
 	packageLabelProvenanceAssigned = "assigned"
@@ -39,9 +46,14 @@ type PackageImportConfig struct {
 	OpenContainer func(context.Context, string, string) (io.ReaderAt, int64, error)
 }
 
-type PackageImportWorker struct{ cfg PackageImportConfig }
+type PackageImportWorker struct {
+	cfg PackageImportConfig
+}
 
-var errPackageSuppliedText = errors.New("package supplied-text publication failed")
+var (
+	errPackageSuppliedText  = errors.New("package supplied-text publication failed")
+	errPackageSourceChanged = fmt.Errorf("package source changed after preflight: %w", querystore.ErrPackageConflict)
+)
 
 type packageImportWork struct {
 	SourceKind        string `json:"source_kind"`
@@ -53,18 +65,13 @@ type packageImportWork struct {
 }
 
 type packageImportReceiptData struct {
-	Member *store.CollectionSnapshotMember `json:"member,omitzero"`
-	Gaps   []string                        `json:"gaps"`
+	Member *querystore.CollectionSnapshotMember `json:"member,omitzero"`
+	Gaps   []string                             `json:"gaps"`
 }
 
 type packageImageFile struct {
 	Image loadfile.ImageRef
 	File  loadfile.FileRef
-}
-
-type packageFrozenField struct {
-	Field     loadfile.Field `json:"field"`
-	Sensitive bool           `json:"sensitive"`
 }
 
 func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, error) {
@@ -123,13 +130,13 @@ func (w *PackageImportWorker) Run(ctx context.Context) error {
 // ProcessOnce claims at most one admitted job. Failed local work releases its
 // lease so a subsequent claim can resume from the last committed record.
 func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err error) {
-	var job store.PackageImportJob
+	var job productionstore.PackageImportJob
 	err = w.cfg.Mutate(ctx, func() error {
 		var claimErr error
 		job, claimErr = w.cfg.Catalog.ClaimPackageImportJob(ctx, w.cfg.Owner, w.cfg.LeaseDuration)
 		return claimErr
 	})
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -145,7 +152,7 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 				_, releaseErr := w.cfg.Catalog.ReleasePackageImportJob(releaseCtx, job.ID, job.Epoch, job.Token)
 				return releaseErr
 			})
-			if releaseErr != nil && !errors.Is(releaseErr, store.ErrPackageConflict) {
+			if releaseErr != nil && !errors.Is(releaseErr, querystore.ErrPackageConflict) {
 				err = errors.Join(err, releaseErr)
 			}
 		}
@@ -161,13 +168,17 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		err = errors.Join(err, renewErr)
 	}
 	if err != nil && ctx.Err() == nil && terminalPackageImportError(err) {
+		var failureCode string
+		if errors.Is(err, errPackageSourceChanged) {
+			failureCode = productionstore.PackageImportSourceChanged
+		}
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		finishErr := w.cfg.Mutate(finishCtx, func() error {
-			_, failErr := w.cfg.Catalog.FinishPackageImportJob(finishCtx, job.ID, job.Epoch, job.Token, "failed", "", nil)
+			_, failErr := w.cfg.Catalog.FinishPackageImportJob(finishCtx, job.ID, job.Epoch, job.Token, "failed", failureCode, "", nil)
 			return failErr
 		})
 		finishCancel()
-		if finishErr != nil && !errors.Is(finishErr, store.ErrPackageConflict) {
+		if finishErr != nil && !errors.Is(finishErr, querystore.ErrPackageConflict) {
 			err = errors.Join(err, finishErr)
 		}
 	}
@@ -175,14 +186,14 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 }
 
 func terminalPackageImportError(err error) bool {
-	return errors.Is(err, store.ErrPackageConflict) || errors.Is(err, loadfile.ErrLoadfileLimit) ||
+	return errors.Is(err, querystore.ErrPackageConflict) || errors.Is(err, loadfile.ErrLoadfileLimit) ||
 		errors.Is(err, loadfile.ErrMalformedInput) || errors.Is(err, loadfile.ErrUnsafeReference) ||
-		errors.Is(err, store.ErrMailboxConflict) || errors.Is(err, store.ErrNotFound) ||
-		errors.Is(err, store.ErrNotDir) || errors.Is(err, errPackageSuppliedText)
+		errors.Is(err, corestore.ErrMailboxConflict) || errors.Is(err, corestore.ErrNotFound) ||
+		errors.Is(err, corestore.ErrNotDir) || errors.Is(err, errPackageSuppliedText)
 }
 
 func (w *PackageImportWorker) keepPackageImportLease(ctx context.Context,
-	job store.PackageImportJob, cancel context.CancelFunc,
+	job productionstore.PackageImportJob, cancel context.CancelFunc,
 ) error {
 	interval := max(w.cfg.LeaseDuration/3, 100*time.Millisecond)
 	ticker := time.NewTicker(interval)
@@ -203,27 +214,27 @@ func (w *PackageImportWorker) keepPackageImportLease(ctx context.Context,
 	}
 }
 
-func (w *PackageImportWorker) processClaim(ctx context.Context, job store.PackageImportJob) (retErr error) {
+func (w *PackageImportWorker) processClaim(ctx context.Context, job productionstore.PackageImportJob) (retErr error) {
 	pkg, err := w.cfg.Catalog.Package(ctx, job.PackageID)
 	if err != nil {
 		return err
 	}
 	if pkg.Direction != packageDirectionReceived || pkg.State != "importing" || pkg.IngestID == "" {
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	var work packageImportWork
 	if err := json.Unmarshal(job.JobJSON, &work, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("decode admitted package work: %w", err)
 	}
 	if work.SourceLocator == "" || (work.SourceKind != "root" && work.SourceKind != "container") {
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	manifest, err := w.loadManifest(ctx, pkg)
 	if err != nil {
 		return err
 	}
 	if work.Total < 1 || work.Total > 100_000 || work.Total != len(manifest.Records) {
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	var profile loadfile.Profile
 	if err := json.Unmarshal([]byte(pkg.ProfileJSON), &profile); err != nil {
@@ -238,7 +249,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		return err
 	}
 	if !destination.IsDir() {
-		return store.ErrNotDir
+		return corestore.ErrNotDir
 	}
 	root, cleanup, err := w.sourceRoot(ctx, job.Owner, work)
 	if err != nil {
@@ -247,6 +258,9 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	defer func() { retErr = errors.Join(retErr, cleanup()) }()
 	resolver, err := loadfile.NewResolver(ctx, root, manifest.Mapping.VolumeRoots)
 	if err != nil {
+		if errors.Is(err, loadfile.ErrUnsafeReference) || errors.Is(err, loadfile.ErrLoadfileLimit) {
+			return fmt.Errorf("package source unavailable: %w", errors.Join(errPackageSourceChanged, err))
+		}
 		return err
 	}
 	defer func() { _ = resolver.Close() }()
@@ -254,7 +268,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		return err
 	}
 	if !work.AcceptPartial && !packageManifestComplete(manifest) {
-		return fmt.Errorf("package declares missing files and the import did not accept gaps: %w", store.ErrPackageConflict)
+		return fmt.Errorf("package declares missing files and the import did not accept gaps: %w", querystore.ErrPackageConflict)
 	}
 	run, err := w.cfg.Catalog.PackageIngestRun(ctx, pkg.PackageID)
 	if err != nil {
@@ -270,7 +284,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		}
 		volume, ok := volumes[ref.Volume]
 		if !ok {
-			return store.ErrPackageConflict
+			return querystore.ErrPackageConflict
 		}
 		if err := verifyPackageInputFile(ctx, resolver, volume, ref); err != nil {
 			return err
@@ -282,9 +296,9 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}
 	keys := make(map[string]string, len(manifest.Records))
 	for _, record := range manifest.Records {
-		key, keyErr := store.PackageRecordKey(record.LoadFile, record.RowOrdinal, record.DocID)
+		key, keyErr := productionstore.PackageRecordKey(record.LoadFile, record.RowOrdinal, record.DocID)
 		if keyErr != nil || keys[record.DocID] != "" {
-			return store.ErrPackageConflict
+			return querystore.ErrPackageConflict
 		}
 		keys[record.DocID] = key
 	}
@@ -292,7 +306,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	if err != nil {
 		return err
 	}
-	var packageDir store.Node
+	var packageDir corestore.Node
 	if err := w.cfg.Mutate(ctx, func() error {
 		var dirErr error
 		packageDir, dirErr = w.cfg.Catalog.EnsureDir(ctx, destination.ID, pkg.PackageID)
@@ -300,6 +314,8 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}); err != nil {
 		return err
 	}
+	var stager *packageStager
+	var inputs [][]packageFileInput
 	committed, gaps := 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
@@ -313,10 +329,20 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			return err
 		}
 		key := keys[record.DocID]
-		occurrence := store.PackageOccurrenceID(pkg.PackageID, key)
+		occurrence := productionstore.PackageOccurrenceID(pkg.PackageID, key)
 		receipt, err := w.cfg.Catalog.PackageImportHead(ctx, pkg.PackageID, key)
-		if errors.Is(err, store.ErrNotFound) {
-			receipt, err = w.importRecord(ctx, job, pkg, run, resolver, volumes, packageDir,
+		if errors.Is(err, corestore.ErrNotFound) {
+			// Receipts form a prefix. Queue the remaining files in the order importRecord consumes them.
+			if stager == nil {
+				stager = &packageStager{worker: w, job: job, run: run, resolver: resolver, volumes: volumes, destination: packageDir}
+				inputs = make([][]packageFileInput, len(manifest.Records))
+				for i := index; i < len(manifest.Records); i++ {
+					r := manifest.Records[i]
+					id := productionstore.PackageOccurrenceID(pkg.PackageID, keys[r.DocID])
+					inputs[i] = stager.enqueue(id, r, pagesByDocument[r.DocID])
+				}
+			}
+			receipt, err = w.importRecord(ctx, job, pkg, stager, inputs[index],
 				record, manifest.Mapping, pagesByDocument[record.DocID], index, key, occurrence,
 				keys, familyIDs[record.DocID], work.AcceptPartial, work.IndexSuppliedText, profile.Encoding)
 		}
@@ -331,7 +357,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		if receipt.State == "committed" {
 			if data.Member == nil || data.Member.OccurrenceID != occurrence ||
 				data.Member.ContentVersionID != receipt.ContentVersionID {
-				return store.ErrPackageConflict
+				return querystore.ErrPackageConflict
 			}
 			if err := w.ensureCustodian(ctx, pkg.PackageID, key, occurrence, record, manifest.Mapping); err != nil {
 				return err
@@ -356,8 +382,11 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			gaps++
 		}
 	}
-	if committed == 0 || gaps > 0 && !work.AcceptPartial {
-		return store.ErrPackageConflict
+	// A record without a document is one whose row declares no file, or, in a
+	// partial import, one whose files are gone. A strict import has already
+	// refused a missing declared file.
+	if committed == 0 {
+		return querystore.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
 	if err != nil {
@@ -384,7 +413,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		}
 		var data packageImportReceiptData
 		if err := json.Unmarshal(receipt.ReceiptJSON, &data); err != nil || data.Member == nil {
-			return store.ErrPackageConflict
+			return querystore.ErrPackageConflict
 		}
 		member := *data.Member
 		if err := normalizeCommittedPackageFamily(&member, record, recordsByDocument,
@@ -414,12 +443,12 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		state = "partial"
 	}
 	return w.cfg.Mutate(ctx, func() error {
-		_, finishErr := w.cfg.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, state, snapshotID, spool)
+		_, finishErr := w.cfg.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, state, "", snapshotID, spool)
 		return finishErr
 	})
 }
 
-func (w *PackageImportWorker) loadManifest(ctx context.Context, pkg store.Package) (loadfile.Manifest, error) {
+func (w *PackageImportWorker) loadManifest(ctx context.Context, pkg productionstore.Package) (loadfile.Manifest, error) {
 	stream, size, err := w.cfg.Blobs.OpenStreamContext(ctx, pkg.ManifestBlobSHA256)
 	if err != nil {
 		return loadfile.Manifest{}, err
@@ -432,7 +461,7 @@ func (w *PackageImportWorker) loadManifest(ctx context.Context, pkg store.Packag
 		return loadfile.Manifest{}, err
 	}
 	if manifest.ProfileSHA256 != pkg.ProfileSHA256 || manifest.MappingSHA256 != pkg.MappingSHA256 {
-		return loadfile.Manifest{}, store.ErrPackageConflict
+		return loadfile.Manifest{}, querystore.ErrPackageConflict
 	}
 	return manifest, nil
 }
@@ -442,7 +471,7 @@ func (w *PackageImportWorker) sourceRoot(ctx context.Context, owner string, work
 		return work.SourceLocator, func() error { return nil }, nil
 	}
 	if w.cfg.OpenContainer == nil {
-		return "", nil, store.ErrMailboxConflict
+		return "", nil, corestore.ErrMailboxConflict
 	}
 	reader, size, err := w.cfg.OpenContainer(ctx, owner, work.SourceLocator)
 	if err != nil {
@@ -459,9 +488,9 @@ func (w *PackageImportWorker) sourceRoot(ctx context.Context, owner string, work
 // source. A strict import also requires the source root inventory to match the
 // preflight digest; a partial import tolerates files that vanished after
 // preflight and records them as gaps.
-func verifyPackageVolumes(pkg store.Package, manifest loadfile.Manifest, resolver *loadfile.Resolver, strict bool) error {
+func verifyPackageVolumes(pkg productionstore.Package, manifest loadfile.Manifest, resolver *loadfile.Resolver, strict bool) error {
 	if len(pkg.Volumes) != len(manifest.Volumes) {
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	rootDigest, err := resolver.RootDigest()
 	if err != nil {
@@ -475,17 +504,17 @@ func verifyPackageVolumes(pkg store.Package, manifest loadfile.Manifest, resolve
 		}
 		if bound.Ordinal != volume.Ordinal || bound.VolumeName != volume.Name ||
 			bound.DeclaredRoot != volume.DeclaredRoot || bound.MappedRoot != mapped {
-			return store.ErrPackageConflict
+			return querystore.ErrPackageConflict
 		}
 		if !strict {
 			continue
 		}
-		binding, err := store.PackageVolumeRootBinding(rootDigest, mapped)
+		binding, err := productionstore.PackageVolumeRootBinding(rootDigest, mapped)
 		if err != nil {
 			return err
 		}
 		if binding != bound.ResolvedRootSHA256 {
-			return fmt.Errorf("package source root %s changed after preflight: %w", volume.Name, store.ErrPackageConflict)
+			return fmt.Errorf("package source root %s: %w", volume.Name, errPackageSourceChanged)
 		}
 	}
 	return nil
@@ -514,12 +543,11 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 		if ref.Role == "page_image" {
 			key := fileKey{ref.Volume, ref.RelPath}
 			if previous, exists := verified[key]; exists && previous != ref {
-				return nil, store.ErrPackageConflict
+				return nil, querystore.ErrPackageConflict
 			}
 			verified[key] = ref
 		}
 	}
-	documentByKey := make(map[string]string, len(manifest.Records)*2)
 	producedByDocument := make(map[string]map[fileKey]loadfile.FileRef, len(manifest.Records))
 	for _, record := range manifest.Records {
 		produced := make(map[fileKey]loadfile.FileRef)
@@ -529,21 +557,19 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 			}
 		}
 		producedByDocument[record.DocID] = produced
-		for _, key := range append([]string{record.DocID}, packageBeginLabels(record)...) {
-			if key == "" || documentByKey[key] != "" && documentByKey[key] != record.DocID {
-				return nil, store.ErrPackageConflict
-			}
-			documentByKey[key] = record.DocID
-		}
 	}
+	documents := loadfile.PageMapDocuments(manifest.Records, manifest.Images)
 	pages := make(map[string][]packageImageFile)
 	document := ""
 	for _, image := range manifest.Images {
 		if image.DocumentBreak {
-			document = documentByKey[image.ImageKey]
+			document = ""
+			if matches := documents[image.ImageKey]; len(matches) == 1 {
+				document = manifest.Records[matches[0]].DocID
+			}
 		}
 		if document == "" || image.PageOrdinal < 1 {
-			return nil, store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		key := fileKey{image.Volume, image.RelPath}
 		ref, ok := producedByDocument[document][key]
@@ -551,21 +577,11 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 			ref, ok = verified[key]
 		}
 		if !ok {
-			return nil, store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		pages[document] = append(pages[document], packageImageFile{Image: image, File: ref})
 	}
 	return pages, nil
-}
-
-func packageBeginLabels(record loadfile.Record) []string {
-	var labels []string
-	for _, field := range record.Fields {
-		if (field.Canonical == "loadfile.label.begin" || field.Canonical == "loadfile.label.assigned.begin") && field.Raw != "" {
-			labels = append(labels, field.Raw)
-		}
-	}
-	return labels
 }
 
 // packageFamilyIDs joins parent trees named by the same group without adding
@@ -585,7 +601,7 @@ func packageFamilyIDs(packageID string, records []loadfile.Record, keys map[stri
 		seen := make(map[string]bool)
 		for ancestor := record.DocID; parents[ancestor] != ""; {
 			if seen[ancestor] || keys[parents[ancestor]] == "" {
-				return nil, store.ErrPackageConflict
+				return nil, querystore.ErrPackageConflict
 			}
 			seen[ancestor] = true
 			ancestor = parents[ancestor]
@@ -617,54 +633,63 @@ func packageFamilyIDs(packageID string, records []loadfile.Record, keys map[stri
 	}
 	result := make(map[string]string, len(roots))
 	for document, root := range roots {
-		result[document] = store.PackageOccurrenceID(packageID, keys[resolve(root)])
+		result[document] = productionstore.PackageOccurrenceID(packageID, keys[resolve(root)])
 	}
 	return result, nil
 }
 
-func normalizeCommittedPackageFamily(member *store.CollectionSnapshotMember, record loadfile.Record,
+func normalizeCommittedPackageFamily(member *querystore.CollectionSnapshotMember, record loadfile.Record,
 	records map[string]loadfile.Record, committed map[string]bool, keys map[string]string, packageID string,
 ) error {
 	member.ParentOccurrenceID = ""
 	seen := map[string]bool{record.DocID: true}
 	for ancestorID := record.Family.ParentDocID; ancestorID != ""; {
 		if seen[ancestorID] || keys[ancestorID] == "" {
-			return store.ErrPackageConflict
+			return querystore.ErrPackageConflict
 		}
 		seen[ancestorID] = true
 		if committed[ancestorID] {
-			occurrence := store.PackageOccurrenceID(packageID, keys[ancestorID])
+			occurrence := productionstore.PackageOccurrenceID(packageID, keys[ancestorID])
 			if member.ParentOccurrenceID == "" {
 				member.ParentOccurrenceID = occurrence
 			}
 		}
 		ancestor, ok := records[ancestorID]
 		if !ok {
-			return store.ErrPackageConflict
+			return querystore.ErrPackageConflict
 		}
 		ancestorID = ancestor.Family.ParentDocID
 	}
 	return nil
 }
 
+// packageSizeChanged marks the resolver's size-change rejection, the only
+// malformed-input error Open and Close can return, as a changed package source.
+func packageSizeChanged(err error) error {
+	if errors.Is(err, loadfile.ErrMalformedInput) {
+		return errors.Join(errPackageSourceChanged, err)
+	}
+	return err
+}
+
 func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	volume loadfile.Volume, ref loadfile.FileRef,
 ) error {
 	if ref.Status != packageStateAvailable || !canonical.IsSHA256Hex(ref.SHA256) || ref.Size < 0 {
-		return store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
 	source, err := resolver.Open(volume, ref.RelPath)
 	if err != nil {
-		return fmt.Errorf("open admitted package file: %w", store.ErrPackageConflict)
+		return fmt.Errorf("open admitted package file: %w", errPackageSourceChanged)
 	}
 	digest := sha256.New()
 	count, readErr := io.Copy(digest, mediaContextReader{ctx: ctx, r: source})
-	closeErr := source.Close()
+	closeErr := packageSizeChanged(source.Close())
 	if err := errors.Join(readErr, closeErr, ctx.Err()); err != nil {
 		return err
 	}
 	if count != ref.Size || hex.EncodeToString(digest.Sum(nil)) != ref.SHA256 {
-		return store.ErrPackageConflict
+		return errPackageSourceChanged
 	}
 	return nil
 }
@@ -678,24 +703,26 @@ func packageImportSnapshotID(packageID string) string {
 	return id.String()
 }
 
+// indexPackageSuppliedText returns one gap for each text file it cannot index.
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
-	occurrenceID, encoding string, member *store.CollectionSnapshotMember,
-) error {
+	occurrenceID, encoding string, record loadfile.Record, member *querystore.CollectionSnapshotMember,
+) ([]string, error) {
+	var gaps []string
 	for index := range member.Representations {
 		rep := &member.Representations[index]
 		if rep.Role != "supplied_text" || rep.Status != packageStateAvailable {
 			continue
 		}
 		if rep.ContentVersionID == "" {
-			return store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		sourceVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, member.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		textVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, rep.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var generation string
 		if err := w.cfg.Mutate(ctx, func() error {
@@ -704,70 +731,78 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 				packageID, occurrenceID, sourceVersion, textVersion, encoding)
 			return publishErr
 		}); err != nil {
-			if errors.Is(err, store.ErrLexicalGenerationStale) {
-				return err
+			if errors.Is(err, errSuppliedTextUnindexed) {
+				// A representation's ordinal is its file's position in the record.
+				ref := record.Files[rep.Ordinal]
+				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
+				continue
 			}
-			return fmt.Errorf("%w: %w", errPackageSuppliedText, err)
+			if errors.Is(err, photostore.ErrLexicalGenerationStale) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", errPackageSuppliedText, err)
 		}
 		if generation == "" {
-			return store.ErrPackageConflict
+			return nil, querystore.ErrPackageConflict
 		}
 		rep.TextAuthority = "supplied"
 		rep.LexicalGenerationID = generation
 	}
-	return nil
+	return gaps, nil
 }
 
-func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
-	run store.IngestRun, resolver *loadfile.Resolver, volumes map[string]loadfile.Volume,
-	destination store.Node, record loadfile.Record, mapping loadfile.Mapping, pages []packageImageFile, ordinal int, key, occurrence string,
+func (w *PackageImportWorker) importRecord(ctx context.Context, job productionstore.PackageImportJob, pkg productionstore.Package,
+	stager *packageStager, files []packageFileInput, record loadfile.Record, mapping loadfile.Mapping, pages []packageImageFile, ordinal int, key, occurrence string,
 	keys map[string]string, familyID string, acceptPartial, indexSuppliedText bool, encoding string,
-) (store.PackageImportReceipt, error) {
+) (productionstore.PackageImportReceipt, error) {
 	raw, err := canonical.Marshal(record)
 	if err != nil {
-		return store.PackageImportReceipt{}, err
+		return productionstore.PackageImportReceipt{}, err
 	}
 	if len(raw) > 1<<20 {
-		return store.PackageImportReceipt{}, loadfile.ErrLoadfileLimit
+		return productionstore.PackageImportReceipt{}, loadfile.ErrLoadfileLimit
 	}
 	frozenFields := frozenPackageFields(record, mapping)
 	frozenJSON, err := canonical.Marshal(frozenFields)
 	if err != nil {
-		return store.PackageImportReceipt{}, err
+		return productionstore.PackageImportReceipt{}, err
 	}
-	recordRow := store.PackageRecordRow{PackageID: pkg.PackageID, RowID: key,
+	recordRow := productionstore.PackageRecordRow{PackageID: pkg.PackageID, RowID: key,
 		LoadFile: record.LoadFile, RowOrdinal: record.RowOrdinal, OccurrenceID: occurrence,
 		RawJSON: raw, RawSHA256: renditionBytesSHA256(raw), Sensitive: packageRowSensitive(frozenFields)}
-	member := store.CollectionSnapshotMember{Ordinal: ordinal + 1, OccurrenceID: occurrence,
+	member := querystore.CollectionSnapshotMember{Ordinal: ordinal + 1, OccurrenceID: occurrence,
 		FamilyID: familyID, DisplayName: record.DocID,
 		FrozenFieldsJSON: string(frozenJSON), DocumentKind: "file"}
 	if record.Family.ParentDocID != "" {
 		parentKey := keys[record.Family.ParentDocID]
 		if parentKey == "" {
-			return store.PackageImportReceipt{}, store.ErrPackageConflict
+			return productionstore.PackageImportReceipt{}, querystore.ErrPackageConflict
 		}
-		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
+		member.ParentOccurrenceID = productionstore.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
-	for index, ref := range record.Files {
-		if ref.Role == "" {
-			return store.PackageImportReceipt{}, store.ErrPackageConflict
-		}
-		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-			Role: ref.Role, Ordinal: index, Status: "omitted", TextAuthority: "none",
+	hasNative := false
+	stager.pdfs = make(map[string]corestore.ContentWriteReceipt)
+	for i := range files {
+		input := &files[i]
+		ref := *input.ref
+		representation := querystore.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
+			Role: ref.Role, Ordinal: input.ordinal, Status: "omitted", TextAuthority: "none",
 			VerifiedPageCount: ref.VerifiedPageCount}
+		if input.page != nil {
+			representation.Role = "page_image"
+			representation.PageNumber = input.page.Image.PageOrdinal
+			representation.VerifiedPageCount = 0
+		} else if ref.Role == "" {
+			return productionstore.PackageImportReceipt{}, querystore.ErrPackageConflict
+		}
 		if ref.Status == "missing" {
 			representation.Status = "missing"
 			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 		} else if ref.Status == packageStateAvailable {
-			volume, ok := volumes[ref.Volume]
-			if !ok {
-				return store.PackageImportReceipt{}, store.ErrPackageConflict
-			}
-			staged, absent, stageErr := w.stageFile(ctx, job, run, resolver, volume, destination,
-				occurrence, index, ref)
+			staged, absent, stageErr := stager.next(ctx)
 			if stageErr != nil {
-				return store.PackageImportReceipt{}, stageErr
+				return productionstore.PackageImportReceipt{}, stageErr
 			}
 			if absent {
 				representation.Status = "missing"
@@ -778,61 +813,20 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.BlobSHA256 = staged.Version.BlobHash
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
-				if member.ContentVersionID == "" || ref.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
-					ref.Role == "native" && member.SourcePageCount == 0 {
+				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
+					representation.Role == "native" && !hasNative && member.SourcePageCount == 0 {
+					hasNative = representation.Role == "native"
 					member.NodeID = staged.Node.ID
 					member.ContentVersionID = staged.Version.ID
 					member.BlobSHA256 = staged.Version.BlobHash
 					member.Size = staged.Version.Size
 					member.DocumentKind = packageImportDocumentKind(ref)
-					if ref.VerifiedPageCount > 0 && member.DocumentKind == "pdf" {
+					if input.page != nil {
+						member.DocumentKind = "image"
+					} else if ref.VerifiedPageCount > 0 && member.DocumentKind == "pdf" {
 						member.SourcePageCount = ref.VerifiedPageCount
 						member.SelectedPDFSHA256 = staged.Version.BlobHash
 					}
-				}
-			}
-		} else if ref.Status != "" {
-			representation.Status = "unavailable"
-			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-		}
-		member.Representations = append(member.Representations, representation)
-	}
-	for index, page := range pages {
-		ref := page.File
-		if ref.Role == "produced_pdf" {
-			continue
-		}
-		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-			Role: "page_image", Ordinal: len(record.Files) + index, PageNumber: page.Image.PageOrdinal,
-			Status: "omitted", TextAuthority: "none"}
-		if ref.Status == "missing" {
-			representation.Status = "missing"
-			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-		} else if ref.Status == packageStateAvailable {
-			volume, ok := volumes[ref.Volume]
-			if !ok {
-				return store.PackageImportReceipt{}, store.ErrPackageConflict
-			}
-			staged, absent, stageErr := w.stageFile(ctx, job, run, resolver, volume, destination,
-				occurrence, len(record.Files)+index, ref)
-			if stageErr != nil {
-				return store.PackageImportReceipt{}, stageErr
-			}
-			if absent {
-				representation.Status = "missing"
-				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-			} else {
-				representation.Status = packageStateAvailable
-				representation.ContentVersionID = staged.Version.ID
-				representation.BlobSHA256 = staged.Version.BlobHash
-				representation.Size = staged.Version.Size
-				representation.MediaType = staged.Version.MimeType
-				if member.ContentVersionID == "" {
-					member.NodeID = staged.Node.ID
-					member.ContentVersionID = staged.Version.ID
-					member.BlobSHA256 = staged.Version.BlobHash
-					member.Size = staged.Version.Size
-					member.DocumentKind = "image"
 				}
 			}
 		} else if ref.Status != "" {
@@ -851,36 +845,47 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		}
 		if !found {
 			member.Representations = append(member.Representations,
-				store.CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: role,
+				querystore.CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: role,
 					Status: "omitted", TextAuthority: "none"})
 		}
 	}
 	if len(gaps) > 0 && !acceptPartial {
-		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, store.ErrPackageConflict)
+		return productionstore.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
+	}
+	for i, input := range files {
+		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
+			gaps = append(gaps, input.ref.PasswordLockedDetail())
+		}
 	}
 	state := "committed"
 	var contentVersionID string
-	var frozen *store.CollectionSnapshotMember
+	var frozen *querystore.CollectionSnapshotMember
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
 		if indexSuppliedText {
-			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
-				return store.PackageImportReceipt{}, err
+			unindexed, err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, record, &member)
+			if err != nil {
+				return productionstore.PackageImportReceipt{}, err
 			}
+			gaps = append(gaps, unindexed...)
 		}
 		frozen = &member
 	} else {
 		state = "rejected"
+		if len(gaps) == 0 {
+			gaps = []string{fmt.Sprintf("%s row %d: no file; metadata kept as record %s",
+				record.LoadFile, record.RowOrdinal, key)}
+		}
 	}
 	receiptJSON, err := canonical.Marshal(packageImportReceiptData{Member: frozen, Gaps: gaps})
 	if err != nil {
-		return store.PackageImportReceipt{}, err
+		return productionstore.PackageImportReceipt{}, err
 	}
-	receipt := store.PackageImportReceipt{ReceiptID: uuid.NewString(), PackageID: pkg.PackageID,
+	receipt := productionstore.PackageImportReceipt{ReceiptID: uuid.NewString(), PackageID: pkg.PackageID,
 		RecordKey: key, OccurrenceID: occurrence, ContentVersionID: contentVersionID,
 		State: state, ReceiptJSON: receiptJSON}
 	if state == "rejected" {
-		var rejected store.PackageImportReceipt
+		var rejected productionstore.PackageImportReceipt
 		err := w.cfg.Mutate(ctx, func() error {
 			var gapErr error
 			rejected, gapErr = w.cfg.Catalog.RecordPackageGapWithLease(ctx, job.ID, job.Epoch, job.Token, recordRow, receipt)
@@ -894,7 +899,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		labels = append(labels, packagePageLabels(pkg.PackageID, occurrence, contentVersionID,
 			pageProvenance, pageLabelSet, pages)...)
 	}
-	var committed store.PackageImportReceipt
+	var committed productionstore.PackageImportReceipt
 	err = w.cfg.Mutate(ctx, func() error {
 		var commitErr error
 		committed, commitErr = w.cfg.Catalog.CommitPackageRecordWithLease(ctx, job.ID, job.Epoch,
@@ -902,20 +907,20 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		return commitErr
 	})
 	if err != nil {
-		return store.PackageImportReceipt{}, err
+		return productionstore.PackageImportReceipt{}, err
 	}
 	return committed, nil
 }
 
 func packagePageLabels(packageID, occurrence, contentVersionID, provenance, labelSet string,
 	pages []packageImageFile,
-) []store.PackageLabelRow {
-	labels := make([]store.PackageLabelRow, 0, len(pages))
+) []productionstore.PackageLabelRow {
+	labels := make([]productionstore.PackageLabelRow, 0, len(pages))
 	for _, page := range pages {
 		if page.Image.ImageKey == "" {
 			continue
 		}
-		labels = append(labels, store.PackageLabelRow{PackageID: packageID, Provenance: provenance,
+		labels = append(labels, productionstore.PackageLabelRow{PackageID: packageID, Provenance: provenance,
 			LabelSet: labelSet, Label: page.Image.ImageKey,
 			OccurrenceID: occurrence, ContentVersionID: contentVersionID, PageNumber: page.Image.PageOrdinal,
 			PageState: "unknown", Endpoint: "page"})
@@ -944,82 +949,234 @@ func packagePageLabelAuthority(record loadfile.Record, pages []packageImageFile)
 	return packageDirectionReceived, packageDirectionReceived
 }
 
-func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageImportJob, run store.IngestRun,
-	resolver *loadfile.Resolver, volume loadfile.Volume, destination store.Node,
-	occurrence string, ordinal int, ref loadfile.FileRef,
-) (store.ContentWriteReceipt, bool, error) {
-	source, err := resolver.Open(volume, ref.RelPath)
-	if errors.Is(err, loadfile.ErrUnsafeReference) {
-		return store.ContentWriteReceipt{}, true, nil
+type packageFileInput struct {
+	occurrence string
+	ordinal    int
+	ref        *loadfile.FileRef
+	page       *packageImageFile
+}
+
+type stagedPackageFile struct {
+	*packageFileInput
+
+	written   blob.WriteReceipt
+	mediaType string
+	receipt   corestore.ContentWriteReceipt
+	absent    bool
+	err       error
+}
+
+type packageStager struct {
+	worker      *PackageImportWorker
+	job         productionstore.PackageImportJob
+	run         photostore.IngestRun
+	resolver    *loadfile.Resolver
+	volumes     map[string]loadfile.Volume
+	destination corestore.Node
+	pending     []*packageFileInput
+	ready       []stagedPackageFile
+	pdfs        map[string]corestore.ContentWriteReceipt
+}
+
+func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
+	files := make([]packageFileInput, 0, len(record.Files)+len(pages))
+	for i := range record.Files {
+		files = append(files, packageFileInput{occurrence: occurrence, ordinal: i, ref: &record.Files[i]})
 	}
+	for i := range pages {
+		if pages[i].File.Role != "produced_pdf" {
+			files = append(files, packageFileInput{occurrence: occurrence, ordinal: len(record.Files) + i, ref: &pages[i].File, page: &pages[i]})
+		}
+	}
+	for i := range files {
+		if files[i].ref.Status == packageStateAvailable {
+			s.pending = append(s.pending, &files[i])
+		}
+	}
+	return files
+}
+
+func (s *packageStager) next(ctx context.Context) (corestore.ContentWriteReceipt, bool, error) {
+	if len(s.ready) == 0 {
+		n := min(packageFileBatchSize, len(s.pending))
+		s.ready = make([]stagedPackageFile, n)
+		for i, input := range s.pending[:n] {
+			s.ready[i].packageFileInput = input
+		}
+		s.pending = s.pending[n:]
+		if err := s.locked(ctx, func() { s.stage(ctx) }); err != nil {
+			return corestore.ContentWriteReceipt{}, false, err
+		}
+	}
+	file := &s.ready[0]
+	s.ready = s.ready[1:]
+	if file.err == nil && !file.absent {
+		if err := s.locked(ctx, func() { file.err = s.publish(ctx, file) }); err != nil {
+			return corestore.ContentWriteReceipt{}, false, err
+		}
+	}
+	return file.receipt, file.absent, file.err
+}
+
+func (s *packageStager) locked(ctx context.Context, fn func()) error {
+	cfg := s.worker.cfg
+	return cfg.Mutate(ctx, func() error {
+		return cfg.Blobs.WithMutation(ctx, func() error {
+			fn()
+			return nil
+		})
+	})
+}
+
+// publish adds a saved file's document at its record's turn, so a resume never
+// finds documents for later records. Maintenance can remove uncataloged bytes
+// between the two leases, so missing bytes are saved again.
+func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	// Only share a document after verifying this copy's own bytes.
+	pdf := f.mediaType == "application/pdf"
+	if pdf {
+		if receipt, ok := s.pdfs[f.written.Hash]; ok {
+			f.receipt = receipt
+			return nil
+		}
+	}
+	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
 	if err != nil {
-		return store.ContentWriteReceipt{}, false, err
+		return err
 	}
+	if !stored {
+		source, err := s.resolver.Open(s.volumes[f.ref.Volume], f.ref.RelPath)
+		if err != nil {
+			return packageSizeChanged(err)
+		}
+		if err := s.save(ctx, f, source); err != nil {
+			return err
+		}
+	}
+	if err := s.catalog(ctx, f); err != nil {
+		return err
+	}
+	if pdf {
+		s.pdfs[f.written.Hash] = f.receipt
+	}
+	return nil
+}
+
+func (s *packageStager) stage(ctx context.Context) {
+	var group sync.WaitGroup
+	for i := range s.ready {
+		f := &s.ready[i]
+		volume, ok := s.volumes[f.ref.Volume]
+		if !ok {
+			f.err = querystore.ErrPackageConflict
+			break
+		}
+		source, err := s.resolver.Open(volume, f.ref.RelPath)
+		if errors.Is(err, loadfile.ErrUnsafeReference) {
+			f.absent = true
+			continue
+		}
+		if err != nil {
+			f.err = packageSizeChanged(err)
+			break
+		}
+		group.Go(func() { f.err = s.save(ctx, f, source) })
+	}
+	group.Wait()
+	shareCreatedWrites(s.ready)
+}
+
+// shareCreatedWrites gives duplicates the publishing writer's receipt, which may
+// restore missing authority before that writer's turn, even if it was rejected.
+func shareCreatedWrites(files []stagedPackageFile) {
+	created := make(map[string]blob.WriteReceipt, len(files))
+	for i := range files {
+		if files[i].written.Created {
+			created[files[i].written.Hash] = files[i].written
+		}
+	}
+	for i := range files {
+		if written, ok := created[files[i].written.Hash]; ok {
+			files[i].written = written
+		}
+	}
+}
+
+func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *loadfile.PackageFile) (err error) {
+	ref := f.ref
+	// Closing also checks that the file kept its size.
+	closeSource := sync.OnceValue(func() error { return packageSizeChanged(source.Close()) })
 	defer func() {
-		if source != nil {
-			_ = source.Close()
+		if closeErr := closeSource(); !errors.Is(err, closeErr) {
+			err = errors.Join(err, closeErr)
 		}
 	}()
 	if ref.SHA256 == "" || ref.Size < 0 {
-		return store.ContentWriteReceipt{}, false, store.ErrPackageConflict
+		return querystore.ErrPackageConflict
 	}
-	name := fmt.Sprintf("%s-%02d-%s%s", occurrence, ordinal, ref.Role, path.Ext(ref.RelPath))
 	original := ref.Volume + "/" + ref.RelPath
-	head := make([]byte, 512)
+	head := make([]byte, ingest.MIMESniffBytes(ref.RelPath))
 	n, readErr := io.ReadFull(source, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return store.ContentWriteReceipt{}, false, fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)
+		return fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)
 	}
 	if _, seekErr := source.Seek(0, io.SeekStart); seekErr != nil {
-		return store.ContentWriteReceipt{}, false, fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
+		return fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
 	}
-	mediaType := ingest.DetectMIME(ref.RelPath, head[:n])
-	var result store.ContentWriteReceipt
-	err = w.cfg.Mutate(ctx, func() error {
-		return w.cfg.Blobs.WithMutation(ctx, func() error {
-			written, writeErr := w.cfg.Blobs.WriteDetailedContext(ctx, source)
-			if writeErr != nil {
-				return writeErr
-			}
-			if written.Hash != ref.SHA256 || written.Size != ref.Size {
-				return fmt.Errorf("package source %s changed after preflight: %w", original, store.ErrPackageConflict)
-			}
-			encoding, encodeErr := written.EncodingName()
-			if encodeErr != nil {
-				return encodeErr
-			}
-			physical := store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
-				PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
-			result, writeErr = w.cfg.Catalog.IngestPackageFileWithReceipt(ctx, job, run, destination.ID,
-				name, written.Hash, written.Size, mediaType, original, physical)
-			if errors.Is(writeErr, store.ErrExists) {
-				result, writeErr = w.recoverStagedFile(ctx, run.ID(), destination, name, original, ref)
-			}
-			return writeErr
-		})
-	})
-	closeErr := source.Close()
-	source = nil
-	return result, false, errors.Join(err, closeErr)
+	f.mediaType = ingest.DetectMIME(ref.RelPath, head[:n])
+	// Check the content before it is published: an object store does not get
+	// back the space of a file that no document uses.
+	staged, err := s.worker.cfg.Blobs.Stage(ctx, source)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, staged.Discard()) }()
+	if written, ok := staged.InPlace(); ok {
+		f.written = written // also when it is refused; see shareCreatedWrites
+	}
+	if hash, size := staged.Identity(); hash != ref.SHA256 || size != ref.Size {
+		return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
+	}
+	if err := closeSource(); err != nil {
+		return err
+	}
+	f.written, err = staged.Publish(ctx)
+	return err
+}
+
+func (s *packageStager) catalog(ctx context.Context, f *stagedPackageFile) error {
+	ref, written := f.ref, f.written
+	name := fmt.Sprintf("%s-%02d-%s%s", f.occurrence, f.ordinal, ref.Role, path.Ext(ref.RelPath))
+	original := ref.Volume + "/" + ref.RelPath
+	encoding, err := written.EncodingName()
+	if err != nil {
+		return err
+	}
+	physical := corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
+	f.receipt, err = s.worker.cfg.Catalog.IngestPackageFileWithReceipt(ctx, s.job, s.run, s.destination.ID, name, written.Hash, written.Size, f.mediaType, original, physical)
+	if errors.Is(err, corestore.ErrExists) {
+		f.receipt, err = s.worker.recoverStagedFile(ctx, s.run.ID(), s.destination, name, original, *ref)
+	}
+	return err
 }
 
 func (w *PackageImportWorker) recoverStagedFile(ctx context.Context, ingestID string,
-	destination store.Node, name, original string, ref loadfile.FileRef,
-) (store.ContentWriteReceipt, error) {
+	destination corestore.Node, name, original string, ref loadfile.FileRef,
+) (corestore.ContentWriteReceipt, error) {
 	parentPath, err := w.cfg.Catalog.Path(ctx, destination.ID)
 	if err != nil {
-		return store.ContentWriteReceipt{}, err
+		return corestore.ContentWriteReceipt{}, err
 	}
 	node, err := w.cfg.Catalog.NodeByPath(ctx, path.Join(parentPath, name))
 	if err != nil {
-		return store.ContentWriteReceipt{}, err
+		return corestore.ContentWriteReceipt{}, err
 	}
 	if node.BlobHash != ref.SHA256 || node.Size != ref.Size || node.CurrentVersionID == "" {
-		return store.ContentWriteReceipt{}, store.ErrPackageConflict
+		return corestore.ContentWriteReceipt{}, querystore.ErrPackageConflict
 	}
 	provenance, err := w.cfg.Catalog.NodeProvenance(ctx, node.ID, 1000, 0)
 	if err != nil {
-		return store.ContentWriteReceipt{}, err
+		return corestore.ContentWriteReceipt{}, err
 	}
 	bound := false
 	for _, fact := range provenance.Items {
@@ -1029,13 +1186,13 @@ func (w *PackageImportWorker) recoverStagedFile(ctx context.Context, ingestID st
 		}
 	}
 	if !bound {
-		return store.ContentWriteReceipt{}, store.ErrPackageConflict
+		return corestore.ContentWriteReceipt{}, querystore.ErrPackageConflict
 	}
 	version, err := w.cfg.Catalog.ContentVersionByID(ctx, node.CurrentVersionID)
 	if err != nil {
-		return store.ContentWriteReceipt{}, err
+		return corestore.ContentWriteReceipt{}, err
 	}
-	return store.ContentWriteReceipt{Node: node, Version: version}, nil
+	return corestore.ContentWriteReceipt{Node: node, Version: version}, nil
 }
 
 func packageImportDocumentKind(ref loadfile.FileRef) string {
@@ -1049,22 +1206,22 @@ func packageImportDocumentKind(ref loadfile.FileRef) string {
 	}
 }
 
-func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []packageFrozenField {
+func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []querystore.PackageFrozenField {
 	explicit := make(map[int]bool, len(mapping.Columns))
 	for _, column := range mapping.Columns {
 		if column.SourceOrdinal != nil && column.Sensitive {
 			explicit[*column.SourceOrdinal] = true
 		}
 	}
-	result := make([]packageFrozenField, len(record.Fields))
+	result := make([]querystore.PackageFrozenField, len(record.Fields))
 	for index, field := range record.Fields {
-		result[index] = packageFrozenField{Field: field,
+		result[index] = querystore.PackageFrozenField{Field: field,
 			Sensitive: loadfile.PackageFieldSensitive(field.Canonical, explicit[field.Ordinal])}
 	}
 	return result
 }
 
-func packageRowSensitive(fields []packageFrozenField) bool {
+func packageRowSensitive(fields []querystore.PackageFrozenField) bool {
 	for _, field := range fields {
 		if field.Sensitive {
 			return true
@@ -1073,7 +1230,7 @@ func packageRowSensitive(fields []packageFrozenField) bool {
 	return false
 }
 
-func packageRecordLabels(packageID, occurrence, versionID string, record loadfile.Record) ([]store.PackageLabelRow, []store.PackageLabelRow) {
+func packageRecordLabels(packageID, occurrence, versionID string, record loadfile.Record) ([]productionstore.PackageLabelRow, []productionstore.PackageLabelRow) {
 	receivedSet, assignedSet := packageDirectionReceived, packageLabelProvenanceAssigned
 	for _, field := range record.Fields {
 		switch field.Canonical {
@@ -1087,7 +1244,7 @@ func packageRecordLabels(packageID, occurrence, versionID string, record loadfil
 			}
 		}
 	}
-	var received, assigned []store.PackageLabelRow
+	var received, assigned []productionstore.PackageLabelRow
 	for _, field := range record.Fields {
 		provenance, labelSet, endpoint := packageDirectionReceived, receivedSet, ""
 		switch field.Canonical {
@@ -1103,7 +1260,7 @@ func packageRecordLabels(packageID, occurrence, versionID string, record loadfil
 		if endpoint == "" || field.Raw == "" {
 			continue
 		}
-		label := store.PackageLabelRow{PackageID: packageID, Provenance: provenance,
+		label := productionstore.PackageLabelRow{PackageID: packageID, Provenance: provenance,
 			LabelSet: labelSet, Label: field.Raw,
 			OccurrenceID: occurrence, ContentVersionID: versionID, PageState: "unknown", Endpoint: endpoint}
 		if provenance == packageLabelProvenanceAssigned {
@@ -1133,7 +1290,7 @@ func (w *PackageImportWorker) ensureCustodian(ctx context.Context, packageID, re
 	if label == "" {
 		return nil
 	}
-	scope := store.CustodianScope{Kind: "package", PackageID: packageID,
+	scope := peoplestore.CustodianScope{Kind: "package", PackageID: packageID,
 		PackageRecordID: recordKey, HasPackageRecordID: true}
 	assignments, _, err := w.cfg.Catalog.Custodians(ctx, scope, false, 250, 0)
 	if err != nil {
@@ -1148,11 +1305,11 @@ func (w *PackageImportWorker) ensureCustodian(ctx context.Context, packageID, re
 			if assignment.Basis == "operator_assigned" {
 				return nil
 			}
-			return store.ErrCustodianConflict
+			return peoplestore.ErrCustodianConflict
 		}
 	}
 	return w.cfg.Mutate(ctx, func() error {
-		_, setErr := w.cfg.Catalog.SetCustodian(ctx, store.CustodianRequest{Scope: scope,
+		_, setErr := w.cfg.Catalog.SetCustodian(ctx, peoplestore.CustodianRequest{Scope: scope,
 			RawLabel: label, Rank: "primary", Basis: "package_column", SourceRef: sourceRef,
 			IfMatchRevision: 1})
 		return setErr

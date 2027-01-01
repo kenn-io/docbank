@@ -1,3 +1,4 @@
+import { waitForImages } from "./photo-fixture.js";
 import { fixedTempDir, prepareContext, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -27,6 +28,7 @@ test("photo search, whole-library facets and bounded relevance use the real vaul
     DOCBANK_HOME: vault,
     DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
   };
   const run = async (...args: string[]) =>
     (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();
@@ -118,7 +120,7 @@ test("photo search, whole-library facets and bounded relevance use the real vaul
         .getByRole("group", { name: "Lens facet" })
         .getByRole("button", { name: "RF 24-70mm F2.8, 5000 photos" }),
     ).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await waitForImages(page);
     for (const theme of ["light", "dark"]) {
       await page.evaluate((value) => {
         localStorage.setItem("docbank-theme", value);

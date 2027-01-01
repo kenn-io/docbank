@@ -120,6 +120,14 @@ coverage stays incomplete. If selected embeddings exist while the vector index
 is still catching up or stale, the route still returns `409 index_unavailable`
 or `409 stale_index` so clients can retry.
 
+## Reuse Markdown across applications
+
+Call `Vault.ResolveRenditions` with a profile and either the exact node and version or the file's SHA-256 and byte size.
+Match the result to your application's source before saving its `Reference` alongside your own ID.
+Map the reference's identity fields to an evidence-window request and check source access before each `Vault.ReadEvidenceWindow` call. A vault key doesn't grant access to a message or project.
+If a reference expires, resolve the same source again. For missing Markdown, review the processing plan before starting work.
+`ready` means the selected version has its own attachment to a compatible build; a later copy resolves as `missing` until an explicit `start_processing` call attaches the existing build.
+
 ## Read an exact media transcript
 
 To read a retained transcript, supply all three media IDs: the source, source
@@ -308,8 +316,9 @@ Inspect `truncated` before treating search results as complete. Each result's
 also be `fuzzy_name` or `fuzzy_path`. Name matches keep their ranking and appear
 before content-only matches.
 
-Content search covers current versions of verified UTF-8 plain text, Markdown,
-JSON, and JSONL documents up to 16 MiB, along with text layers in PDFs.
+Content search covers current versions of verified plain text, Markdown,
+JSON, and JSONL documents up to 16 MiB, along with text layers in PDFs. Text can
+be [UTF-8, marked UTF-16, or Windows-1252](../usage/searching.md#text-extraction).
 Extraction runs in the background. After a write, check `docbank jobs` or retry
 briefly before treating a missing content match as permanent. The daemon
 indexes PDF text layers automatically, and does not automatically run Office,
@@ -488,16 +497,19 @@ media type.
 
 ### Open an exact version in the browser
 
-To open a specific version in the authenticated web application, link to its
-root origin with the node ID and immutable version UUID in the fragment:
+To open a specific version in the authenticated web application, link to the
+application's address with the node ID and immutable version UUID in the
+fragment:
 
 ```text
 https://docbank.example/#node=42&version=11111111-1111-4111-8111-111111111111
 ```
 
 Use the browser sign-in origin configured by the operator, which can differ from
-the API endpoint. Host the application at the origin root; its API requests use
-root-relative paths. Never put an API key in the link or use an unauthenticated
+the API endpoint. If the operator
+[serves Docbank under a path](../usage/web.md#serve-docbank-under-a-path),
+keep it in the link, as in `https://docbank.example/archive/#node=42&version=…`.
+Never put an API key in the link or use an unauthenticated
 content URL.
 
 After sign-in, Docbank fetches the node and version directly. The version drawer
@@ -917,7 +929,7 @@ Do not treat a `409 exists` response as automatic success. Resolve the existing
 name and verify that it is the directory your workflow intended.
 
 `POST /api/v1/ingest` reads absolute paths on the daemon host and is restricted
-to loopback callers. It is not a file-upload endpoint.
+to direct loopback requests, without forwarding headers. It is not a file-upload endpoint.
 
 Before ingesting a large tree, inventory the selection first. This request
 reads filesystem metadata without opening file content or mutating the vault:

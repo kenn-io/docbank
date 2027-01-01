@@ -29,10 +29,7 @@ import (
 
 func TestMCPOriginalDownloadAmbiguousTickets(t *testing.T) {
 	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errDaemonUnavailable
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&acquisitions)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	handler, err := server.HTTPTransportHandler(HTTPOptions{BearerToken: "synthetic-bearer"})
 	require.NoError(t, err)
@@ -52,7 +49,7 @@ func TestMCPOriginalDownloadAdmission(t *testing.T) {
 			acquisitions.Add(1)
 			<-ctx.Done()
 			return nil, ctx.Err()
-		}, func(*daemonconn.Connection) error { return nil })
+		}, keepConnection)
 		server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 		handler, err := server.HTTPTransportHandler(HTTPOptions{BearerToken: "synthetic-bearer", limits: httpLimits{MaxConcurrentRequests: 1}})
 		require.NoError(t, err)

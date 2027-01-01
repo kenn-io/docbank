@@ -28,8 +28,7 @@ func TestKataAllowedProjectsTOML(t *testing.T) {
 			root := t.TempDir()
 			text := "[integrations.kata]\nenabled=true\nendpoint='http://127.0.0.1:7777'\napi_key_env='DKE_TEST_KATA_KEY'\nallowed_projects=" + tc.value
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(text), 0600))
-			cfg, err := Load(root)
-			require.NoError(t, err)
+			cfg := mustLoad(t, root)
 			connection, err := cfg.Integrations.Kata.Resolve(root)
 			if tc.wantError != "" {
 				require.ErrorContains(t, err, tc.wantError)
@@ -42,8 +41,7 @@ func TestKataAllowedProjectsTOML(t *testing.T) {
 			var encoded bytes.Buffer
 			require.NoError(t, toml.NewEncoder(&encoded).Encode(map[string]any{"integrations": cfg.Integrations}))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0600))
-			reloaded, err := Load(root)
-			require.NoError(t, err)
+			reloaded := mustLoad(t, root)
 			require.Equal(t, cfg.Integrations.Kata.AllowedProjects, reloaded.Integrations.Kata.AllowedProjects)
 		})
 	}
@@ -67,10 +65,9 @@ func TestKataConfigErrorsOnlyBlockIntegrationResolution(t *testing.T) {
 			root := t.TempDir()
 			text := "[integrations.kata]\napi_key_env='DKE_TEST_KATA_KEY'\n" + tc.section + "\n"
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(text), 0600))
-			cfg, err := Load(root)
-			require.NoError(t, err)
+			cfg := mustLoad(t, root)
 			require.NoError(t, cfg.Validate())
-			_, err = cfg.Integrations.Kata.Resolve(root)
+			_, err := cfg.Integrations.Kata.Resolve(root)
 			require.ErrorContains(t, err, tc.wantError)
 			require.NotContains(t, err.Error(), "literal-secret")
 		})
@@ -82,8 +79,7 @@ func TestKataPrivateNetworkTOML(t *testing.T) {
 	root := t.TempDir()
 	text := "[integrations.kata]\nenabled=true\nendpoint='http://kata:7777'\napi_key_env='DKE_TEST_KATA_KEY'\ntrust_private_network=true"
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(text), 0600))
-	cfg, err := Load(root)
-	require.NoError(t, err)
+	cfg := mustLoad(t, root)
 	connection, err := cfg.Integrations.Kata.Resolve(root)
 	require.NoError(t, err)
 	require.Equal(t, "http://kata:7777", connection.Endpoint)

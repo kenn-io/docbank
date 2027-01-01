@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestPackageContainerHTTPUploadAndSeal(t *testing.T) {
@@ -23,9 +23,7 @@ func TestPackageContainerHTTPUploadAndSeal(t *testing.T) {
 	digest := hex.EncodeToString(hash[:])
 	declared := map[string]any{"container_id": "pkg-1", "sha256": digest, "size": len(raw)}
 	created := srv.call(t, http.MethodPost, "/api/v1/packages/containers", mustPackageJSON(t, declared), nil)
-	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	var container api.PackageContainer
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &container))
+	container := decodeRecorded[api.PackageContainer](t, http.StatusCreated, created)
 	require.Equal(t, "pkg-1", container.ContainerID)
 	require.Equal(t, "zip", container.Format)
 	require.Equal(t, "uploading", container.State)
@@ -45,7 +43,7 @@ func TestPackageContainerHTTPUploadAndSeal(t *testing.T) {
 	require.Equal(t, "sealed", container.State)
 	stored, err := db.MailboxContainer(t.Context(), "vault:"+db.VaultID(), "pkg-1")
 	require.NoError(t, err)
-	require.Equal(t, store.MailboxChunk{Index: 0, SHA256: digest, Size: int64(len(raw))}, stored.Chunks[0])
+	require.Equal(t, productionstore.MailboxChunk{Index: 0, SHA256: digest, Size: int64(len(raw))}, stored.Chunks[0])
 	got := srv.get(t, "/api/v1/packages/containers/pkg-1")
 	require.Equal(t, http.StatusOK, got.Code)
 	require.JSONEq(t, sealed.Body.String(), got.Body.String())
@@ -99,9 +97,7 @@ func TestPackageContainerSealRejectsWrongFullHash(t *testing.T) {
 	require.Equal(t, 409, seal.Code, seal.Body.String())
 	require.Contains(t, seal.Body.String(), "mailbox_conflict")
 	retained := srv.get(t, "/api/v1/packages/containers/wrong-hash-zip")
-	require.Equal(t, http.StatusOK, retained.Code, retained.Body.String())
-	var container api.PackageContainer
-	require.NoError(t, json.Unmarshal(retained.Body.Bytes(), &container))
+	container := decodeRecorded[api.PackageContainer](t, http.StatusOK, retained)
 	require.Equal(t, "uploading", container.State)
 }
 

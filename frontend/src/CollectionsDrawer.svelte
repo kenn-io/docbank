@@ -304,22 +304,25 @@
                 openGeneration += 1;
                 selected = null;
                 qualityOpen = false;
-              }}><ArrowLeftIcon size="14" aria-hidden="true" /></IconButton
+              }}
             >
+              <ArrowLeftIcon size="14" aria-hidden="true" />
+            </IconButton>
             <h3 id="import-heading">{displayName(current)}</h3>
           </div>
           <div class="tool-row-actions">
             <Button
               size="sm"
               ariaExpanded={qualityOpen}
-              onclick={() => (qualityOpen = !qualityOpen)}>Quality</Button
+              onclick={() => (qualityOpen = !qualityOpen)}
             >
-            {#if onnewquery}<Button
-                size="sm"
-                label="Search this import"
-                onclick={() => onnewquery?.(current.id)}
-                ><SearchIcon size="14" aria-hidden="true" /></Button
-              >{/if}
+              Quality
+            </Button>
+            {#if onnewquery}
+              <Button size="sm" label="Search this import" onclick={() => onnewquery?.(current.id)}>
+                <SearchIcon size="14" aria-hidden="true" />
+              </Button>
+            {/if}
           </div>
         </div>
         <InspectorDetails
@@ -355,46 +358,57 @@
                 disabled={labelLoading || labelPending || !observedLabel}
                 invalid={Boolean(labelError)}
               />
-              {#if observedLabel?.label !== null && observedLabel?.label !== undefined}<Button
+              {#if observedLabel?.label !== null && observedLabel?.label !== undefined}
+                <Button
                   disabled={labelLoading || labelPending}
-                  onclick={() => void saveLabel(null)}>Clear</Button
-                >{/if}
+                  onclick={() => void saveLabel(null)}
+                >
+                  Clear
+                </Button>
+              {/if}
               <Button
                 type="submit"
                 tone="info"
                 surface="solid"
-                disabled={labelLoading ||
+                disabled={
+                  labelLoading ||
                   labelPending ||
                   !observedLabel ||
                   labelDraft === "" ||
-                  labelDraft === (observedLabel?.label ?? "")}
-                >{labelPending ? "Saving…" : "Save label"}</Button
+                  labelDraft === (observedLabel?.label ?? "")
+                }
               >
+                {labelPending ? "Saving…" : "Save label"}
+              </Button>
             </form>
           {/if}
-          {#if labelError}<div class="tool-heading">
+          {#if labelError}
+            <div class="tool-heading">
               <p class="tool-error" role="alert">{labelError}</p>
-              <Button size="sm" disabled={labelLoading} onclick={() => void reloadLabel()}
-                >Reload label</Button
-              >
-            </div>{/if}
+              <Button size="sm" disabled={labelLoading} onclick={() => void reloadLabel()}>
+                Reload label
+              </Button>
+            </div>
+          {/if}
         </div>
-        {#if qualityOpen}<QualityPanel
+        {#if qualityOpen}
+          <QualityPanel
             {session}
             collectionID={current.id}
             {profile}
             onprofile={(name) => (profile = name)}
             onnewquery={onqualityquery}
             {onauthfailure}
-          />{/if}
+          />
+        {/if}
       </section>
 
       <section class="tool-section" aria-labelledby="import-members-heading">
         <div class="tool-heading">
           <h3 id="import-members-heading">Documents</h3>
-          {#if memberTotal > members.length}<span class="tool-muted"
-              >{members.length} of {memberTotal}</span
-            >{/if}
+          {#if memberTotal > members.length}
+            <span class="tool-muted">{members.length} of {memberTotal}</span>
+          {/if}
         </div>
         {#if memberLoading}
           <p class="tool-muted"><Spinner size={14} /> Loading…</p>
@@ -411,17 +425,18 @@
               <li>
                 <div class="tool-row-main">
                   <strong title={member.name}>{member.name}</strong>
-                  <span class="tool-truncate-start" title={member.path}
-                    ><bdi>{member.path} · {formatBytes(member.size)}</bdi></span
-                  >
+                  <span class="tool-truncate-start" title={member.path}>
+                    <bdi>{member.path} · {formatBytes(member.size)}</bdi>
+                  </span>
                 </div>
                 <Button
                   size="sm"
                   disabled={openingMemberID !== null}
                   onclick={() => void openMember(member)}
                   ariaLabel={`Open document ${member.path}`}
-                  >{openingMemberID === member.id ? "Opening…" : "Open"}</Button
                 >
+                  {openingMemberID === member.id ? "Opening…" : "Open"}
+                </Button>
               </li>
             {/each}
           </ul>
@@ -443,11 +458,10 @@
               >
                 <span class="tool-row-main">
                   <strong>{displayName(collection)}</strong>
-                  <span
-                    >{collection.file_count} document{collection.file_count === 1 ? "" : "s"} · {formatBytes(
-                      collection.total_bytes,
-                    )} · {formatDate(collection.started_at)}</span
-                  >
+                  <span>
+                    {collection.file_count} document{collection.file_count === 1 ? "" : "s"} ·
+                    {formatBytes(collection.total_bytes)} · {formatDate(collection.started_at)}
+                  </span>
                 </span>
                 <ChevronRightIcon size="16" aria-hidden="true" />
               </button>

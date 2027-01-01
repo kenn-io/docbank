@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/backup"
 )
@@ -36,7 +37,7 @@ func TestBackupRepositoryClaimMovesCaptureBetweenInstallations(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "restored")
 	_, err = backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target})
 	require.NoError(t, err)
-	restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
+	restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), corestore.DefaultSQLiteDriver())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	restoredBlobs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
@@ -53,9 +54,7 @@ func TestBackupRepositoryClaimMovesCaptureBetweenInstallations(t *testing.T) {
 	require.Contains(t, body, `"code":"backup_repository_claim_required"`)
 
 	response, body = do(t, server, http.MethodPost, "/api/v1/backup/claim", nil, map[string]any{})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var preview backupapp.RepositoryClaim
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
+	preview := decodeReply[backupapp.RepositoryClaim](t, http.StatusOK, response, body)
 	require.False(t, preview.Owned)
 	require.True(t, preview.Takeover)
 	require.Equal(t, 1, preview.SnapshotCount)

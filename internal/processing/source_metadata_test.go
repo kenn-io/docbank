@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -13,6 +14,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +25,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -39,17 +45,28 @@ func TestExtractSourceMetadataFromSyntheticFormats(t *testing.T) {
 		sensitive string
 		facts     map[string]document.SourceMetadataValueV1
 	}{
-		{name: "PDF info and XMP", payload: syntheticMetadataPDF(9), keys: []string{"created", "creators", "description", "keywords", "modified", "page_count", "pdf.info.embedded_file_count", "pdf.info.encrypted", "pdf.info.has_javascript", "pdf.info.has_launch_actions", "pdf.info.signature_field_count", "subject", "title"}},
+		{name: "PDF info and XMP", payload: syntheticMetadataPDFWithInfo(9,
+			"<< /Title (Quarterly report) /Author (Records Office, Inc.; Clerk, Jo) /Subject (Synthetic) /Keywords (one,two) /CreationDate (D:20240102030405) >>"),
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("Records Office, Inc.", "Clerk, Jo"), "keywords": listValue("one", "two")}, keys: []string{"created", "creators", "description", "keywords", "modified", "page_count", "pdf.info.embedded_file_count", "pdf.info.encrypted", "pdf.info.has_javascript", "pdf.info.has_launch_actions", "pdf.info.signature_field_count", "subject", "title"}},
 		{name: "PDF locked", payload: locked, facts: map[string]document.SourceMetadataValueV1{"pdf.info.encrypted": {Kind: document.SourceMetadataBoolean, Boolean: new(true)}}, keys: []string{"pdf.info.encrypted"}},
 		{name: "OOXML core, app, and custom", payload: ooxml, keys: []string{"created", "office.core.word_count", "office.custom.matter_number", "page_count", "title"}},
 		{name: "RFC 5322 email", payload: []byte("From: Ada <ada@example.test>\r\nTo: Grace <grace@example.test>\r\nBcc: Private <private@example.test>\r\nSubject: Synthetic mail\r\nDate: Tue, 2 Jan 2024 03:04:05 -0700\r\n\r\nbody"), keys: []string{"email.bcc", "email.from", "email.sent", "email.subject", "email.to"}, sensitive: "email.bcc"},
 		{name: "iCalendar", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Synthetic meeting\r\nDTSTART:20240102T030405\r\nDTEND:20240102T040405\r\nEND:VEVENT\r\nEND:VCALENDAR"), keys: []string{"calendar.event.e000001.end", "calendar.event.e000001.start", "title"}},
+		{name: "iCalendar quoted colon, escapes and reminder", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
+			"ORGANIZER;CN=\"Budget: Office\":mailto:clerk@example.test\r\nSUMMARY:Budget\\, staffing\\; Q3\r\n" +
+			"BEGIN:VALARM\r\nDESCRIPTION:This is an event reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR"),
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("mailto:clerk@example.test"), "title": stringValue("Budget, staffing; Q3")},
+			keys:  []string{"creators", "title"}},
+		{name: "iCalendar with byte order mark", payload: []byte("\ufeffBEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDESCRIPTION:Line one\\nLine two\r\nEND:VEVENT\r\nEND:VCALENDAR"),
+			facts: map[string]document.SourceMetadataValueV1{"description": stringValue("Line one\nLine two")},
+			keys:  []string{"description"}},
 		{name: "JPEG EXIF", payload: syntheticExifJPEG(), keys: []string{"creators", "description", "media.container.animated", "media.container.format", "media.container.frame_count", "media.container.height_px", "media.container.kind", "media.container.width_px"}},
 		{name: "ID3 media tags", payload: syntheticID3Tag(4,
 			syntheticID3Frame{id: "TIT2", encoding: 3, text: []byte("Synthetic song")},
-			syntheticID3Frame{id: "TPE1", encoding: 3, text: []byte("Ada")},
+			syntheticID3Frame{id: "TPE1", encoding: 3, text: []byte("Records Office, Inc.\x00Clerk, Casey")},
 			syntheticID3Frame{id: "TALB", encoding: 3, text: []byte("Synthetic album")}),
-			keys: []string{"creators", "media.id3.album", "title"}},
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("Records Office, Inc.", "Clerk, Casey")},
+			keys:  []string{"creators", "media.id3.album", "title"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), testCase.payload)
@@ -74,6 +91,14 @@ func TestExtractSourceMetadataFromSyntheticFormats(t *testing.T) {
 			assert.NotContains(t, string(canonical), "source_path")
 		})
 	}
+}
+
+func listValue(values ...string) document.SourceMetadataValueV1 {
+	return document.SourceMetadataValueV1{Kind: document.SourceMetadataStringList, Strings: values}
+}
+
+func stringValue(value string) document.SourceMetadataValueV1 {
+	return document.SourceMetadataValueV1{Kind: document.SourceMetadataString, String: &value}
 }
 
 func TestExtractSourceMetadataReadsVisualContainerFacts(t *testing.T) {
@@ -124,19 +149,42 @@ func TestExtractSourceMetadataReadsVisualContainerFacts(t *testing.T) {
 
 func TestExtractSourceMetadataReadsMP4CreationTime(t *testing.T) {
 	t.Parallel()
-	payload := mediatest.MP4(640, 368, 3500)
-	mvhd := bytes.Index(payload, []byte("mvhd"))
-	require.GreaterOrEqual(t, mvhd, 4)
-	want := time.Date(2024, 6, 15, 14, 30, 22, 0, time.UTC)
-	const mp4EpochToUnix = int64(2_082_844_800)
-	binary.BigEndian.PutUint32(payload[mvhd+8:mvhd+12], uint32(want.Unix()+mp4EpochToUnix))
+	for _, testCase := range []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "video", payload: mediatest.MP4(640, 368, 3500)},
+		{name: "audio only", payload: mediatest.AACM4A()},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			payload := withQualifiedCreationTime(t, testCase.payload)
 
-	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			require.NoError(t, err)
+			assertQualifiedCreationTime(t, metadata)
+			assert.Empty(t, metadata.Warnings)
+		})
+	}
+}
+
+// Compacting a fragmented MP4 appends an 8-byte marker, which can push the
+// compacted metadata past the media reader's input limit.
+func TestExtractLargeSourceMetadataRejectsCompactedM4AOverReaderLimit(t *testing.T) {
+	t.Parallel()
+	fixture := qualifiedM4AMetadataFixture(t)
+	ftyp := fixture[:binary.BigEndian.Uint32(fixture)]
+	moov := fixture[bytes.Index(fixture, []byte("moov"))-4:]
+	padding := mediatest.Box("free", make([]byte, int(maxSourceMetadataWindowBytes)-len(ftyp)-len(moov)-8))
+	payload := slices.Concat(ftyp, mediatest.Box("moov", slices.Concat(moov[8:], padding)), mediatest.Box("moof", nil))
+
+	metadata, err := extractLargeSourceMetadata(
+		t.Context(), bytes.NewReader(payload), int64(len(payload)), sourceMetadataTestSpool(t))
 	require.NoError(t, err)
-	created, found := sourceMetadataTimestamp(metadata, "created")
-	require.True(t, found)
-	assert.Equal(t, want.Format(time.RFC3339), created.Normalized)
-	assert.Equal(t, document.SourceMetadataTimezoneUTC, created.Timezone)
+	_, found := sourceMetadataTimestamp(metadata, "created")
+	assert.False(t, found)
+	require.Len(t, metadata.Warnings, 1)
+	assert.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
 }
 
 func TestExtractSourceMetadataReadsTIFFPhotoFacts(t *testing.T) {
@@ -726,7 +774,7 @@ func TestExtractSourceMetadataUsesSharedEmailInterpretation(t *testing.T) {
 			date := strings.TrimSpace("Tue, 2 Jan 2024 03:04:05 " + zone)
 			payload := []byte("From: =?UTF-8?Q?Ad=C3=A1?= <ada@example.test>\r\n" +
 				"Subject: =?UTF-8?Q?Synthetic_caf=C3=A9?=\r\nDate: " + date + "\r\n" +
-				"Received: from sender.example.test\r\n\tby receiver.example.test\r\n\r\nbody")
+				"Received: from sender.example.test\r\n\tby receiver.example.test\r\n\r\nLook for %PDF-")
 			digest := sha256.Sum256(payload)
 			decoded, err := emailmime.Decode(t.Context(), hex.EncodeToString(digest[:]),
 				int64(len(payload)), bytes.NewReader(payload), sourceMetadataTestSpool(t))
@@ -1368,8 +1416,8 @@ func TestInvalidCompactDateDoesNotDiscardOtherMetadata(t *testing.T) {
 func TestBackfillSourceMetadataPublishesOnlyAfterVerifiedEOF(t *testing.T) {
 	t.Parallel()
 	payload := []byte("%PDF-1.7 /Title (Verified report)")
-	target := store.SourceMetadataTarget{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}
-	catalog := &sourceMetadataCatalogStub{targets: []store.SourceMetadataTarget{target}}
+	target := photostore.SourceMetadataTarget{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}
+	catalog := &sourceMetadataCatalogStub{targets: []photostore.SourceMetadataTarget{target}}
 	reader := &sourceMetadataReaderStub{payload: payload, closeErr: errors.New("verification failed")}
 	completed, err := BackfillSourceMetadataTargets(t.Context(), catalog, reader, sourceMetadataTestSpool(t), catalog.targets)
 	require.ErrorContains(t, err, "verification failed")
@@ -1394,7 +1442,7 @@ func TestSourceMetadataPublishesPhotoTechnicalProjection(t *testing.T) {
 	node, err := s.CreateFile(ctx, s.RootID(), "photo.tiff", sourceSHA256, int64(len(payload)), "image/tiff")
 	require.NoError(t, err)
 	completed, err := BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload},
-		sourceMetadataTestSpool(t), []store.SourceMetadataTarget{{SourceSHA256: sourceSHA256, Size: int64(len(payload))}})
+		sourceMetadataTestSpool(t), []photostore.SourceMetadataTarget{{SourceSHA256: sourceSHA256, Size: int64(len(payload))}})
 	require.NoError(t, err)
 	assert.Equal(t, 1, completed)
 	projection, err := s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
@@ -1424,7 +1472,7 @@ func TestBackfillSourceMetadataRetriesEmailSpoolFailure(t *testing.T) { //nolint
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Zero(t, completed)
 	_, _, err = f.catalog.ActiveSourceMetadata(t.Context(), target.Version.BlobHash)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 	retryTargets, err := f.catalog.MissingSourceMetadataTargetsAfter(t.Context(), SourceMetadataExtractorFingerprint, "", 10)
 	require.NoError(t, err)
 	require.Equal(t, targets, retryTargets)
@@ -1450,13 +1498,13 @@ func TestBackfillUnavailablePhotoKeepsMetadataIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	targets, err := f.catalog.MissingSourceMetadataTargetsAfter(ctx, SourceMetadataExtractorFingerprint, "", 10)
 	require.NoError(t, err)
-	require.Equal(t, []store.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}}, targets)
+	require.Equal(t, []photostore.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}}, targets)
 	for range 2 {
 		completed, err := BackfillSourceMetadataTargets(ctx, f.catalog, f.blobs, f.spool, targets)
 		require.True(t, IsSourceContentUnavailable(err), "%v", err)
 		require.Zero(t, completed)
 		_, _, err = f.catalog.ActiveSourceMetadata(ctx, hash)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		retry, err := f.catalog.MissingSourceMetadataTargetsAfter(ctx, SourceMetadataExtractorFingerprint, "", 10)
 		require.NoError(t, err)
 		require.Equal(t, targets, retry)
@@ -1466,7 +1514,7 @@ func TestBackfillUnavailablePhotoKeepsMetadataIncomplete(t *testing.T) {
 func TestBackfillSourceMetadataContinuesPastUnreadableTarget(t *testing.T) {
 	t.Parallel()
 	payload := []byte("%PDF-1.7 /Title (Verified report)")
-	targets := []store.SourceMetadataTarget{{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}, {SourceSHA256: processingHash("b2"), Size: int64(len(payload))}}
+	targets := []photostore.SourceMetadataTarget{{SourceSHA256: processingHash("a1"), Size: int64(len(payload))}, {SourceSHA256: processingHash("b2"), Size: int64(len(payload))}}
 	catalog := &sourceMetadataCatalogStub{targets: targets}
 	reader := &sourceMetadataReaderStub{payload: payload, closeErrors: []error{errors.New("first corrupt"), nil}}
 	completed, err := BackfillSourceMetadataTargets(t.Context(), catalog, reader, sourceMetadataTestSpool(t), targets)
@@ -1484,7 +1532,7 @@ func TestLargeMP4SourceMetadataSkipsPayloadWithoutBufferingIt(t *testing.T) {
 	expected := hex.EncodeToString(hasher.Sum(nil))
 	blobs := &largeSourceMetadataReaderStub{reader: reader}
 
-	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), store.SourceMetadataTarget{
+	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), photostore.SourceMetadataTarget{
 		SourceSHA256: expected, Size: reader.size,
 	})
 	require.NoError(t, err)
@@ -1511,7 +1559,7 @@ func TestLargeMP4SourceMetadataMalformedBoxWarnsInsteadOfRetrying(t *testing.T) 
 	require.NoError(t, err)
 	blobs := &largeSourceMetadataReaderStub{reader: reader}
 
-	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), store.SourceMetadataTarget{
+	metadata, err := sourceMetadataForTarget(t.Context(), blobs, sourceMetadataTestSpool(t), photostore.SourceMetadataTarget{
 		SourceSHA256: hex.EncodeToString(hasher.Sum(nil)), Size: reader.size,
 	})
 	require.NoError(t, err)
@@ -1560,13 +1608,13 @@ func TestLargeCR3SourceMetadataUsesBoundedContainerReads(t *testing.T) {
 }
 
 type sourceMetadataCatalogStub struct {
-	targets   []store.SourceMetadataTarget
+	targets   []photostore.SourceMetadataTarget
 	published int
 }
 
-func (s *sourceMetadataCatalogStub) PublishSourceMetadata(context.Context, string, string, []byte) (store.SourceMetadataGeneration, error) {
+func (s *sourceMetadataCatalogStub) PublishSourceMetadata(context.Context, string, string, []byte) (photostore.SourceMetadataGeneration, error) {
 	s.published++
-	return store.SourceMetadataGeneration{}, nil
+	return photostore.SourceMetadataGeneration{}, nil
 }
 
 type sourceMetadataReaderStub struct {
@@ -1749,7 +1797,7 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 	hash := hex.EncodeToString(digest[:])
 	node, err := s.CreateFile(ctx, s.RootID(), "review.pdf", hash, int64(len(payload)), "application/pdf")
 	require.NoError(t, err)
-	completed, err := BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []store.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
+	completed, err := BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []photostore.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
 	require.NoError(t, err)
 	require.Equal(t, 1, completed)
 	payload = mediatest.PDFWithActionsAndAttachment()
@@ -1757,10 +1805,10 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 	hash = hex.EncodeToString(digest[:])
 	positive, err := s.CreateFile(ctx, s.RootID(), "active.pdf", hash, int64(len(payload)), "application/pdf")
 	require.NoError(t, err)
-	completed, err = BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []store.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
+	completed, err = BackfillSourceMetadataTargets(ctx, s, &sourceMetadataReaderStub{payload: payload}, sourceMetadataTestSpool(t), []photostore.SourceMetadataTarget{{SourceSHA256: hash, Size: int64(len(payload))}})
 	require.NoError(t, err)
 	require.Equal(t, 1, completed)
-	hits, _, err := s.SearchPageWithOptions(ctx, "", 50, store.SearchOptions{PDFFilter: "pdf_embedded_file_count:0 AND pdf_has_javascript:false", MIMEType: "application/pdf"})
+	hits, _, err := s.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: "pdf_embedded_file_count:0 AND pdf_has_javascript:false", MIMEType: "application/pdf"})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, node.ID, hits[0].Node.ID)
@@ -1768,7 +1816,7 @@ func TestSourceMetadataPDFFactsSearch(t *testing.T) {
 		"pdf_has_javascript:true",
 		"pdf_embedded_file_count_min:1",
 	} {
-		hits, _, err = s.SearchPageWithOptions(ctx, "", 50, store.SearchOptions{PDFFilter: filter, MIMEType: "application/pdf"})
+		hits, _, err = s.SearchPageWithOptions(ctx, "", 50, querystore.SearchOptions{PDFFilter: filter, MIMEType: "application/pdf"})
 		require.NoError(t, err, filter)
 		require.Len(t, hits, 1, filter)
 		assert.Equal(t, positive.ID, hits[0].Node.ID, filter)
@@ -1796,4 +1844,447 @@ func TestCalendarMetadataFieldLimitPreservesLateTitle(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, []string{"mailto:organizer@example.test"}, creators)
 	require.Contains(t, sourceMetadataWarningCodes(metadata), "field_limit")
+}
+
+func TestSourceMetadataExifCaptureCompanionsInPhotos(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, fraction, offset, normalized, source, warning string }{
+		{"both", "25", "+02:00", "2024-06-02T00:30:00.25+02:00", "DateTimeOriginal", ""},
+		{"east", "", "+02:00", "2024-06-02T00:30:00+02:00", "DateTimeOriginal", ""},
+		{"frame one", "1", "", "2024-06-02T00:30:00.1", "DateTimeOriginal", ""},
+		{"frame two", "25", "", "2024-06-02T00:30:00.25", "DateTimeOriginal", ""},
+		{"bad offset range", "25", "+25:00", "2024-06-02T00:30:00.25", "DateTimeOriginal", "OffsetTimeOriginal"},
+		{"bad offset text", "25", "ab:cd", "2024-06-02T00:30:00.25", "DateTimeOriginal", "OffsetTimeOriginal"},
+		{"bad digits", "12a", "+02:00", "2024-06-02T00:30:00+02:00", "DateTimeOriginal", "SubSecTimeOriginal"},
+		{"blank offset", "", "   :  ", "2024-06-02T00:30:00", "DateTimeOriginal", ""},
+		{"unknown offset", "", "-00:00", "2024-06-02T00:30:00", "DateTimeOriginal", "OffsetTimeOriginal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, tc.fraction), tiffASCII(0x9011, tc.offset)})
+			inputs := [][]byte{tiff}
+			if tc.name == "both" {
+				inputs = append(inputs, jpegWithExif(tiff))
+			}
+			for _, data := range inputs {
+				metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+				require.NoError(t, err)
+				stamp, ok := sourceMetadataTimestamp(metadata, "created")
+				require.True(t, ok)
+				assert.Equal(t, tc.normalized, stamp.Normalized)
+				for _, field := range metadata.Fields {
+					if field.Key == "created" {
+						assert.Equal(t, tc.source, field.SourceField)
+					}
+				}
+				if tc.warning == "" {
+					assert.Empty(t, metadata.Warnings)
+				} else {
+					require.Len(t, metadata.Warnings, 1)
+					assert.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+					assert.Equal(t, tc.warning, metadata.Warnings[0].SourceField)
+				}
+			}
+		})
+	}
+}
+
+func TestSourceMetadataExifGPSDoesNotSetCaptureZone(t *testing.T) {
+	t.Parallel()
+	gps := syntheticBMFFBox("CMT4", syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x001d, "2024:01:02"), tiffRationals(0x0007, [][2]uint32{{3, 1}, {4, 1}, {5, 1}})}))
+	for _, tc := range []struct {
+		name    string
+		exif    []syntheticTIFFEntry
+		capture bool
+	}{
+		{"capture and GPS", []syntheticTIFFEntry{tiffASCII(0x9003, "2024:01:02 03:04:05")}, true},
+		{"GPS only", nil, false},
+		{"digitization only", []syntheticTIFFEntry{tiffASCII(0x9004, "2024:01:02 03:04:05"), tiffASCII(0x9012, "+02:00")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directories := [][]byte{syntheticBMFFBox("CMT1", syntheticCR3CMT1()), gps}
+			if len(tc.exif) > 0 {
+				directories = append(directories, syntheticBMFFBox("CMT2", syntheticTIFFRoot(tc.exif)))
+			}
+			data := syntheticCR3WithDirectories(directories...)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+			require.NoError(t, err)
+			gpsStamp, ok := sourceMetadataTimestamp(metadata, "image.exif.gps_timestamp")
+			require.True(t, ok)
+			assert.Equal(t, "2024-01-02T03:04:05Z", gpsStamp.Normalized)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			assert.Equal(t, tc.capture, ok)
+			if ok {
+				assert.Equal(t, document.SourceMetadataTimezoneOmitted, stamp.Timezone)
+				assert.Empty(t, stamp.Offset)
+			}
+			assert.Empty(t, metadata.Warnings)
+		})
+	}
+}
+
+func TestSourceMetadataExifOversizedDateKeepsOtherFields(t *testing.T) {
+	t.Parallel()
+	for _, offset := range []string{"", "+02:00"} {
+		data := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00."+strings.Repeat("1", 70000)), tiffASCII(0x9011, offset)})
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+		require.NoError(t, err)
+		_, ok := sourceMetadataTimestamp(metadata, "created")
+		assert.False(t, ok)
+		cameraMake, ok := sourceMetadataString(metadata, "image.exif.camera_make")
+		require.True(t, ok)
+		assert.Equal(t, "Camera", cameraMake)
+		require.Len(t, metadata.Warnings, 1)
+		assert.Equal(t, "value_too_large", metadata.Warnings[0].Code)
+		assert.Equal(t, "DateTimeOriginal", metadata.Warnings[0].SourceField)
+	}
+}
+
+func TestSourceMetadataExifOversizedDateKeepsGPS(t *testing.T) {
+	t.Parallel()
+	gps := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x001d, "2024:01:02"), tiffRationals(0x0007, [][2]uint32{{3, 1}, {4, 1}, {5, 1}})})
+	exif := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00."+strings.Repeat("1", 70000)), tiffASCII(0x9011, "+02:00")})
+	data := syntheticCR3WithDirectories(syntheticBMFFBox("CMT1", syntheticCR3CMT1()), syntheticBMFFBox("CMT2", exif), syntheticBMFFBox("CMT4", gps))
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	_, ok := sourceMetadataTimestamp(metadata, "created")
+	assert.False(t, ok)
+	stamp, ok := sourceMetadataTimestamp(metadata, "image.exif.gps_timestamp")
+	require.True(t, ok)
+	assert.Equal(t, "2024-01-02T03:04:05Z", stamp.Normalized)
+	require.Len(t, metadata.Warnings, 1)
+	assert.Equal(t, "value_too_large", metadata.Warnings[0].Code)
+}
+
+func TestSourceMetadataExifLongCompanions(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{10, 70000, (1 << 20) + 1} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			fraction := strings.Repeat("1", n)
+			data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, fraction)})
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+			require.NoError(t, err)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, ok)
+			require.Equal(t, "2024:06:02 00:30:00", stamp.Raw)
+			if n <= 1<<20 {
+				require.Equal(t, "2024-06-02T00:30:00.111111111", stamp.Normalized)
+			} else {
+				require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+			}
+			value, ok := sourceMetadataString(metadata, "image.exif.subsec_time_original")
+			if n == 10 {
+				require.True(t, ok)
+				require.Equal(t, fraction, value)
+			} else {
+				require.False(t, ok)
+			}
+			if n == 70000 {
+				require.Contains(t, sourceMetadataWarningCodes(metadata), "value_too_large")
+			} else if n > 1<<20 {
+				require.Contains(t, sourceMetadataWarningCodes(metadata), "unparseable_metadata")
+			} else {
+				require.Empty(t, metadata.Warnings)
+			}
+		})
+	}
+}
+
+func TestSourceMetadataExifDuplicateJPEGSegments(t *testing.T) {
+	t.Parallel()
+	segment := func(date string) []byte {
+		tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, date)})
+		payload := append([]byte("Exif\x00\x00"), tiff...)
+		header := []byte{0xff, 0xe1, 0, 0}
+		binary.BigEndian.PutUint16(header[2:], uint16(len(payload)+2))
+		return append(header, payload...)
+	}
+	base := mediatest.JPEG(40, 30, color.Black)
+	data := append([]byte{}, base[:2]...)
+	data = append(data, segment("2024:06:02 00:30:00")...)
+	data = append(data, segment("2025:06:02 00:30:00")...)
+	data = append(data, base[2:]...)
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+}
+
+func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
+	t.Parallel()
+	for _, date := range []string{"2024-06-02T00:30:00.123", "2024-06-02T00:30:00.123+02:00"} {
+		t.Run(date, func(t *testing.T) {
+			tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, date), tiffASCII(0x9291, "25")})
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tiff)
+			require.NoError(t, err)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, ok)
+			require.Equal(t, date, stamp.Normalized)
+			cameraMake, ok := sourceMetadataString(metadata, "image.exif.camera_make")
+			require.True(t, ok)
+			require.Equal(t, "Camera", cameraMake)
+			_, ok = sourceMetadataString(metadata, "image.exif.subsec_time_original")
+			require.False(t, ok)
+			require.Len(t, metadata.Warnings, 1)
+			require.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+			require.Equal(t, "SubSecTimeOriginal", metadata.Warnings[0].SourceField)
+		})
+	}
+}
+
+func TestSourceMetadataExifRejectsNonASCIICompanions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, value, normalized string
+		tag                     uint16
+	}{
+		{"OffsetTimeOriginal", "+02:00", "2024-06-02T00:30:00", 0x9011},
+		{"SubSecTimeOriginal", "25", "2024-06-02T00:30:00", 0x9291},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := tiffASCII(tc.tag, tc.value)
+			entry.kind = 1
+			data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), entry})
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+			require.NoError(t, err)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, ok)
+			require.Equal(t, tc.normalized, stamp.Normalized)
+			require.Len(t, metadata.Warnings, 1)
+			require.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+			require.Equal(t, tc.name, metadata.Warnings[0].SourceField)
+		})
+	}
+}
+
+func TestSourceMetadataExifPreservesNonASCIIDate(t *testing.T) {
+	t.Parallel()
+	entry := tiffASCII(0x9003, "2024:06:02 00:30:00")
+	entry.kind = 1
+	data := syntheticTIFF(42, nil, []syntheticTIFFEntry{entry})
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+	require.Empty(t, metadata.Warnings)
+}
+
+func TestExifCR3PartialDirectoryKeepsCapture(t *testing.T) {
+	t.Parallel()
+	exif := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x9003, "2024:01:02 03:04:05"), tiffASCII(0x9003, "2025:01:02 03:04:05")})
+	data := syntheticCR3WithDirectories(syntheticBMFFBox("CMT1", syntheticCR3CMT1()), syntheticBMFFBox("CMT2", exif))
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-01-02T03:04:05", stamp.Normalized)
+}
+
+func TestExifFractionOnZonedDate(t *testing.T) {
+	t.Parallel()
+	data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024-06-02T00:30:00Z"), tiffASCII(0x9291, "25")})
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-06-02T00:30:00.25Z", stamp.Normalized)
+	require.Empty(t, metadata.Warnings)
+}
+
+func TestExifCR3CaptureCompanions(t *testing.T) {
+	t.Parallel()
+	exif := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x9003, "2024:01:02 03:04:05"), tiffASCII(0x9291, "7"), tiffASCII(0x9011, "-05:00")})
+	data := syntheticCR3WithDirectories(syntheticBMFFBox("CMT1", syntheticCR3CMT1()), syntheticBMFFBox("CMT2", exif))
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-01-02T03:04:05.7-05:00", stamp.Normalized)
+	require.Empty(t, metadata.Warnings)
+}
+
+func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
+	t.Parallel()
+	jpegTIFF := syntheticTIFF(42,
+		[]syntheticTIFFEntry{tiffASCII(0x010f, "Canon"), tiffASCII(0x0110, "Canon EOS R5")},
+		[]syntheticTIFFEntry{tiffASCII(0x9003, "2025:01:10 09:00:00"), tiffASCII(0xa431, "SER-123")},
+	)
+	for _, tc := range []struct {
+		name     string
+		payload  []byte
+		complete bool
+	}{
+		{name: "jpeg", payload: jpegWithExif(jpegTIFF), complete: true},
+		{name: "tiff", payload: syntheticRichExifTIFF(), complete: true},
+		{name: "raf", payload: syntheticRAF(), complete: true},
+		{name: "cr3", payload: syntheticCR3(), complete: true},
+		{name: "plain_non_exif", payload: []byte("not a camera image"), complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tc.payload)
+			require.NoError(t, err)
+			expected := photostore.PhotoCaptureIdentityFromMetadata(expectedMetadata)
+			require.Equal(t, tc.complete, expected.Complete())
+
+			fromReader, err := PhotoCaptureIdentityFromReader(t.Context(), bytes.NewReader(tc.payload), int64(len(tc.payload)))
+			require.NoError(t, err)
+			require.Equal(t, expected, fromReader)
+
+			sum := sha256.Sum256(tc.payload)
+			fromBlob, err := PhotoCaptureIdentityFromBlob(t.Context(), &sourceMetadataReaderStub{payload: tc.payload},
+				photostore.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(sum[:]), Size: int64(len(tc.payload))})
+			require.NoError(t, err)
+			require.Equal(t, expected, fromBlob)
+		})
+	}
+}
+
+func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf"} {
+		data := append([]byte(prefix), syntheticMetadataPDF(2)...)
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+		require.NoError(t, err)
+		pages, found := sourceMetadataInteger(metadata, "page_count")
+		require.True(t, found, "%v", metadata.Warnings)
+		require.Equal(t, int64(2), pages)
+	}
+}
+
+func TestExtractSourceMetadataTarContainingPDF(t *testing.T) {
+	t.Parallel()
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	pdf := syntheticMetadataPDF(2)
+	require.NoError(t, writer.WriteHeader(&tar.Header{Name: "report.pdf", Size: int64(len(pdf))}))
+	_, err := writer.Write(pdf)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), archive.Bytes())
+	require.NoError(t, err)
+	require.Empty(t, metadata.Fields)
+}
+
+func TestExtractSourceMetadataPDFMention(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"Look for %PDF-", "# Header\nLook for %PDF-", "format,marker\npdf,%PDF-"} {
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(text))
+		require.NoError(t, err)
+		assert.Contains(t, sourceMetadataWarningCodes(metadata), "unsupported_format")
+	}
+}
+
+func TestPDFZeroOffsetTimestamp(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"D:20261224020756Z00'00'", "D:20261224020756+00'00'"} {
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), syntheticMetadataPDFWithInfo(2,
+			"<< /CreationDate ("+raw+") >>"))
+		require.NoError(t, err)
+		stamp, ok := sourceMetadataTimestamp(metadata, "created")
+		require.True(t, ok)
+		instant, err := time.Parse(time.RFC3339, stamp.Normalized)
+		require.NoError(t, err)
+		assert.Equal(t, "2026-12-24T02:07:56Z", instant.UTC().Format(time.RFC3339))
+		assert.Equal(t, raw, stamp.Raw)
+	}
+}
+
+func TestExtractID3RecordingDate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, date, clock, tdrc, want, raw, warning string
+	}{
+		{"date", "1503", "", "", "2024-03-15", "2024 1503", ""},
+		{"minute", "2902", "1420", "", "2024-02-29T14:20", "2024 2902 1420", ""},
+		{"year", "", "", "", "2024", "2024", ""},
+		{"bad day", "3102", "1420", "", "2024", "2024", "TDAT"},
+		{"bad time", "1503", "2560", "", "2024-03-15", "2024 1503", "TIME"},
+		{"preferred date", "1503", "", "2023-12-31", "2023-12-31", "2023-12-31", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames []syntheticID3Frame
+			for _, frame := range []struct{ id, text string }{{"TIME", tc.clock}, {"TDAT", tc.date}, {"TYER", "2024"}, {"TDRC", tc.tdrc}} {
+				if frame.text != "" {
+					frames = append(frames, syntheticID3Frame{id: frame.id, text: []byte(frame.text)})
+				}
+			}
+			tag := append(syntheticID3Tag(3, frames...), make([]byte, 10)...)
+			putSynchsafe(tag[6:10], len(tag)-10)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tag)
+			require.NoError(t, err)
+			stamp, found := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, found)
+			assert.Equal(t, tc.want, stamp.Normalized)
+			assert.Equal(t, tc.raw, stamp.Raw)
+			assert.Equal(t, document.SourceMetadataTimezoneOmitted, stamp.Timezone)
+			if tc.warning != "" {
+				require.Len(t, metadata.Warnings, 1)
+				assert.Equal(t, tc.warning, metadata.Warnings[0].SourceField)
+				assert.Equal(t, "unparseable_timestamp", metadata.Warnings[0].Code)
+			} else {
+				assert.Empty(t, metadata.Warnings)
+			}
+			if tc.name == "year" {
+				events, _, _, _, err := metadataAdapter(documentEventInput("audio/mpeg", metadata.Fields))
+				require.NoError(t, err)
+				require.Len(t, events, 1)
+				assert.Equal(t, tc.want, events[0].DateValue)
+			}
+		})
+	}
+}
+
+func TestCalendarDatesOmitted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		count, malformed int
+	}{
+		{"fits", 2, 0},
+		{"overflow", 400, 0},
+		{"full warnings", 400, document.MaxSourceMetadataWarnings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var payload strings.Builder
+			payload.WriteString("BEGIN:VCALENDAR\r\n")
+			for range tc.malformed {
+				payload.WriteString("BEGIN:VEVENT\r\nDTSTART:bad\r\nEND:VEVENT\r\n")
+			}
+			for range tc.count {
+				payload.WriteString("BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nDTEND:20260309T110000Z\r\nEND:VEVENT\r\n")
+			}
+			payload.WriteString("END:VCALENDAR\r\n")
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload.String()))
+			require.NoError(t, err)
+			input := documentEventInput("text/calendar", metadata.Fields)
+			input.Metadata = metadata
+			record, _, err := DeriveDocumentEvents(input)
+			require.NoError(t, err)
+			if tc.count == 400 {
+				require.Len(t, record.Diagnostics, 1)
+				assert.Equal(t, "calendar_dates_omitted", record.Diagnostics[0].Code)
+			} else {
+				assert.Empty(t, record.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestCalendarLegacyFieldLimit(t *testing.T) {
+	t.Parallel()
+	event := "BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nEND:VEVENT\r\n"
+	payload := "BEGIN:VCALENDAR\r\n" + strings.Repeat(event, document.MaxSourceMetadataFields+1) + "END:VCALENDAR\r\n"
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
+	require.NoError(t, err)
+	require.Equal(t, []string{"field_limit", "calendar_dates_omitted"}, sourceMetadataWarningCodes(metadata))
+	// Older extractions recorded only the field limit.
+	metadata.Warnings = metadata.Warnings[:1]
+	input := documentEventInput("text/calendar", metadata.Fields)
+	input.Metadata = metadata
+	record, _, err := DeriveDocumentEvents(input)
+	require.NoError(t, err)
+	assert.Empty(t, record.Diagnostics)
 }

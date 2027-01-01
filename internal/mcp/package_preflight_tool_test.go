@@ -22,31 +22,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestPackagePreflightToolsReturnImageDiagnostics(t *testing.T) {
 	for _, count := range []int{1, 250} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
-			vault := t.TempDir()
-			catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-			blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-			cfg := config.Default()
-			cfg.Server.APIKey = "synthetic-diagnostics-key"
-			server := api.NewServer(api.Deps{Store: catalog, Blobs: blobs, VaultRoot: vault, Cfg: cfg})
-			t.Cleanup(server.Close)
-			httpServer := httptest.NewServer(server.Handler())
-			t.Cleanup(httpServer.Close)
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return daemonconn.New(httpServer.URL, cfg.Server.APIKey), nil
-			}, func(*daemonconn.Connection) error { return nil })
+			f := newNativeExportFixture(t)
+			lease := f.lease
 
 			root := t.TempDir()
 			require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
@@ -102,25 +84,15 @@ func TestPackageDiagnosticSchemaAcceptsImagePageOrdinals(t *testing.T) {
 }
 
 func TestPackageZIPPreflightRecoversAfterLostSealResponse(t *testing.T) {
-	vault := t.TempDir()
-	catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-zip-key"
-	daemon := api.NewServer(api.Deps{Store: catalog, Blobs: blobs, VaultRoot: vault, Cfg: cfg})
-	t.Cleanup(daemon.Close)
+	f := newNativeExportFixture(t)
 	sealed := make(chan api.PackageContainer, 1)
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/seal") {
-			daemon.Handler().ServeHTTP(w, r)
+			f.handler.ServeHTTP(w, r)
 			return
 		}
 		result := httptest.NewRecorder()
-		daemon.Handler().ServeHTTP(result, r)
+		f.handler.ServeHTTP(result, r)
 		if !assert.Equal(t, http.StatusOK, result.Code, result.Body.String()) {
 			http.Error(w, "seal failed", result.Code)
 			return
@@ -140,11 +112,7 @@ func TestPackageZIPPreflightRecoversAfterLostSealResponse(t *testing.T) {
 		}
 	}))
 	t.Cleanup(httpServer.Close)
-	connection := daemonconn.New(httpServer.URL, cfg.Server.APIKey)
-	t.Cleanup(func() { require.NoError(t, connection.Close()) })
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return connection, nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := exportTestLease(t, httpServer.URL)
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
 	for _, entry := range []struct{ name, body string }{
@@ -160,11 +128,9 @@ func TestPackageZIPPreflightRecoversAfterLostSealResponse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "package.zip")
 	require.NoError(t, os.WriteFile(path, archive.Bytes(), 0o600))
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{AllowPackageWrites: true}, lease)
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "preflight_load_file_package", "arguments": map[string]any{
-			"source_path": path, "profile": "dat-concordance-v1", "encoding": "utf-8",
-		},
-	})))
+	result := callToolResult(t, server, "preflight_load_file_package", map[string]any{
+		"source_path": path, "profile": "dat-concordance-v1", "encoding": "utf-8",
+	})
 	require.NotEqual(t, true, result["isError"])
 	preflight := objectField(t, result, "structuredContent")
 	assert.EqualValues(t, 1, preflight["records"])
@@ -172,7 +138,7 @@ func TestPackageZIPPreflightRecoversAfterLostSealResponse(t *testing.T) {
 	assert.Equal(t, "container", preflight["source_kind"])
 	select {
 	case uploaded := <-sealed:
-		retained, err := connection.API().GetPackageContainer(t.Context(), &apiclient.GetPackageContainerRequestOptions{
+		retained, err := f.connection.API().GetPackageContainer(t.Context(), &apiclient.GetPackageContainerRequestOptions{
 			PathParams: &apiclient.GetPackageContainerPath{ID: uploaded.ContainerID},
 		})
 		require.NoError(t, err)
@@ -188,17 +154,7 @@ func TestPackageZIPPreflightRecoversAfterLostSealResponse(t *testing.T) {
 func TestPackageZIPPreflightCleansUnsealedFailedUploads(t *testing.T) {
 	for _, outcome := range []string{"unsealed", "canceled", "unreadable"} {
 		t.Run(outcome, func(t *testing.T) {
-			vault := t.TempDir()
-			catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-			blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-			cfg := config.Default()
-			cfg.Server.APIKey = "synthetic-upload-key"
-			server := api.NewServer(api.Deps{Store: catalog, Blobs: blobs, VaultRoot: vault, Cfg: cfg})
-			t.Cleanup(server.Close)
+			f := newNativeExportFixture(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			declared := make(chan string, 1)
@@ -209,11 +165,11 @@ func TestPackageZIPPreflightCleansUnsealedFailedUploads(t *testing.T) {
 					return
 				}
 				if !begin {
-					server.Handler().ServeHTTP(w, r)
+					f.handler.ServeHTTP(w, r)
 					return
 				}
 				result := httptest.NewRecorder()
-				server.Handler().ServeHTTP(result, r)
+				f.handler.ServeHTTP(result, r)
 				var container api.PackageContainer
 				if !assert.NoError(t, json.Unmarshal(result.Body.Bytes(), &container)) {
 					return
@@ -232,19 +188,17 @@ func TestPackageZIPPreflightCleansUnsealedFailedUploads(t *testing.T) {
 				}
 			}))
 			t.Cleanup(httpServer.Close)
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return daemonconn.New(httpServer.URL, cfg.Server.APIKey), nil
-			}, func(*daemonconn.Connection) error { return nil })
+			lease := exportTestLease(t, httpServer.URL)
 			path := filepath.Join(t.TempDir(), "package.zip")
 			require.NoError(t, os.WriteFile(path, []byte("synthetic ZIP bytes"), 0o600))
-			_, err = preflightPackageZIP(ctx, lease, path, api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8"})
+			_, err := preflightPackageZIP(ctx, lease, path, api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8"})
 			require.ErrorIs(t, err, errProcessingOutcomeUnknown)
 			// The fake daemon declares the container before it drops the connection.
 			containerID := <-declared
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/api/v1/packages/containers/"+containerID, nil)
-			request.Header.Set("X-Api-Key", cfg.Server.APIKey)
+			request.Header.Set("X-Api-Key", "synthetic-export-key")
 			response := httptest.NewRecorder()
-			server.Handler().ServeHTTP(response, request)
+			f.handler.ServeHTTP(response, request)
 			require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
 		})
 	}

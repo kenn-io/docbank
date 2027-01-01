@@ -14,23 +14,70 @@ import (
 )
 
 func TestBundleRoundTripRecomputesSevenDocumentOracle(t *testing.T) {
-	budget := NewBudget(4 << 20)
-	defer func() { _ = budget.Close() }()
-	result, err := Calculate(context.Background(), budget, oracleFrame())
-	if err != nil {
-		t.Fatal(err)
+	record := oracleFrame()
+	record.Members = record.Members[:3]
+	record.Members[0].RecordID = "v1"
+	record.Members[1].RecordID = "v1"
+	record.Relations = record.Relations[1:2]
+	record.Relations[0].Parent = record.Members[0].Identity
+	for _, tc := range []struct {
+		frame          Frame
+		hitsPlusFamily int64
+	}{{oracleFrame(), 6}, {record, 2}} {
+		budget := NewBudget(4 << 20)
+		defer func() { _ = budget.Close() }()
+		result, err := Calculate(t.Context(), budget, tc.frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Counts[0].HitsPlusFamily != tc.hitsPlusFamily {
+			t.Fatalf("counts=%+v", result.Counts)
+		}
+		packet, err := BuildBundle(context.Background(), budget, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verification, err := VerifyBundle(context.Background(), budget, bytes.NewReader(packet), int64(len(packet)))
+		if err != nil || !verification.InternallyConsistent || verification.SourceVerified {
+			t.Fatalf("verification=%+v err=%v", verification, err)
+		}
+		again, err := BuildBundle(context.Background(), budget, result)
+		if err != nil || !bytes.Equal(packet, again) {
+			t.Fatalf("same frozen result produced different bytes: err=%v", err)
+		}
 	}
-	packet, err := BuildBundle(context.Background(), budget, result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verification, err := VerifyBundle(context.Background(), budget, bytes.NewReader(packet), int64(len(packet)))
-	if err != nil || !verification.InternallyConsistent || verification.SourceVerified {
-		t.Fatalf("verification=%+v err=%v", verification, err)
-	}
-	again, err := BuildBundle(context.Background(), budget, result)
-	if err != nil || !bytes.Equal(packet, again) {
-		t.Fatalf("same frozen result produced different bytes: err=%v", err)
+}
+
+// Reports from before Docbank dated calendar files keep verifying.
+func TestVerifyBundleReadsCalendarDatesAsTheReportDid(t *testing.T) {
+	for _, dateCalendars := range []bool{true, false} {
+		budget := NewBudget(4 << 20)
+		defer func() { _ = budget.Close() }()
+		frame := oracleFrame()
+		frame.RawDateFields = []RawDateField{{Document: frame.Members[0].Identity, Namespace: "calendar",
+			SourceField: "DTSTART;TZID=Asia/Tokyo", Key: "calendar.event.e000001.start.raw", Raw: "20240610T010000",
+			GenerationID: "g1", GenerationSHA256: hex.EncodeToString(sha256.New().Sum(nil))}}
+		candidates, err := adaptDateFields(t.Context(), budget, frame.RawDateFields, dateCalendars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The ID that Docbank wrote before it dated calendar files.
+		const undated = "e11de0fbf420294a62cb7761bd107853e66bc7ae4ff2229749e231efa9acd0d4"
+		if (candidates[0].ID == undated) == dateCalendars || (candidates[0].Value == "") == dateCalendars {
+			t.Fatalf("calendars=%t: candidate=%+v", dateCalendars, candidates[0])
+		}
+		frame.Members[0].Candidates = append(frame.Members[0].Candidates, candidates...)
+		result, err := Calculate(t.Context(), budget, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet, err := BuildBundle(t.Context(), budget, result)
+		if err != nil {
+			t.Fatalf("calendars=%t: %v", dateCalendars, err)
+		}
+		if _, err := VerifyBundle(t.Context(), budget, bytes.NewReader(packet), int64(len(packet))); err != nil {
+			t.Fatalf("calendars=%t: %v", dateCalendars, err)
+		}
 	}
 }
 

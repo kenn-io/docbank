@@ -57,8 +57,10 @@
 </script>
 
 <div class="duplicates">
-  {#if loading}<p role="status"><Spinner size={14} /> Loading…</p>
-  {:else if error}<p role="status">{error}</p>
+  {#if loading}
+    <p role="status"><Spinner size={14} /> Loading…</p>
+  {:else if error}
+    <p role="status">{error}</p>
   {:else}
     <div>
       <span>{total} copies{truncated ? ", first 16 shown" : ""}</span>
@@ -66,18 +68,22 @@
     <ul>
       {#each references as reference (reference.nodeID)}
         <li
-          class:active={reference.nodeID === source.nodeID &&
-            reference.versionID === source.versionID}
+          class:active={
+            reference.nodeID === source.nodeID && reference.versionID === source.versionID
+          }
         >
           <div><strong>{reference.name}</strong><span>{reference.path}</span></div>
           {#if reference.nodeID === source.nodeID && reference.versionID === source.versionID}
             <span>Open</span>
-          {:else}<Button size="sm" surface="soft" onclick={() => onopen(reference)}
-              >Open separately</Button
-            >{/if}
+          {:else}
+            <Button size="sm" surface="soft" onclick={() => onopen(reference)}>
+              Open separately
+            </Button>
+          {/if}
         </li>
       {/each}
-    </ul>{/if}
+    </ul>
+  {/if}
 </div>
 
 <style>

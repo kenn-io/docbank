@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-08
+last_edited: 2026-12-31
 title: Format coverage
 description: How Docbank reports detection, retention, metadata, expansion, text, page, and transcript support from the running binary.
 ---
@@ -44,24 +44,25 @@ Each capability reports one of four states:
 | `unsupported` | No implementation is available for this capability. |
 | `not_applicable` | The capability does not apply to this format. |
 
-Because the runtime has no archive decoder, archive `expand` reports
-`unsupported`. Catalog extensions and MIME hints do not turn a missing decoder
-into an unqualified implementation.
+Archive `expand` reports `unsupported` because processing does not extract
+archive members. [Browsing a ZIP](../usage/web.md#browse-a-zip) reads entries
+on demand and leaves the vault unchanged.
 
 ## Provider qualification
 
 A provider declaration does not qualify a result on its own. Docbank matches a
 catalog row to a configured provider using the catalog media family, the exact
-`MediaType`, and `original_file` input. Text requires declared Markdown output,
-pages require the image artifact role, and transcripts require the transcript
-role on an audio/video format. Qualification also requires the same descriptor
+`MediaType`, and `original_file` input. Text can come from declared Markdown output
+or qualified structured evidence. Pages require the image artifact role and
+transcripts require the transcript role on an audio/video format. Qualification also requires the same descriptor
 fingerprint to match registered fixture evidence.
 
-No shipped rendition provider is qualified for text, pages, or transcripts.
-Configured providers report their declared capabilities as `unqualified`, and
-the only provider qualification exercises a synthetic PDF-to-Markdown test
-provider. Local detection, retention, and metadata have separate fixture
-qualifications. None of those qualify rendition output.
+The [local MHTML profile](../usage/configuration.md#local-mhtml-rendition)
+with a 16 MiB limit qualifies root page text. Automatic detection of saved
+pages is unqualified. The text qualification applies to web
+archives even when the stored filename ends in `.doc`. It gives no text
+qualification to binary Word documents. Local detection, retention, and
+metadata have separate fixture qualifications.
 
 Provider alternatives stay as separate variants, which prevents one provider's
 text qualification from becoming another provider's page or transcript claim.

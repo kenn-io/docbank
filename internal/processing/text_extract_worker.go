@@ -10,18 +10,25 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
+
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 const (
 	// TextExtractorName and TextExtractorVersion identify the persisted cache.
-	// A behavior change increments the version and naturally queues old rows.
+	// Published search indexes require version 1. Retry legacy failures during seeding.
 	TextExtractorName    = "plain-text"
 	TextExtractorVersion = int64(1)
 
 	// MaxExtractTextBytes bounds both memory and SQLite/FTS growth for one document.
-	MaxExtractTextBytes        = int64(16 << 20)
+	MaxExtractTextBytes        = processingstore.MaxExtractTextBytes
 	textExtractBatchSize       = 64
 	textExtractSeedBatchSize   = 256
 	textExtractDefaultInterval = 2 * time.Second
@@ -32,9 +39,10 @@ var errExtractionRetry = errors.New("text extraction should be retried")
 
 type textExtractCatalog interface {
 	SeedTextExtractionQueue(ctx context.Context, extractor string, version int64) error
-	PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error)
+	PendingTextExtractions(ctx context.Context, limit int) ([]peoplestore.ExtractionCandidate, error)
 	DeferTextExtraction(ctx context.Context, blobHash string, notBefore time.Time) error
-	RecordExtraction(ctx context.Context, result store.ExtractionResult) error
+	RecordExtraction(ctx context.Context, result peoplestore.ExtractionResult) error
+	TextAdded() <-chan struct{}
 }
 
 type batchedTextExtractCatalog interface {
@@ -51,6 +59,7 @@ type TextExtractWorker struct {
 	catalog       textExtractCatalog
 	blobs         verifiedBlobReader
 	mutate        func(context.Context, func() error) error
+	wake          <-chan struct{}
 	seedBatchSize int
 	interval      time.Duration
 	retry         time.Duration
@@ -69,6 +78,7 @@ func NewTextExtractWorker(
 	}
 	return &TextExtractWorker{
 		catalog: catalog, blobs: blobs, mutate: mutate,
+		wake:          catalog.TextAdded(),
 		seedBatchSize: textExtractSeedBatchSize,
 		interval:      textExtractDefaultInterval, retry: textExtractDefaultRetry,
 	}, nil
@@ -119,7 +129,7 @@ func (w *TextExtractWorker) Run(ctx context.Context) error {
 
 // idle waits for the next scan and reports false once ctx ends.
 func (w *TextExtractWorker) idle(ctx context.Context, found bool) bool {
-	return jobs.Idle(ctx, w.interval, found) == nil
+	return jobs.IdleUntil(ctx, w.interval, found, w.wake).Err == nil
 }
 
 // ScanOnce processes one bounded batch and returns the number attempted.
@@ -141,11 +151,11 @@ func (w *TextExtractWorker) ScanOnce(ctx context.Context) (int, error) {
 				return extractErr
 			}
 			return w.catalog.DeferTextExtraction(
-				ctx, item.BlobHash, store.Now().UTC().Add(w.retry),
+				ctx, item.BlobHash, corestore.Now().UTC().Add(w.retry),
 			)
 		})
 		switch {
-		case err == nil, errors.Is(err, store.ErrNotFound):
+		case err == nil, errors.Is(err, corestore.ErrNotFound):
 		default:
 			return i, fmt.Errorf("extracting blob %s: %w", item.BlobHash, err)
 		}
@@ -153,10 +163,9 @@ func (w *TextExtractWorker) ScanOnce(ctx context.Context) (int, error) {
 	return len(items), nil
 }
 
-func (w *TextExtractWorker) extractOne(ctx context.Context, item store.ExtractionCandidate) error {
+func (w *TextExtractWorker) extractOne(ctx context.Context, item peoplestore.ExtractionCandidate) error {
 	if item.Size > MaxExtractTextBytes {
-		return w.recordFailure(ctx, item.BlobHash,
-			fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes))
+		return w.recordFailure(ctx, item.BlobHash, querystore.TextLimitFailure)
 	}
 	stream, streamSize, err := w.blobs.OpenStreamContext(ctx, item.BlobHash)
 	if err != nil {
@@ -180,13 +189,23 @@ func (w *TextExtractWorker) extractOne(ctx context.Context, item store.Extractio
 		return fmt.Errorf("%w: catalog size %d, stream size %d, read %d",
 			errExtractionRetry, item.Size, streamSize, len(data))
 	}
-	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return w.recordFailure(ctx, item.BlobHash, "content is not UTF-8 plain text")
+	var fallback transform.Transformer = transform.Nop
+	if !utf8.Valid(data) {
+		fallback = charmap.Windows1252.NewDecoder()
 	}
-	return w.catalog.RecordExtraction(ctx, store.ExtractionResult{
+	reader := transform.NewReader(bytes.NewReader(data), unicode.BOMOverride(fallback))
+	data, err = io.ReadAll(io.LimitReader(reader, MaxExtractTextBytes+1))
+	// BOMOverride passes bytes following a UTF-8 mark through unchecked.
+	data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
+	if err != nil || bytes.IndexByte(data, 0) >= 0 {
+		return w.recordFailure(ctx, item.BlobHash, "content is not readable plain text")
+	}
+	if int64(len(data)) > MaxExtractTextBytes {
+		return w.recordFailure(ctx, item.BlobHash, querystore.TextLimitFailure)
+	}
+	return w.catalog.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: item.BlobHash, Extractor: TextExtractorName,
-		ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: string(data),
+		ExtractorVersion: TextExtractorVersion, Status: processingstore.ExtractionOK, Text: string(data),
 	})
 }
 
@@ -199,8 +218,8 @@ func (w *TextExtractWorker) recordFailure(ctx context.Context, blobHash, message
 			message = message[:len(message)-1]
 		}
 	}
-	return w.catalog.RecordExtraction(ctx, store.ExtractionResult{
+	return w.catalog.RecordExtraction(ctx, peoplestore.ExtractionResult{
 		BlobHash: blobHash, Extractor: TextExtractorName,
-		ExtractorVersion: TextExtractorVersion, Status: store.ExtractionFailed, Error: message,
+		ExtractorVersion: TextExtractorVersion, Status: processingstore.ExtractionFailed, Error: message,
 	})
 }

@@ -13,43 +13,43 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
-func (c *Connection) PageInventory(ctx context.Context, selection store.PageBinding) (api.PageInventoryResponse, error) {
+func (c *Connection) PageInventory(ctx context.Context, selection processingstore.PageBinding) (api.PageInventoryResponse, error) {
 	out, err := c.API().PageInventory(ctx, &apiclient.PageInventoryRequestOptions{Body: &api.PageSelectionRequest{Selection: selection}})
 	if err != nil {
 		return api.PageInventoryResponse{}, err
 	}
 	return *out, nil
 }
-func (c *Connection) CreatePageRenderJob(ctx context.Context, request api.PageRenderRequest) (store.PageRenderJob, error) {
+func (c *Connection) CreatePageRenderJob(ctx context.Context, request api.PageRenderRequest) (processingstore.PageRenderJob, error) {
 	out, err := c.API().CreatePageRenderJob(ctx, &apiclient.CreatePageRenderJobRequestOptions{Body: &request})
 	if err != nil {
-		return store.PageRenderJob{}, err
+		return processingstore.PageRenderJob{}, err
 	}
 	return *out, nil
 }
-func (c *Connection) PageRenderJob(ctx context.Context, id string, selection store.PageBinding) (store.PageRenderJob, error) {
+func (c *Connection) PageRenderJob(ctx context.Context, id string, selection processingstore.PageBinding) (processingstore.PageRenderJob, error) {
 	return c.pageJob(ctx, id, selection, false)
 }
-func (c *Connection) CancelPageRenderJob(ctx context.Context, id string, selection store.PageBinding) (store.PageRenderJob, error) {
+func (c *Connection) CancelPageRenderJob(ctx context.Context, id string, selection processingstore.PageBinding) (processingstore.PageRenderJob, error) {
 	return c.pageJob(ctx, id, selection, true)
 }
-func (c *Connection) pageJob(ctx context.Context, id string, selection store.PageBinding, cancel bool) (store.PageRenderJob, error) {
+func (c *Connection) pageJob(ctx context.Context, id string, selection processingstore.PageBinding, cancel bool) (processingstore.PageRenderJob, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.String() != id {
-		return store.PageRenderJob{}, errors.New("invalid page job ID")
+		return processingstore.PageRenderJob{}, errors.New("invalid page job ID")
 	}
 	request := &api.PageSelectionRequest{Selection: selection}
-	var out *store.PageRenderJob
+	var out *processingstore.PageRenderJob
 	if cancel {
 		out, err = c.API().CancelPageRenderJob(ctx, &apiclient.CancelPageRenderJobRequestOptions{PathParams: &apiclient.CancelPageRenderJobPath{ID: parsed}, Body: request})
 	} else {
 		out, err = c.API().GetPageRenderJob(ctx, &apiclient.GetPageRenderJobRequestOptions{PathParams: &apiclient.GetPageRenderJobPath{ID: parsed}, Body: request})
 	}
 	if err != nil {
-		return store.PageRenderJob{}, err
+		return processingstore.PageRenderJob{}, err
 	}
 	return *out, nil
 }

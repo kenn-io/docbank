@@ -1,25 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import ExportDrawer from "./ExportDrawer.svelte";
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 const input = {
   label: "Selected documents",
@@ -33,15 +18,58 @@ const input = {
   ],
 };
 
-it("shows exact source scope before any server work, with explicit role omission choices", async () => {
-  const fetcher = vi.spyOn(globalThis, "fetch");
+const openExport = (props = {}) =>
   render(ExportDrawer, {
     session: "s",
     input,
     open: true,
     onclose: vi.fn(),
     onauthfailure: vi.fn(),
+    ...props,
   });
+
+async function choose(name: RegExp, option: string | RegExp) {
+  await fireEvent.click(screen.getByRole("combobox", { name }));
+  await fireEvent.click(screen.getByRole("option", { name: option }));
+}
+
+const sealedSource = (id: string, memberHash: string, overrides = {}) => ({
+  id,
+  request_sha256: "a".repeat(64),
+  kind: "explicit",
+  state: "sealed",
+  member_hash: memberHash,
+  total: 1,
+  source_bytes: 12,
+  created_at: "2026-01-01T00:00:00Z",
+  expires_at: "2099-01-01T00:00:00Z",
+  ...overrides,
+});
+
+const bundlePlan = (
+  body: { operation_id: string; roles: unknown },
+  source: ReturnType<typeof sealedSource>,
+  overrides = {},
+) => ({
+  format: "docbank-bundle-v1",
+  id: body.operation_id,
+  vault_id: input.members[0]!.version_id,
+  toolchain: "go1.27",
+  source,
+  roles: body.roles,
+  fingerprint: "a".repeat(64),
+  total: 1,
+  role_entries: 1,
+  role_bytes: 12,
+  metadata_bytes: 100,
+  created_at: source.created_at,
+  expires_at: source.expires_at,
+  ...overrides,
+});
+
+it("shows exact source scope before any server work, with explicit role omission choices", async () => {
+  const fetcher = vi.spyOn(globalThis, "fetch");
+  openExport();
   expect(await screen.findByText("Selected documents")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Download ZIP" }).hasAttribute("disabled")).toBe(false);
   expect(screen.queryByRole("button", { name: "Download anyway" })).toBeNull();
@@ -52,13 +80,7 @@ it("shows exact source scope before any server work, with explicit role omission
 
 it("disables empty sources and fences work when closed", async () => {
   const close = vi.fn();
-  render(ExportDrawer, {
-    session: "s",
-    input: { label: "Empty selection", members: [] },
-    open: true,
-    onclose: close,
-    onauthfailure: vi.fn(),
-  });
+  openExport({ input: { label: "Empty selection", members: [] }, onclose: close });
   expect(
     (await screen.findByRole("button", { name: "Download ZIP" })).hasAttribute("disabled"),
   ).toBe(true);
@@ -67,13 +89,7 @@ it("disables empty sources and fences work when closed", async () => {
 });
 
 it("offers body PDFs with explicit partial, attachment, duplicate and bounded packaging choices", async () => {
-  render(ExportDrawer, {
-    session: "s",
-    input,
-    open: true,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openExport();
   await fireEvent.click(await screen.findByRole("combobox", { name: /^Email body PDF/ }));
   await fireEvent.click(screen.getByRole("option", { name: "Include retained body PDFs" }));
   expect(screen.getByRole("button", { name: "Find retained PDF recipes" })).toBeTruthy();
@@ -89,10 +105,13 @@ it("offers body PDFs with explicit partial, attachment, duplicate and bounded pa
 
 it("routes an expired browser session to the app authentication handler", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ detail: "Session ended", code: "unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/problem+json" },
-    }),
+    Response.json(
+      { detail: "Session ended", code: "unauthorized" },
+      {
+        status: 401,
+        headers: { "Content-Type": "application/problem+json" },
+      },
+    ),
   );
   const onauthfailure = vi.fn(),
     onclose = vi.fn();
@@ -106,15 +125,9 @@ it("starts a fresh preparation after a failed source reservation", async () => {
   const ids: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
     ids.push(JSON.parse(String(init?.body)).operation_id);
-    return new Response(JSON.stringify({ detail: "Source preparation failed" }), { status: 409 });
+    return Response.json({ detail: "Source preparation failed" }, { status: 409 });
   });
-  render(ExportDrawer, {
-    session: "s",
-    input,
-    open: true,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openExport();
   await fireEvent.click(await screen.findByRole("button", { name: "Download ZIP" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Start over" }));
   expect(screen.queryByRole("alert")).toBeNull();
@@ -132,23 +145,11 @@ it("shows empty attachment sets and sends the set selected in the drawer", async
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url),
       body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    const json = (value: unknown) =>
-      new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
     if (path.endsWith("/sources"))
-      return json({
-        id: body.operation_id,
-        request_sha256: hash,
-        kind: "explicit",
-        state: "sealed",
-        member_hash: memberHash,
-        total: 1,
-        source_bytes: 12,
-        created_at: "2026-01-01T00:00:00Z",
-        expires_at: "2099-01-01T00:00:00Z",
-      });
+      return Response.json(sealedSource(body.operation_id, memberHash));
     const source_id = path.split("/").at(-2);
     if (path.endsWith("/email-pdf-recipes"))
-      return json({
+      return Response.json({
         source_id,
         member_hash: memberHash,
         total: 1,
@@ -157,7 +158,7 @@ it("shows empty attachment sets and sends the set selected in the drawer", async
         ],
       });
     if (path.includes("/attachment-publications"))
-      return json({
+      return Response.json({
         source_id,
         member_hash: memberHash,
         after: 0,
@@ -175,19 +176,9 @@ it("shows empty attachment sets and sends the set selected in the drawer", async
         })),
       });
     selected = body.publications;
-    return new Response(JSON.stringify({ detail: "No retained PDF" }), { status: 409 });
+    return Response.json({ detail: "No retained PDF" }, { status: 409 });
   });
-  render(ExportDrawer, {
-    session: "s",
-    input,
-    open: true,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  const choose = async (name: RegExp, option: string | RegExp) => {
-    await fireEvent.click(screen.getByRole("combobox", { name }));
-    await fireEvent.click(screen.getByRole("option", { name: option }));
-  };
+  openExport();
   await choose(/^Email body PDF/, "Include retained body PDFs");
   await fireEvent.click(screen.getByRole("button", { name: "Find retained PDF recipes" }));
   await screen.findByRole("combobox", { name: /^Retained PDF recipe/ });
@@ -214,41 +205,16 @@ it("keeps export start available when the first details page fails and retries t
     plan: any,
     detailRequests = 0,
     planRequests = 0;
-  const json = (value: unknown) =>
-    new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url),
       body = init?.body ? JSON.parse(String(init.body)) : undefined;
     if (path.endsWith("/sources")) {
-      source = {
-        id: body.operation_id,
-        request_sha256: hash,
-        kind: "explicit",
-        state: "sealed",
-        member_hash: memberHash,
-        total: 1,
-        source_bytes: 12,
-        created_at: "2026-01-01T00:00:00Z",
-        expires_at: future,
-      };
-      return json(source);
+      source = sealedSource(body.operation_id, memberHash);
+      return Response.json(source);
     }
     if (path.endsWith("/plans")) {
       planRequests++;
-      plan = {
-        format: "docbank-bundle-v1",
-        id: body.operation_id,
-        vault_id: input.members[0]!.version_id,
-        toolchain: "go1.27",
-        source,
-        roles: body.roles,
-        fingerprint: hash,
-        total: 1,
-        role_entries: 1,
-        role_bytes: 12,
-        metadata_bytes: 100,
-        created_at: source.created_at,
-        expires_at: future,
+      plan = bundlePlan(body, source!, {
         counts: {
           messages: 0,
           attachments: 0,
@@ -259,11 +225,11 @@ it("keeps export start available when the first details page fails and retries t
           unavailable: 1,
           unavailable_inventories: 0,
         },
-      };
-      return json(plan);
+      });
+      return Response.json(plan);
     }
     if (path.endsWith("/preview"))
-      return json({
+      return Response.json({
         plan_id: plan.id,
         fingerprint: hash,
         member_hash: memberHash,
@@ -282,10 +248,13 @@ it("keeps export start available when the first details page fails and retries t
       });
     expect(path).toBe(`/api/v1/exports/plans/${plan.id}/problems?after=0`);
     if (++detailRequests === 1)
-      return new Response(JSON.stringify({ detail: "Details temporarily unavailable" }), {
-        status: 500,
-      });
-    return json({
+      return Response.json(
+        { detail: "Details temporarily unavailable" },
+        {
+          status: 500,
+        },
+      );
+    return Response.json({
       plan_id: plan.id,
       fingerprint: hash,
       after: 0,
@@ -301,15 +270,8 @@ it("keeps export start available when the first details page fails and retries t
       ],
     });
   });
-  render(ExportDrawer, {
-    session: "s",
-    input,
-    open: true,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await fireEvent.click(screen.getByRole("combobox", { name: /^Text export policy/ }));
-  await fireEvent.click(screen.getByRole("option", { name: "If available" }));
+  openExport();
+  await choose(/^Text export policy/, "If available");
   await fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
   await screen.findByText("Details temporarily unavailable");
   const start = screen.getByRole("button", { name: "Download anyway" });
@@ -330,33 +292,18 @@ it("validates photo settings, drops document options, and scopes failure recover
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const body = JSON.parse(String(init?.body));
     if (String(url).endsWith("/sources"))
-      return Response.json({
-        id: body.operation_id,
-        request_sha256: "a".repeat(64),
-        kind: "photos",
-        state: "sealed",
-        member_hash: memberHash,
-        total: 1,
-        source_bytes: 12,
-        created_at: "2026-01-01T00:00:00Z",
-        expires_at: "2099-01-01T00:00:00Z",
-      });
+      return Response.json(sealedSource(body.operation_id, memberHash, { kind: "photos" }));
     requested = body;
-    return new Response(JSON.stringify({ detail: "Captured preparation", code: failureCode }), {
-      status: failureCode === "export_limit" ? 413 : 422,
-    });
+    return Response.json(
+      { detail: "Captured preparation", code: failureCode },
+      {
+        status: failureCode === "export_limit" ? 413 : 422,
+      },
+    );
   });
-  const view = render(ExportDrawer, {
-    session: "s",
-    input,
-    open: true,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await fireEvent.click(screen.getByRole("combobox", { name: /^ZIP packaging/ }));
-  await fireEvent.click(screen.getByRole("option", { name: "One output / 512 MiB per volume" }));
-  await fireEvent.click(screen.getByRole("combobox", { name: /^Duplicate outputs/ }));
-  await fireEvent.click(screen.getByRole("option", { name: "Share exact duplicate outputs" }));
+  const view = openExport();
+  await choose(/^ZIP packaging/, "One output / 512 MiB per volume");
+  await choose(/^Duplicate outputs/, "Share exact duplicate outputs");
   const { photoQuery } = await import("./photos.svelte.js");
   const photos = {
     label: "Selected photos",
@@ -539,13 +486,7 @@ it("captures current album members on reopen while retaining settings retries an
       expires_at: future,
     });
   });
-  const view = render(ExportDrawer, {
-    session: "s",
-    input: album,
-    open: true,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const view = openExport({ input: album });
   await fireEvent.input(screen.getByRole("textbox", { name: "JPEG quality" }), {
     target: { value: "80" },
   });
@@ -610,37 +551,12 @@ it.each(["release", "retained request", "download"])(
       const path = String(url),
         body = init?.body ? JSON.parse(String(init.body)) : undefined;
       if (path.endsWith("/sources")) {
-        source = {
-          id: body.operation_id,
-          request_sha256: hash,
-          kind: "explicit",
-          state: "sealed",
-          member_hash: memberHash,
-          total: 1,
-          source_bytes: 12,
-          created_at: "2026-01-01T00:00:00Z",
-          expires_at: future,
-        };
+        source = sealedSource(body.operation_id, memberHash);
         return Response.json(source);
       }
       if (path.endsWith("/plans")) {
         plans.push(body);
-        plan = {
-          format: "docbank-bundle-v1",
-          id: body.operation_id,
-          vault_id: input.members[0]!.version_id,
-          toolchain: "go1.27",
-          source,
-          roles: body.roles,
-          duplicate_policy: body.duplicate_policy,
-          fingerprint: hash,
-          total: 1,
-          role_entries: 1,
-          role_bytes: 12,
-          metadata_bytes: 100,
-          created_at: source.created_at,
-          expires_at: future,
-        };
+        plan = bundlePlan(body, source!, { duplicate_policy: body.duplicate_policy });
         return Response.json(plan);
       }
       if (path.endsWith("/preview"))
@@ -674,19 +590,11 @@ it.each(["release", "retained request", "download"])(
     });
     const onprepareanother = vi.fn(),
       onclose = vi.fn();
-    const view = render(ExportDrawer, {
-      session: "s",
-      input,
-      open: true,
-      onclose,
-      onauthfailure: vi.fn(),
-      onprepareanother,
-    });
+    const view = openExport({ onclose, onprepareanother });
     await fireEvent.input(screen.getByRole("textbox", { name: "ZIP filename" }), {
       target: { value: "documents.zip" },
     });
-    await fireEvent.click(screen.getByRole("combobox", { name: /^Duplicate outputs/ }));
-    await fireEvent.click(screen.getByRole("option", { name: "Share exact duplicate outputs" }));
+    await choose(/^Duplicate outputs/, "Share exact duplicate outputs");
     await fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
     if (outcome === "download") {
       await waitFor(() => expect(clicked).toEqual([ticketURL]));

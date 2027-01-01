@@ -13,7 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -46,7 +48,7 @@ func TestTermReportRoutesFreezeSummaryDatesAndDownload(t *testing.T) {
 	createFileWithContent(t, ts, s, "/synthetic-alpha.txt", "synthetic alpha")
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
 		CoverageMode: "available_only", Terms: []report.Term{{Number: 1,
-			Expression: "alpha", Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2026-12-31"}}}}
+			Expression: "alpha", Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2099-12-31"}}}}
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
 	endpoint := "/api/v1/search-exports"
@@ -55,9 +57,7 @@ func TestTermReportRoutesFreezeSummaryDatesAndDownload(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, body)
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, endpoint,
 		map[string]string{"X-Api-Key": testAPIKey}, string(encoded))
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, resp, body)
 	require.Equal(t, "complete", summary.State)
 	require.NotEmpty(t, summary.ID)
 	require.Len(t, summary.Counts, 1)
@@ -80,9 +80,7 @@ func TestTermReportRoutesFreezeSummaryDatesAndDownload(t *testing.T) {
 
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, endpoint+"/"+summary.ID+"/dates",
 		map[string]string{"X-Api-Key": testAPIKey}, `{}`)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page report.DatePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[report.DatePage](t, http.StatusOK, resp, body)
 	require.Len(t, page.Members, 1)
 	require.NotEmpty(t, page.Members[0].Candidates)
 
@@ -107,7 +105,7 @@ func TestTermReportRejectsInvalidRequestAsClientError(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	request := `{"version":1,"all_documents":true,"timezone":"Invalid/Zone","coverage_mode":"strict",` +
 		`"terms":[{"number":1,"expression":"alpha","syntax":"simple",` +
-		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+		`"dates":{"start":"2026-01-01","end":"2099-12-31"}}]}`
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
 	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
@@ -115,7 +113,7 @@ func TestTermReportRejectsInvalidRequestAsClientError(t *testing.T) {
 
 	request = `{"version":1,"all_documents":false,"collection_ids":["11111111-1111-4111-8111-111111111111"],` +
 		`"timezone":"UTC","coverage_mode":"strict","terms":[{"number":1,"expression":"alpha",` +
-		`"syntax":"simple","dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+		`"syntax":"simple","dates":{"start":"2026-01-01","end":"2099-12-31"}}]}`
 	response, body = rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
 	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
@@ -127,7 +125,7 @@ func TestTermReportRejectsInvalidAdvancedDateWithPosition(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
 		`"terms":[{"number":1,"expression":"date:2026-02-30","syntax":"advanced",` +
-		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+		`"dates":{"start":"2026-01-01","end":"2099-12-31"}}]}`
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
 	require.Equal(t, http.StatusBadRequest, response.StatusCode, body)
@@ -141,12 +139,10 @@ func TestTermReportRejectsMalformedRevisionAsClientError(t *testing.T) {
 	createFileWithContent(t, ts, s, "/synthetic-alpha.txt", "synthetic alpha")
 	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
 		`"terms":[{"number":1,"expression":"alpha","syntax":"simple",` +
-		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+		`"dates":{"start":"2026-01-01","end":"2099-12-31"}}]}`
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, response, body)
 	malformed, err := json.Marshal(struct {
 		Choices []report.DateChoice `json:"choices"`
 	}{Choices: []report.DateChoice{{Document: report.Identity{NodeID: 1, VersionID: "v1",
@@ -170,13 +166,13 @@ func TestTermReportDateLimitIdentifiesDocument(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	content := strings.Repeat("Document dated 2024-05-06. ", 257)
 	node := createFileWithContent(t, ts, catalog, "/many-dates.txt", content)
-	require.NoError(t, catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: node.BlobHash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: content,
+		Status: processingstore.ExtractionOK, Text: content,
 	}))
 	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
 		`"terms":[{"number":1,"expression":"alpha","syntax":"simple",` +
-		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+		`"dates":{"start":"2026-01-01","end":"2099-12-31"}}]}`
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
 	require.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode, body)
@@ -189,13 +185,13 @@ func TestTermReportNativeTextLimitReturnsClientError(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	content := strings.Repeat("x", (16<<20)+1)
 	node := createFileWithContent(t, ts, catalog, "/large-text.txt", content)
-	require.NoError(t, catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: node.BlobHash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: content,
+		Status: processingstore.ExtractionOK, Text: content,
 	}))
 	request := `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only",` +
 		`"terms":[{"number":1,"expression":"alpha","syntax":"simple",` +
-		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
+		`"dates":{"start":"2026-01-01","end":"2099-12-31"}}]}`
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
 	require.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode, body)
@@ -210,7 +206,7 @@ func TestTermReportOldDownloadStaysFrozenAfterSourceChange(t *testing.T) {
 			node := createFileWithContent(t, ts, s, "/alpha.txt", "synthetic original")
 			request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
 				CoverageMode: "available_only", Terms: []report.Term{{Number: 1, Expression: "alpha",
-					Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2026-12-31"}}}}
+					Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2099-12-31"}}}}
 			if selected {
 				request.AllDocuments = false
 				request.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash}}}
@@ -220,9 +216,7 @@ func TestTermReportOldDownloadStaysFrozenAfterSourceChange(t *testing.T) {
 			create := func() report.Summary {
 				response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 					map[string]string{"X-Api-Key": testAPIKey}, string(encoded))
-				require.Equal(t, http.StatusOK, response.StatusCode, body)
-				var summary report.Summary
-				require.NoError(t, json.Unmarshal([]byte(body), &summary))
+				summary := decodeReply[report.Summary](t, http.StatusOK, response, body)
 				return summary
 			}
 			first := create()
@@ -280,13 +274,11 @@ func TestTermReportBrowserTicketIsOneUseAndOwnerBound(t *testing.T) {
 	}
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
 		CoverageMode: "available_only", Terms: []report.Term{{Number: 1,
-			Expression: "alpha", Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2026-12-31"}}}}
+			Expression: "alpha", Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2099-12-31"}}}}
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
 	resp, body := webRequest(http.MethodPost, "/api/v1/search-exports", string(encoded))
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, resp, body)
 	resp, body = webRequest(http.MethodGet, "/api/v1/search-exports/"+summary.ID+"/csv", "")
 	require.Equal(t, http.StatusForbidden, resp.StatusCode, body)
 	resp, body = webRequest(http.MethodPost, "/api/v1/search-exports/"+summary.ID+"/download", `{"format":"csv"}`)
@@ -356,7 +348,7 @@ func TestTermReportSelectedRequestContract(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before, err := s.ListTermReportHistory(t.Context(), 0, 50)
 			require.NoError(t, err)
-			body := `{"version":1,"timezone":"UTC","coverage_mode":"available_only","terms":[{"number":1,"expression":"alpha","syntax":"simple","dates":{"start":"2026-01-01","end":"2026-12-31"}}],` + tc.scope + `}`
+			body := `{"version":1,"timezone":"UTC","coverage_mode":"available_only","terms":[{"number":1,"expression":"alpha","syntax":"simple","dates":{"start":"2026-01-01","end":"2099-12-31"}}],` + tc.scope + `}`
 			require.Less(t, len(body), 8<<20)
 			response, payload := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports", map[string]string{"X-Api-Key": testAPIKey}, body)
 			require.Equal(t, tc.status, response.StatusCode, payload)
@@ -397,9 +389,7 @@ func TestTermReportDatePageByteLimits(t *testing.T) {
 	createFileWithContent(t, ts, s, "/alpha.txt", "alpha")
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports", map[string]string{"X-Api-Key": testAPIKey},
 		`{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only","terms":[{"number":1,"expression":"alpha","syntax":"simple","dates":{"start":"2020-01-01","end":"2100-01-01"}}]}`)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, response, body)
 	for _, test := range []struct {
 		body   string
 		status int
@@ -431,9 +421,7 @@ func TestRefreshTermReportSelectionRoute(t *testing.T) {
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, endpoint, map[string]string{"X-Api-Key": ""}, string(encoded))
 	require.Equal(t, http.StatusUnauthorized, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, endpoint, nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var items []store.TermReportSelectionItem
-	require.NoError(t, json.Unmarshal([]byte(body), &items))
+	items := decodeReply[[]querystore.TermReportSelectionItem](t, http.StatusOK, response, body)
 	require.Len(t, items, 1)
 	require.Equal(t, "current", items[0].Status)
 	require.Equal(t, identity, *items[0].Current)

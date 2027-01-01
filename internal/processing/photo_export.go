@@ -17,7 +17,11 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/filepublish"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -77,7 +81,7 @@ func PreparePhotoExportPlan(ctx context.Context, catalog *store.Store, blobs *bl
 	if err := os.MkdirAll(spoolParent, 0700); err != nil {
 		return bundle.Plan{}, err
 	}
-	artifacts := make([]store.PreparedPhotoExport, 0, len(inputs))
+	artifacts := make([]productionstore.PreparedPhotoExport, 0, len(inputs))
 	var total int64
 	for _, input := range inputs {
 		if err := renderCtx.Err(); err != nil {
@@ -109,7 +113,7 @@ func PreparePhotoExportPlan(ctx context.Context, catalog *store.Store, blobs *bl
 		if _, err = stage.File.Write(output); err != nil {
 			return bundle.Plan{}, photoExportError(input, err)
 		}
-		artifacts = append(artifacts, store.PreparedPhotoExport{Receipt: receipt, Input: input})
+		artifacts = append(artifacts, productionstore.PreparedPhotoExport{Receipt: receipt, Input: input})
 	}
 	var plan bundle.Plan
 	err = publish(ctx, func() error {
@@ -128,7 +132,7 @@ func PreparePhotoExportPlan(ctx context.Context, catalog *store.Store, blobs *bl
 					return photoExportError(artifacts[index].Input, err)
 				}
 				artifacts[index].SHA256, artifacts[index].Size = written.Hash, written.Size
-				artifacts[index].Physical = store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
+				artifacts[index].Physical = corestore.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
 			}
 			var err error
 			plan, err = catalog.SealPhotoExportPlan(ctx, owner, request, artifacts)
@@ -138,7 +142,7 @@ func PreparePhotoExportPlan(ctx context.Context, catalog *store.Store, blobs *bl
 	return plan, err
 }
 
-func renderPhotoExport(ctx context.Context, data []byte, input store.PhotoExportInput, profile bundle.PhotoRenderProfile) ([]byte, bundle.PhotoRenderReceipt, error) {
+func renderPhotoExport(ctx context.Context, data []byte, input productionstore.PhotoExportInput, profile bundle.PhotoRenderProfile) ([]byte, bundle.PhotoRenderReceipt, error) {
 	receipt := bundle.PhotoRenderReceipt{Version: bundle.PhotoRenderReceiptVersion, Profile: profile, Source: input.Member}
 	packets, err := photoSourcePackets(ctx, data, profile.IncludeMetadata, profile.IncludeMetadata && len(input.Keywords) == 0)
 	if err != nil {
@@ -209,7 +213,7 @@ func renderPhotoExport(ctx context.Context, data []byte, input store.PhotoExport
 	return encodePhotoExport(ctx, decoded, orientation, packets, input, receipt)
 }
 
-func photoExportError(input store.PhotoExportInput, err error) error {
+func photoExportError(input productionstore.PhotoExportInput, err error) error {
 	return fmt.Errorf("photo %d (%s): %w", input.Member.NodeID, input.Name, err)
 }
 
@@ -247,10 +251,10 @@ func decodePhotoExport(ctx context.Context, source io.ReadSeeker, format string,
 	return pixels.image, orientation, nil
 }
 
-func encodePhotoExport(ctx context.Context, decoded image.Image, orientation int, packets photoPackets, input store.PhotoExportInput, receipt bundle.PhotoRenderReceipt) ([]byte, bundle.PhotoRenderReceipt, error) {
+func encodePhotoExport(ctx context.Context, decoded image.Image, orientation int, packets photoPackets, input productionstore.PhotoExportInput, receipt bundle.PhotoRenderReceipt) ([]byte, bundle.PhotoRenderReceipt, error) {
 	profile := receipt.Profile
 	sourceOrientation := orientation
-	orientation = store.PhotoXMPOrientation(orientation, input.Authored.Rotation)
+	orientation = photostore.PhotoXMPOrientation(orientation, input.Authored.Rotation)
 	oriented, err := transformPhotoPixels(ctx, decoded, orientation, profile.LongEdge)
 	if err != nil {
 		return nil, receipt, err
@@ -315,9 +319,7 @@ type photoExportWriter struct {
 }
 
 func (w photoExportWriter) Write(p []byte) (int, error) {
-	if err := w.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(w.ctx)
 	n, err := w.dst.Write(p)
 	if err != nil {
 		return n, fmt.Errorf("writing rendered photo: %w", err)
@@ -326,9 +328,7 @@ func (w photoExportWriter) Write(p []byte) (int, error) {
 }
 
 func (w photoExportWriter) WriteByte(b byte) error {
-	if err := w.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(w.ctx)
 	if err := w.dst.WriteByte(b); err != nil {
 		return fmt.Errorf("writing rendered photo byte: %w", err)
 	}
@@ -336,9 +336,7 @@ func (w photoExportWriter) WriteByte(b byte) error {
 }
 
 func (w photoExportWriter) Flush() error {
-	if err := w.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(w.ctx)
 	if err := w.dst.Flush(); err != nil {
 		return fmt.Errorf("flushing rendered photo: %w", err)
 	}
@@ -379,7 +377,7 @@ func photoSourceReadFailure(err error) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, packstore.ErrPhysicalMissing):
 		return &PhotoSourceReadError{message: "source is missing", kind: bundle.ErrUnavailable, cause: err}
-	case errors.Is(err, store.ErrPackageConflict), errors.Is(err, packstore.ErrPhysicalCorrupt), errors.Is(err, packstore.ErrContentMismatch):
+	case errors.Is(err, querystore.ErrPackageConflict), errors.Is(err, packstore.ErrPhysicalCorrupt), errors.Is(err, packstore.ErrContentMismatch):
 		return &PhotoSourceReadError{message: "source failed integrity verification; run docbank verify", kind: bundle.ErrUnavailable, cause: err}
 	default:
 		return &PhotoSourceReadError{message: "reading source failed", cause: err}

@@ -40,6 +40,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     DOCBANK_HOME: vault,
     DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
     DOCBANK_TELEMETRY_ENABLED: "0",
+    KENN_NO_PROMO: "1",
     DOCBANK_MAP_TILE_TEST_CA: path.join(workspace, "tls", "ca.pem"),
     GOCACHE: process.env.GOCACHE,
   };
@@ -180,7 +181,10 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
         (url) => url.includes("synthetic-provider-key") || new URL(url).host === providerHost,
       ),
     ).toBe(false);
-    await expect(page.getByTestId("photo-scroll").locator("img")).toHaveCount(9);
+    // The map opens fitted to the photos, so every located one is in view.
+    await expect(page.getByText("14 photos", { exact: true })).toBeVisible();
+    // The grid draws only the rows on screen, which leaves one of the 14 out.
+    await expect(page.getByTestId("photo-scroll").locator("img")).toHaveCount(13);
     await waitForMapTiles(page);
     await screenshot(page, {
       path: path.join(output!, "photo-map-enabled-1440-dark.png"),
@@ -318,6 +322,9 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       map.panBy([map.getSize().x / 2 - 8, 0], { animate: false });
     });
     await expect(page.locator(".leaflet-cluster-anim")).toHaveCount(0);
+    // Pressing an open cluster closes it.
+    await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
+    await expect(page.locator('.photo-map-dot[title="Synthetic-photo-00009.jpg"]')).toHaveCount(0);
     await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
     await expandedOverlap();
     await expect(page.getByText("2 photos", { exact: true })).toBeVisible();
@@ -328,7 +335,6 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
         { animate: false },
       ),
     );
-    await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
     await expandedOverlap();
     await screenshot(page, {
       path: path.join(output!, "photo-map-overlap-1440-dark.png"),

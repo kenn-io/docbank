@@ -30,9 +30,14 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -75,7 +80,21 @@ func newClient(t *testing.T, clientKey string) (*daemonconn.Connection, *store.S
 }
 
 // serverRequests counts the API requests a test server is still handling.
-type serverRequests struct{ active sync.WaitGroup }
+type serverRequests struct {
+	active                       sync.WaitGroup
+	pauseNextStreamUntilCanceled atomic.Bool
+}
+
+type pauseAfterFlush struct {
+	http.ResponseWriter
+
+	done <-chan struct{}
+}
+
+func (w pauseAfterFlush) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	<-w.done
+}
 
 // waitIdle blocks until every request the server has started has returned,
 // including requests the client already abandoned.
@@ -113,6 +132,9 @@ func newTrackedClient(
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.active.Add(1)
 		defer requests.active.Done()
+		if requests.pauseNextStreamUntilCanceled.Swap(false) {
+			w = pauseAfterFlush{w, r.Context().Done()}
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(ts.Close)
@@ -243,7 +265,7 @@ func TestSearchWithOptionsUsesStableTagIdentity(t *testing.T) {
 	require.Len(t, filterReport.Hits, 1)
 	assert.Equal(t, "filter", filterReport.Hits[0].Match)
 	_, err = c.SearchWithOptions(ctx, "", 10, daemonconn.SearchOptions{})
-	require.ErrorIs(t, err, store.ErrSearchQueryRequired)
+	require.ErrorIs(t, err, querystore.ErrSearchQueryRequired)
 	code, ok := daemonconn.ProblemCode(err)
 	require.True(t, ok)
 	assert.Equal(t, "search_query_required", code)
@@ -356,7 +378,7 @@ func TestTagRoundTrip(t *testing.T) {
 
 	require.NoError(t, err)
 
-	tag, err := c.CreateTag(ctx, "cafe\u0301")
+	tag, err := c.CreateTag(ctx, " cafe\u0301 ")
 	require.NoError(t, err)
 	assert.Equal(t, "café", tag.Name)
 	assert.Equal(t, int64(1), tag.Revision)
@@ -397,7 +419,7 @@ func TestTagRoundTrip(t *testing.T) {
 	require.Len(t, nodes.Items, 1)
 	assert.Equal(t, "/records", nodes.Items[0].Path)
 
-	tag, err = c.RenameTag(ctx, tag.ID, receipt.Tag.Revision, "archive")
+	tag, err = c.RenameTag(ctx, tag.ID, receipt.Tag.Revision, " archive ")
 	require.NoError(t, err)
 	assert.Equal(t, "archive", tag.Name)
 	assert.Equal(t, int64(3), tag.Revision)
@@ -415,7 +437,7 @@ func TestTagRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, deleted.RemovedAssignments)
 	_, err = c.Tag(ctx, tag.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestErrorMapping(t *testing.T) {
@@ -424,18 +446,18 @@ func TestErrorMapping(t *testing.T) {
 
 	_, err := c.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/missing"}})
 
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 
 	d, err := c.API().CreateNode(ctx, &apiclient.CreateNodeRequestOptions{Body: &apiclient.CreateNodeBody{ParentID: s.RootID(), Name: "dup", Kind: "dir"}})
 
 	require.NoError(t, err)
 	_, err = c.API().CreateNode(ctx, &apiclient.CreateNodeRequestOptions{Body: &apiclient.CreateNodeBody{ParentID: s.RootID(), Name: "dup", Kind: "dir"}})
 
-	require.ErrorIs(t, err, store.ErrExists)
+	require.ErrorIs(t, err, corestore.ErrExists)
 
 	_, err = c.API().MoveNode(ctx, &apiclient.MoveNodeRequestOptions{PathParams: &apiclient.MoveNodePath{ID: d.ID}, Header: &apiclient.MoveNodeHeaders{IfMatch: strconv.Quote(strconv.FormatInt(d.Revision+99, 10))}, Body: &apiclient.MoveNodeBody{NewName: new("x"), NewParentID: nil}})
 
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 }
 
 func TestDeferredRetirementProblemKeepsTypedClientError(t *testing.T) {
@@ -785,19 +807,34 @@ func TestBackupCreateStreamRoundTripAndTypedError(t *testing.T) {
 
 	cancelledTarget := filepath.Join(t.TempDir(), "cancelled-restore")
 	restoreCtx, cancelRestore := context.WithCancel(t.Context())
+	defer cancelRestore()
+	// Flushing progress doesn't mean the client has read it. Hold the restore
+	// at its first progress event until the server sees the client disconnect.
+	requests.pauseNextStreamUntilCanceled.Store(true)
 	_, err = c.BackupRestoreStream(restoreCtx, daemonconn.BackupRestoreOptions{
 		Repo: repoPath, Target: cancelledTarget, SnapshotID: snapshot.ID, Jobs: 1,
 	}, func(api.BackupProgress) { cancelRestore() })
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
+	requests.waitIdle()
 	_, err = os.Stat(filepath.Join(cancelledTarget, "docbank.db"))
 	require.ErrorIs(t, err, os.ErrNotExist, "cancelled restore must not publish its database")
-	// The shared repo lock is released only after the aborted restore fully
-	// unwinds (target lease, staged files, durability passes), which its
-	// handler does before it returns.
-	requests.waitIdle()
 	lock, err = repo.AcquireExclusiveLock("restore-cancel-test", false)
 	require.NoError(t, err, "server-side cancellation must release the restore repository lock")
 	require.NoError(t, lock.Release())
+
+	completedTarget := filepath.Join(t.TempDir(), "completed-restore")
+	lateCtx, cancelLate := context.WithCancel(t.Context())
+	defer cancelLate()
+	_, err = c.BackupRestoreStream(lateCtx, daemonconn.BackupRestoreOptions{
+		Repo: repoPath, Target: completedTarget, SnapshotID: snapshot.ID, Jobs: 1,
+	}, func(api.BackupProgress) {
+		// Let the daemon finish while this small response is buffered.
+		requests.waitIdle()
+		cancelLate()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "check the target before retrying")
+	require.FileExists(t, filepath.Join(completedTarget, "docbank.db"), "client cancellation cannot undo a completed restore")
 
 	var restoreEvents []api.BackupProgress
 	restored, err := c.BackupRestoreStream(t.Context(), daemonconn.BackupRestoreOptions{
@@ -862,7 +899,7 @@ func TestContentIdentityAndVerificationRoundTrip(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, page.Items[0], *version)
-	looseRefs, err := c.ContentReferences(t.Context(), wantHash, 10, 0, store.ContentReferenceOptions{})
+	looseRefs, err := c.ContentReferences(t.Context(), wantHash, 10, 0, processingstore.ContentReferenceOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, looseRefs.Total)
 	require.Len(t, looseRefs.Items, 1)
@@ -870,7 +907,7 @@ func TestContentIdentityAndVerificationRoundTrip(t *testing.T) {
 	assert.Equal(t, node.CurrentVersionID, looseRefs.Items[0].Version.ID)
 	assert.True(t, looseRefs.Items[0].IsCurrent)
 	assert.Equal(t, "/inbox/evidence.txt", looseRefs.Items[0].Path)
-	exhaustedRefs, err := c.ContentReferences(t.Context(), wantHash, 1, 10, store.ContentReferenceOptions{})
+	exhaustedRefs, err := c.ContentReferences(t.Context(), wantHash, 1, 10, processingstore.ContentReferenceOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, exhaustedRefs.Total)
 	assert.Empty(t, exhaustedRefs.Items)
@@ -897,7 +934,7 @@ func TestContentIdentityAndVerificationRoundTrip(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, 1, packed.BlobsPacked)
-	packedRefs, err := c.ContentReferences(t.Context(), wantHash, 10, 0, store.ContentReferenceOptions{})
+	packedRefs, err := c.ContentReferences(t.Context(), wantHash, 10, 0, processingstore.ContentReferenceOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, looseRefs, packedRefs)
 	versionStream, err := c.VersionContent(t.Context(), node.CurrentVersionID)
@@ -915,11 +952,11 @@ func TestContentIdentityAndVerificationRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, verified.Verified, "the same evidence contract reads packed authority")
 	assert.Equal(t, wantHash, verified.ComputedHash)
-	_, err = c.ContentReferences(t.Context(), "ABC", 10, 0, store.ContentReferenceOptions{})
+	_, err = c.ContentReferences(t.Context(), "ABC", 10, 0, processingstore.ContentReferenceOptions{})
 	require.ErrorContains(t, err, "canonical lowercase SHA-256")
-	_, err = c.ContentReferences(t.Context(), wantHash, 0, 0, store.ContentReferenceOptions{})
+	_, err = c.ContentReferences(t.Context(), wantHash, 0, 0, processingstore.ContentReferenceOptions{})
 	require.ErrorContains(t, err, "between 1 and 1000")
-	_, err = c.ContentReferences(t.Context(), wantHash, 1, -1, store.ContentReferenceOptions{})
+	_, err = c.ContentReferences(t.Context(), wantHash, 1, -1, processingstore.ContentReferenceOptions{})
 	require.ErrorContains(t, err, "must not be negative")
 }
 
@@ -982,10 +1019,10 @@ func TestContentReferencesRejectsInconsistentResponses(t *testing.T) {
 				}
 			}))
 			t.Cleanup(ts.Close)
-			options := store.ContentReferenceOptions{}
+			options := processingstore.ContentReferenceOptions{}
 			switch name {
 			case "historical row", "trashed row", "size filter":
-				options = store.ContentReferenceOptions{LiveCurrent: true, Size: new(int64(3))}
+				options = processingstore.ContentReferenceOptions{LiveCurrent: true, Size: new(int64(3))}
 			}
 			_, err := daemonconn.New(ts.URL, "").ContentReferences(t.Context(), hash, 10, 0, options)
 			switch name {
@@ -1174,7 +1211,7 @@ func TestUploadDetectsMediaTypeWhenOmitted(t *testing.T) {
 				"got %q, want prefix %q", receipt.Node.MimeType, tc.wantPrefix)
 			pending, err := s.PendingTextExtractions(t.Context(), 32)
 			require.NoError(t, err)
-			candidate := store.ExtractionCandidate{BlobHash: hash, Size: int64(len(tc.body))}
+			candidate := peoplestore.ExtractionCandidate{BlobHash: hash, Size: int64(len(tc.body))}
 			if tc.wantSearchable {
 				assert.Contains(t, pending, candidate)
 			} else {
@@ -1209,7 +1246,7 @@ func TestContentReplacementRoundTrip(t *testing.T) {
 		int64(len(replacement)), countedReader{
 			reader: bytes.NewReader(replacement), read: &staleBytesRead,
 		})
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	assert.Zero(t, staleBytesRead.Load(), "Expect: 100-continue must avoid sending a known-stale body")
 	versions, err := c.API().ListContentVersions(t.Context(), &apiclient.ListContentVersionsRequestOptions{PathParams: &apiclient.ListContentVersionsPath{ID: created.Node.ID}, Query: &apiclient.ListContentVersionsQuery{Limit: new(int64(10)), Offset: new(int64(0))}})
 
@@ -1248,12 +1285,12 @@ func TestSavedQueryClientRoundTrip(t *testing.T) {
 
 	_, err = c.UpdateSavedQuery(t.Context(), created.ID, created.Revision,
 		api.SavedQueryPatch{Name: new("stale")})
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	deleted, err := c.DeleteSavedQuery(t.Context(), created.ID, updated.Revision)
 	require.NoError(t, err)
 	assert.Equal(t, updated, deleted)
 	_, err = c.SavedQuery(t.Context(), created.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestSavedQueryClientPreservesEmptyPatchValues(t *testing.T) {
@@ -1415,6 +1452,28 @@ func TestProvenanceAppendRoundTrip(t *testing.T) {
 	assert.ErrorContains(t, err, "revision must be positive")
 }
 
+func TestProvenanceAppendKeepsCallerURLExact(t *testing.T) {
+	c, s := newClient(t, serverKey)
+	ctx := t.Context()
+	node, err := s.CreateFile(ctx, s.RootID(), "report.txt", fmt.Sprintf("%x", sha256.Sum256([]byte("report"))), 6, "text/plain")
+	require.NoError(t, err)
+	request := api.ProvenanceAppendRequest{
+		SourceKind: "url", OriginalPath: "https://example.org/report?part=2#row",
+		SourceDescription: `{"version":1, "requested_url":"https://example.org/report?part=2","final_url":"https://example.org/file","fetched_at":"2026-10-01T12:34:56Z"}`,
+	}
+	receipt, err := c.AppendProvenance(ctx, node.ID, node.Revision, request)
+	require.NoError(t, err)
+	page, err := c.Provenance(ctx, node.ID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, node.Revision+1, page.Node.Revision)
+	assert.Equal(t, receipt.Fact, page.Items[0])
+	assert.Equal(t, request.SourceKind, page.Items[0].SourceKind)
+	assert.Equal(t, request.OriginalPath, page.Items[0].OriginalPath)
+	assert.Equal(t, request.SourceDescription, page.Items[0].SourceDescription)
+	assert.Nil(t, page.Items[0].URLFetch)
+}
+
 func TestProvenanceAppendMapsInvalidTimeError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -1425,7 +1484,7 @@ func TestProvenanceAppendMapsInvalidTimeError(t *testing.T) {
 	t.Cleanup(ts.Close)
 	_, err := daemonconn.New(ts.URL, serverKey).AppendProvenance(t.Context(), 7, 3,
 		api.ProvenanceAppendRequest{SourceKind: "agent", SourceDescription: "triage", OriginalPath: "opaque://source"})
-	require.ErrorIs(t, err, store.ErrInvalidProvenanceTime)
+	require.ErrorIs(t, err, corestore.ErrInvalidProvenanceTime)
 }
 
 func TestProvenanceAppendMapsMismatchError(t *testing.T) {
@@ -1438,7 +1497,7 @@ func TestProvenanceAppendMapsMismatchError(t *testing.T) {
 	t.Cleanup(ts.Close)
 	_, err := daemonconn.New(ts.URL, serverKey).AppendProvenance(t.Context(), 7, 3,
 		api.ProvenanceAppendRequest{SourceKind: "agent", SourceDescription: "triage", OriginalPath: "opaque://source"})
-	require.ErrorIs(t, err, store.ErrProvenanceMismatch)
+	require.ErrorIs(t, err, corestore.ErrProvenanceMismatch)
 }
 
 func TestProvenanceAppendRejectsUnboundReceipt(t *testing.T) {
@@ -1568,9 +1627,9 @@ func TestContentReversionRoundTrip(t *testing.T) {
 
 	_, err = c.RevertContent(t.Context(), created.Node.ID, replaced.Node.Revision,
 		created.Node.CurrentVersionID)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 	_, err = c.RevertContent(t.Context(), created.Node.ID, receipt.Node.Revision, receipt.Version.ID)
-	require.ErrorIs(t, err, store.ErrVersionAlreadyCurrent)
+	require.ErrorIs(t, err, corestore.ErrVersionAlreadyCurrent)
 	other := "other content"
 	otherSum := sha256.Sum256([]byte(other))
 	otherNode, err := c.Upload(t.Context(), s.RootID(), "other.txt", "text/plain",
@@ -1578,7 +1637,7 @@ func TestContentReversionRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.RevertContent(t.Context(), created.Node.ID, receipt.Node.Revision,
 		otherNode.Node.CurrentVersionID)
-	require.ErrorIs(t, err, store.ErrVersionNodeMismatch)
+	require.ErrorIs(t, err, corestore.ErrVersionNodeMismatch)
 }
 
 func TestContentReversionRejectsUnprovenReceipt(t *testing.T) {
@@ -1665,7 +1724,7 @@ func TestContentVersionPruneRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, versions.Total)
 	_, err = c.PruneContentVersions(t.Context(), created.Node.ID, replaced.Node.Revision, request)
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 }
 
 func TestContentVersionPruneAllPriorCheckpointsCurrentRevert(t *testing.T) {
@@ -1785,10 +1844,10 @@ func TestStorageRepackRoundTrip(t *testing.T) {
 	// pack is old enough for min_age without the test waiting.
 	c, _, _ := newTrackedClient(t, serverKey, func(deps *api.Deps) {
 		deps.RepackPage = func(ctx context.Context, s *store.Store, blobs *blob.Store,
-			opts processing.RepackOptions,
-		) (processing.RepackReport, error) {
+			opts maintenance.RepackOptions,
+		) (maintenance.RepackReport, error) {
 			opts.Now = time.Now().Add(time.Second)
-			return processing.Repack(ctx, s, blobs, opts)
+			return maintenance.Repack(ctx, s, blobs, opts)
 		}
 	})
 	for name, content := range map[string]string{
@@ -1812,7 +1871,7 @@ func TestStorageRepackRoundTrip(t *testing.T) {
 
 		require.NoError(t, err)
 	}
-	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(""), Run: new(true)}})
+	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{Run: new(true)}})
 
 	require.NoError(t, err)
 	_, err = c.API().Gc(t.Context(), &apiclient.GcRequestOptions{Body: &apiclient.GcBody{Run: true}})

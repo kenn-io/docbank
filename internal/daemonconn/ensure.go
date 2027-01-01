@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,13 +24,14 @@ import (
 
 	clientruntime "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/selfupdate"
 	"golang.org/x/mod/semver"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -38,10 +40,18 @@ const (
 	daemonStartProblemVaultLocked       = "vault_locked"
 	daemonStartProblemConfigInvalid     = "config_invalid"
 	daemonStartProblemDevelopmentSchema = "development_schema"
+	daemonStartProblemPortInUse         = "port_in_use"
+	daemonStartProblemDatabaseDamaged   = "database_damaged"
 )
 
 // ErrDaemonConfigInvalid marks a configuration rejected during daemon startup.
 var ErrDaemonConfigInvalid = errors.New("daemon config invalid")
+
+// ErrDaemonPortInUse marks a daemon start that found a port it needs taken.
+var ErrDaemonPortInUse = errors.New("daemon port already in use")
+
+// ErrDaemonDatabaseDamaged marks a daemon start that found a damaged database.
+var ErrDaemonDatabaseDamaged = errors.New("daemon database is damaged")
 
 // ErrTransientDaemonAcquisition marks a daemon that disappeared after
 // discovery but before its ownership-proven client was ready. A caller may
@@ -77,8 +87,12 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		code = daemonStartProblemVaultLocked
 	case errors.Is(err, ErrDaemonConfigInvalid):
 		code = daemonStartProblemConfigInvalid
-	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
+	case errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema):
 		code = daemonStartProblemDevelopmentSchema
+	case isAddressInUse(err):
+		code = daemonStartProblemPortInUse
+	case isDatabaseDamaged(err):
+		code = daemonStartProblemDatabaseDamaged
 	default:
 		return nil
 	}
@@ -86,6 +100,25 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		return fmt.Errorf("writing daemon startup problem: %w", err)
 	}
 	return nil
+}
+
+// isDatabaseDamaged matches SQLite's own messages for SQLITE_NOTADB and
+// SQLITE_CORRUPT, which both drivers report unchanged. Only the innermost
+// errors count, because a wrapper can quote a file name.
+func isDatabaseDamaged(err error) bool {
+	if many, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return slices.ContainsFunc(many.Unwrap(), isDatabaseDamaged)
+	}
+	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
+		err = inner
+	}
+	message := err.Error()
+	return strings.Contains(message, "file is not a database") ||
+		strings.Contains(message, "database disk image is malformed") ||
+		strings.Contains(message, "malformed database schema")
 }
 
 func probeOptions() kitdaemon.ProbeOptions {
@@ -130,11 +163,11 @@ func Find(ctx context.Context, root string) (kitdaemon.RuntimeRecord, kitdaemon.
 	return rec, info, ok, nil
 }
 
-// newProvenClientFor authenticates with the key the daemon itself published in
+// NewProvenClientFor authenticates with the key the daemon itself published in
 // its runtime record (configured or ephemeral) rather than re-reading
 // config.toml. Before the key can cross the socket, the endpoint must prove it
 // owns that private record, and every later request stays on the proven socket.
-func newProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
+func NewProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
 	return newProvenClientForDial(ctx, rec, (&net.Dialer{}).DialContext)
 }
 
@@ -193,6 +226,17 @@ func newProvenClientForDial(
 // pinnedDaemon is the runtime record whose ownership a connection proved.
 type pinnedDaemon struct{ record kitdaemon.RuntimeRecord }
 
+// NewInProcess keeps API requests and independent transfers on the daemon's
+// in-memory listener. The URL supplies the HTTP authority only.
+func NewInProcess(baseURL, apiKey string, dial func(context.Context, string, string) (net.Conn, error)) *Connection {
+	c := New(baseURL, apiKey)
+	c.hc.Transport = &inProcessTransport{&http.Transport{DialContext: dial}}
+	c.hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+type inProcessTransport struct{ *http.Transport }
+
 // errTransferTransport reports a process whose default HTTP transport was replaced.
 var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 
@@ -203,7 +247,10 @@ var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 // close the result; the receiver is never reused or closed.
 func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error) {
 	if c.pinned != nil {
-		return newProvenClientFor(ctx, c.pinned.record)
+		return NewProvenClientFor(ctx, c.pinned.record)
+	}
+	if transport, ok := c.hc.Transport.(*inProcessTransport); ok {
+		return NewInProcess(c.base, c.key, transport.DialContext), nil
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -331,6 +378,43 @@ func WithLaunchLock(ctx context.Context, root string, fn func() error) error {
 // starting (and if needed, replacing an incompatible) one. CLI commands call
 // this.
 func Ensure(ctx context.Context) (*Connection, error) {
+	c, err := EnsureStartup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.WaitForVault(ctx, os.Stderr)
+}
+
+// WaitForVault probes readiness without replaying work and closes c on failure.
+func (c *Connection) WaitForVault(ctx context.Context, out io.Writer) (*Connection, error) {
+	waiting := false
+	for {
+		_, err := c.API().VaultIdentity(ctx)
+		if err == nil {
+			return c, nil
+		}
+		if code, _ := ProblemCode(err); code != api.ProblemVaultUpgrading {
+			_ = c.Close()
+			if ctx.Err() == nil && waiting {
+				return nil, fmt.Errorf("the vault upgrade did not finish; check the daemon logs for the cause: %w", err)
+			}
+			return nil, err
+		}
+		if !waiting {
+			_, _ = fmt.Fprintln(out, "Waiting for the vault upgrade to finish…")
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// EnsureStartup connects even during an upgrade so jobs can report progress.
+func EnsureStartup(ctx context.Context) (*Connection, error) {
 	layout, err := home.Resolve()
 	if err != nil {
 		return nil, err
@@ -339,7 +423,7 @@ func Ensure(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := newProvenClientFor(ctx, res.Record)
+	c, err := NewProvenClientFor(ctx, res.Record)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
@@ -356,7 +440,7 @@ func Running(ctx context.Context) (*Connection, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	c, err := newProvenClientFor(ctx, rec)
+	c, err := NewProvenClientFor(ctx, rec)
 	return c, err == nil, err
 }
 
@@ -376,11 +460,11 @@ func EnsureWeb(ctx context.Context) (*Connection, error) {
 	if !validWebAddress(res.Record.Metadata[metaWebAddress]) {
 		return nil, errors.New("started daemon does not provide the compiled web application")
 	}
-	c, err := newProvenClientFor(ctx, res.Record)
+	c, err := NewProvenClientFor(ctx, res.Record)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
-	return c, nil
+	return c.WaitForVault(ctx, os.Stderr)
 }
 
 // EnsureDaemon converges the vault on exactly one version- and
@@ -515,7 +599,9 @@ func ensureDaemonWithOptions(
 // Restart serializes stop and start with automatic launches. A persistent request
 // or the stopped daemon's explicit intent keeps the replacement running.
 func Restart(ctx context.Context, root string, persistent bool) (kitdaemon.RuntimeRecord, bool, error) {
-	return restart(ctx, root, persistent, Stop, Start)
+	return restart(ctx, root, persistent, func(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
+		return stop(ctx, root, true)
+	}, Start)
 }
 
 func restart(ctx context.Context, root string, persistent bool,
@@ -528,6 +614,10 @@ func restart(ctx context.Context, root string, persistent bool,
 			return err
 		}
 		wasRunning = stopped != nil
+		if wasRunning && stopped.Metadata[MetaRestartInPlace] == "true" {
+			rec, err = waitForRestart(ctx, root, *stopped)
+			return err
+		}
 		rec, err = startFn(ctx, root, persistent || (stopped != nil && Explicit(*stopped)))
 		return err
 	})
@@ -635,7 +725,7 @@ func daemonStartFailure(output *os.File, summary string) error {
 	}
 	detail, cause := parseDaemonStartOutput(string(data))
 	message := summary
-	if errors.Is(cause, store.ErrUnsupportedDevelopmentSchema) && detail != "" {
+	if errors.Is(cause, corestore.ErrUnsupportedDevelopmentSchema) && detail != "" {
 		message = strings.TrimPrefix(detail, "error: ")
 	} else if errors.Is(cause, ErrDaemonConfigInvalid) {
 		if start := strings.Index(detail, ErrDaemonConfigInvalid.Error()+":"); start >= 0 {
@@ -661,9 +751,17 @@ func parseDaemonStartOutput(output string) (string, error) {
 		case daemonStartProblemPrefix + daemonStartProblemConfigInvalid:
 			cause = ErrDaemonConfigInvalid
 		case daemonStartProblemPrefix + daemonStartProblemDevelopmentSchema:
-			cause = store.ErrUnsupportedDevelopmentSchema
+			cause = corestore.ErrUnsupportedDevelopmentSchema
+		case daemonStartProblemPrefix + daemonStartProblemPortInUse:
+			cause = ErrDaemonPortInUse
+		case daemonStartProblemPrefix + daemonStartProblemDatabaseDamaged:
+			cause = ErrDaemonDatabaseDamaged
 		default:
-			kept = append(kept, line)
+			// The daemon's hint is about its own command; the caller adds
+			// the one for the command the user ran.
+			if !strings.HasPrefix(line, "hint: ") {
+				kept = append(kept, line)
+			}
 		}
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n")), cause
@@ -795,6 +893,10 @@ func proveOwnershipWithClient(
 // nil when no daemon was running. A pingless owner's record carries no explicit
 // intent for a replacement.
 func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
+	return stop(ctx, root, false)
+}
+
+func stop(ctx context.Context, root string, restarting bool) (*kitdaemon.RuntimeRecord, error) {
 	root, err := home.CanonicalRoot(root)
 	if err != nil {
 		return nil, err
@@ -813,11 +915,20 @@ func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
+	if restarting && rec.Version == version.Version && rec.Metadata[metaProtocolVersion] == daemonProtocolVersion && rec.Metadata[MetaRestartInPlace] == "true" {
+		if c, proofErr := NewProvenClientFor(ctx, rec); proofErr == nil {
+			defer func() { _ = c.Close() }()
+			if c.Shutdown(ctx, rec.Metadata[metaShutdownToken], true) == nil {
+				return &rec, nil
+			}
+		}
+	}
+	delete(rec.Metadata, MetaRestartInPlace)
 	return &rec, stopFn(ctx, rec)
 }
 
 func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
-	c, proofErr := newProvenClientFor(ctx, rec)
+	c, proofErr := NewProvenClientFor(ctx, rec)
 	if proofErr != nil {
 		// Endpoint ownership could not be proven without exposing credentials.
 		// Signal only the identity-verified process recorded in private state.
@@ -827,7 +938,7 @@ func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 		// A transport failure can mean another caller already closed the listener,
 		// so preserve the drain budget. A completed HTTP rejection proves this
 		// request did not initiate shutdown and uses the process-signal fallback.
-		shutdownErr := c.Shutdown(ctx, token)
+		shutdownErr := c.Shutdown(ctx, token, false)
 		if _, rejected := ResponseStatus(shutdownErr); rejected {
 			return signalStopRecord(ctx, rec)
 		}
@@ -944,4 +1055,25 @@ func waitDead(
 		}
 	}
 	return !kitdaemon.ProcessAlive(rec.PID), nil
+}
+
+func waitForRestart(ctx context.Context, root string, old kitdaemon.RuntimeRecord) (kitdaemon.RuntimeRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, GracefulExitTimeout+time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return kitdaemon.RuntimeRecord{}, fmt.Errorf("wait for daemon restart: %w", ctx.Err())
+		case <-ticker.C:
+			if err := verifyRecordProcess(old); err != nil {
+				return kitdaemon.RuntimeRecord{}, fmt.Errorf("daemon exited during restart: %w", err)
+			}
+			rec, _, ok, err := Find(ctx, root)
+			if err == nil && ok && rec.PID == old.PID && rec.Metadata[metaShutdownToken] != old.Metadata[metaShutdownToken] {
+				return rec, nil
+			}
+		}
+	}
 }

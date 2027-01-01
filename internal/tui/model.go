@@ -17,8 +17,9 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 const (
@@ -413,6 +414,7 @@ type Model struct {
 	err                      error
 	quitting                 bool
 	helpOpen                 bool
+	helpOffset               int
 	detailOpen               bool
 	detailOffset             int
 	detailNode               row
@@ -515,7 +517,7 @@ type Model struct {
 	packageMembersNextAfter  int
 	packageLabelSearching    bool
 	packageLabel             string
-	packageLabelMatches      []store.PackageLabelRow
+	packageLabelMatches      []productionstore.PackageLabelRow
 	packageLabelErr          error
 	packageLabelNextCursor   string
 	packageLabelCursor       int
@@ -563,6 +565,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return model, cmd
 	}
+	// A key, a resize, or a view loading under the help can each leave the offset past the end.
+	_, _, maximum := next.helpViewport()
+	next.helpOffset = min(max(next.helpOffset, 0), maximum)
 	now := time.Now()
 	screen, day := next.visibleScreen(), now.UTC().Format(time.DateOnly)
 	_, input := message.(tea.KeyPressMsg)
@@ -954,8 +959,7 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, spinnerTick()
 	case tea.KeyPressMsg:
 		if m.helpOpen {
-			m.helpOpen = false
-			return m, nil
+			return m.updateHelpKeys(msg), nil
 		}
 		if m.processingConfirmation != nil {
 			return m.updateProcessingConfirmationKeys(msg)
@@ -999,6 +1003,50 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// updateHelpKeys scrolls help that does not fit the terminal. Every other key
+// closes it, as does any key when the whole list shows.
+func (m Model) updateHelpKeys(msg tea.KeyPressMsg) Model {
+	_, viewport, maximum := m.helpViewport()
+	switch msg.String() {
+	case "up", "k":
+		m.helpOffset--
+	case keyDown, "j":
+		m.helpOffset++
+	case keyPageUp:
+		m.helpOffset -= viewport
+	case keyPageDown:
+		m.helpOffset += viewport
+	case keyHome, "g":
+		m.helpOffset = 0
+	case keyEnd, "G":
+		m.helpOffset = maximum
+	default:
+		m.helpOpen = false
+	}
+	if maximum == 0 || !m.helpOpen {
+		m.helpOpen, m.helpOffset = false, 0
+	}
+	return m
+}
+
+// clearSearchText empties the open search field. The first Esc clears typed
+// text and the next one closes the field, so it reports whether it used the key.
+func (m *Model) clearSearchText() bool {
+	if m.searchInput.Value() == "" {
+		return false
+	}
+	m.searchInput.SetValue("")
+	return true
+}
+
+// searchEscapeHint names what Esc does next in an open search field.
+func (m Model) searchEscapeHint() string {
+	if m.searchInput.Value() != "" {
+		return "esc clear"
+	}
+	return "esc cancel"
+}
+
 func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case keyCtrlC:
@@ -1007,6 +1055,9 @@ func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case keyTab, keyCtrlR:
 		return m.updateNaturalSearchSetting(msg.String())
 	case keyEscape:
+		if m.clearSearchText() {
+			return m, nil
+		}
 		m.searching = false
 		m.searchInput.Blur()
 		return m, nil
@@ -1447,6 +1498,9 @@ func (m Model) updateProcessingKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		case keyEscape:
+			if m.clearSearchText() {
+				return m, nil
+			}
 			m.processingSearching = false
 			m.searchInput.Blur()
 			return m, nil
@@ -1943,7 +1997,7 @@ func (m Model) startProcessingWithContext(
 	backend := m.backend
 	return func() tea.Msg {
 		stream, err := backend.StartProcessingStream(ctx, api.StartProcessingRequest{
-			Selector: plan.Selector, PlanFingerprint: plan.Fingerprint, Consent: consent,
+			Selector: plan.Selector, PlanFingerprint: plan.Fingerprint, Consent: consent, RetryUnknownOutcome: true,
 		}, plan.ProfileFingerprint)
 		if err != nil {
 			return processingStartedMsg{requestID: requestID, streamID: streamID, err: err}
@@ -2634,7 +2688,7 @@ func (m Model) applyHistory(msg historyLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.loading = false
 	if msg.err != nil {
-		if errors.Is(msg.err, store.ErrAuditNotEnrolled) {
+		if errors.Is(msg.err, corestore.ErrAuditNotEnrolled) {
 			m.err = errors.New("this node is not protected by permanent audit history")
 		} else {
 			m.err = msg.err

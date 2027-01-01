@@ -23,13 +23,11 @@ func TestRedactionPreviewCleanupFailure(t *testing.T) {
 	for _, phase := range []string{"creation", "last reader"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newPreparationFixture(t, "SECRET")
-			prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-			require.NoError(t, err)
+			prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 			masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 				Kind: "page", MapSHA256: prep.Map.SHA256, Pages: []int{1},
 			}}}
-			review, err := f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-			require.NoError(t, err)
+			review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 			request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
 			var directory string
 			t.Cleanup(func() {

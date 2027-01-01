@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestMailboxUploadBodyLimits(t *testing.T) {
@@ -39,17 +39,17 @@ func TestMailboxUploadBodyLimits(t *testing.T) {
 				request, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, io.NopCloser(strings.NewReader(body)))
 				require.NoError(t, err)
 				if kind == "chunk" {
-					_, err = s.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{
+					_, err = s.BeginMailboxContainer(t.Context(), productionstore.MailboxContainerRequest{
 						ID: "synthetic-container", Owner: "vault:" + s.VaultID(), SHA256: hash, Size: int64(len(raw)), Format: "mbox",
 					})
 					require.NoError(t, err)
 					request.Header.Set(api.BlobSizeHeader, strconv.Itoa(len(raw)))
 					request.Header.Set(api.BlobHashHeader, hash)
 				} else {
-					require.NoError(t, s.RegisterMailboxArchive(t.Context(), store.MailboxArchive{
+					require.NoError(t, s.RegisterMailboxArchive(t.Context(), productionstore.MailboxArchive{
 						ID: "synthetic-archive", Owner: "vault:" + s.VaultID(), Description: "Synthetic archive",
 					}))
-					declaration, err := json.Marshal(store.MailboxTransferRequest{
+					declaration, err := json.Marshal(productionstore.MailboxTransferRequest{
 						ArchiveID: "synthetic-archive", Reference: "message-1", SHA256: hash,
 						Size: int64(len(raw)), Settings: "synthetic-settings", DestinationID: s.RootID(), Name: "message.eml",
 					})

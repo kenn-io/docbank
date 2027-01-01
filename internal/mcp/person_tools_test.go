@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -40,14 +41,12 @@ func peopleMCPServer(t *testing.T) (*store.Store, func(string, map[string]any) m
 	t.Cleanup(func() { require.NoError(t, connection.Close()) })
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return connection, nil
-	}, func(*daemonconn.Connection) error { return nil })
+	}, keepConnection)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 
 	call := func(name string, arguments map[string]any) map[string]any {
 		t.Helper()
-		result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-			"name": name, "arguments": arguments,
-		})))
+		result := callToolResult(t, server, name, arguments)
 		require.NotEqual(t, true, result["isError"], "%s returned an error: %v", name, result)
 		return objectField(t, result, "structuredContent")
 	}
@@ -60,7 +59,7 @@ func TestPeopleMCPReads(t *testing.T) {
 	require.NoError(t, err)
 	absorbed, err := catalog.CreatePerson(t.Context(), "Absorbed", "operator")
 	require.NoError(t, err)
-	identity, err := catalog.AddPersonIdentity(t.Context(), absorbed.PersonID, absorbed.Revision, store.PersonIdentity{
+	identity, err := catalog.AddPersonIdentity(t.Context(), absorbed.PersonID, absorbed.Revision, peoplestore.PersonIdentity{
 		Kind: "email", ValueDisplay: "absorbed@example.test", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "mcp-workflow", Confidence: "operator_asserted",
 	})
@@ -119,9 +118,7 @@ func TestGetPersonMCPFitsAssertionEnvelope(t *testing.T) {
 		writeDaemonJSON(t, w, page)
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	// Each assertion's escaped note costs about 13 KiB of envelope, so a
 	// 40 KiB budget forces the 24 assertions across several pages.
 	const envelopeBudget = 40 << 10
@@ -196,9 +193,7 @@ func TestGetPersonMCPFitsUnpageableIdentitiesUnderEnvelopeBudget(t *testing.T) {
 		writeDaemonJSON(t, w, detail)
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	result, err := invokeReadTool(t.Context(), lease, "get_person", map[string]any{"person_id": detail.PersonID})
 	require.NoError(t, err)
 	require.False(t, result.IsError, "%v", result.StructuredContent)

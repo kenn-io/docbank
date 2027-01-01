@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/gofrs/flock"
 	"github.com/tetratelabs/wazero"
@@ -14,17 +13,17 @@ import (
 // compiled PDFium code. scripts/with-test-tmpdir.sh creates it for each run.
 const codeDirEnv = "DOCBANK_TEST_WASM_CACHE_DIR"
 
-// ShareCompiledCodeFromEnv makes this test process compile PDFium through the run's
-// shared directory, when one is named. Compiling the module takes seconds of
-// CPU, and a test run starts dozens of processes that need it. The first
-// process compiles it under a file lock while the others wait, and they then
-// load the compiled code. Call it from TestMain before any test runs.
+// ShareCompiledCodeFromEnv makes two changes to this test process. It always
+// switches PDFium to wazero's default runtime, which on macOS replaces the
+// interpreter that releases use with the compiler. When the run names a shared
+// directory, it also compiles PDFium through that directory. Compiling the
+// module takes seconds of CPU, and a test run starts dozens of processes that
+// need it. The first process compiles it under a file lock while the others
+// wait, and they then load the compiled code. Call it from TestMain before any
+// test runs.
 func ShareCompiledCodeFromEnv() {
-	if runtime.GOOS == "darwin" {
-		// darwin uses wazero's interpreter, which ignores the on-disk file cache.
-		// Keep the process-local in-memory cache without a cross-process compile lock.
-		return
-	}
+	// Test binaries lack the hardened runtime restrictions of signed macOS releases.
+	newWazeroRuntimeConfig = wazero.NewRuntimeConfig
 	dir := os.Getenv(codeDirEnv)
 	if dir == "" {
 		return

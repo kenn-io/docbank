@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,35 +27,158 @@ func TestDecodeKeepsRawAndDisplayIdentities(t *testing.T) {
 	require.Equal(t, document.EmailOutcome("decoded"), result.Evidence.Outcome)
 	require.Len(t, result.Evidence.Inventory.Parts, 1)
 	require.Len(t, result.Evidence.Inventory.Messages[0].Fields.Subject, 2)
-	for _, tc := range []struct {
-		role string
-		want []byte
-	}{
-		{"raw_headers", []byte(headers)}, {"decoded_payload", []byte{'c', 'a', 'f', 0xe9}}, {"body_utf8", []byte("café")},
-	} {
-		stream, err := result.OpenArtifact(t.Context(), "1", tc.role)
-		require.NoError(t, err)
-		got, readErr := io.ReadAll(stream)
-		closeErr := stream.Close()
-		require.NoError(t, errors.Join(readErr, closeErr))
-		require.Equal(t, tc.want, got)
-	}
+	requireArtifact(t, result, "raw_headers", headers)
+	requireArtifact(t, result, "decoded_payload", "caf\xe9")
+	requireArtifact(t, result, "body_utf8", "café")
 	part := result.Evidence.Inventory.Parts[0]
 	require.NotEqual(t, part.Payload.SHA256, part.BodyUTF8.SHA256)
 }
 
-func TestDecodeDoesNotPublishInvalidUTF8BodyPrefix(t *testing.T) {
-	raw := []byte("Content-Type: text/plain; charset=utf-8\r\n\r\nvalid\xff")
-	sum := sha256.Sum256(raw)
-	result, err := Decode(t.Context(), hex.EncodeToString(sum[:]), int64(len(raw)), bytes.NewReader(raw), canonicalTempDir(t))
+func requireArtifact(t *testing.T, result *Result, role, want string) {
+	t.Helper()
+	stream, err := result.OpenArtifact(t.Context(), "1", role)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, result.Close()) })
+	got, err := io.ReadAll(stream)
+	require.NoError(t, errors.Join(err, stream.Close()))
+	require.Equal(t, want, string(got))
+}
+
+func TestDecodeBodyLimitInsideRune(t *testing.T) {
+	body := strings.Repeat("a", int(Recipe().Limits.BodyUTF8Bytes)) + "世界"
+	result := decodeFixture(t, "Content-Type: text/plain; charset=utf-8\r\n\r\n"+body)
 	part := result.Evidence.Inventory.Parts[0]
-	require.Nil(t, part.BodyUTF8)
-	require.Equal(t, document.EmailDisplayFailed, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
-	for _, artifact := range result.Artifacts() {
-		require.NotEqual(t, document.EmailArtifactBodyUTF8, artifact.Reference.Role)
+	require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticBodyUTF8Limit))
+	require.Zero(t, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
+}
+
+func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
+	const cleanPlain = "text/plain; charset=utf-8\r\n\r\nplain words"
+	for name, tc := range map[string]struct{ plain, html, want string }{
+		"UTF-16":          {cleanPlain, "text/html\r\n\r\n\xff\xfe<\x00p\x00>\x00x\x00", "1.1"},
+		"unknown charset": {cleanPlain, "text/html; charset=x-unknown\r\n\r\n<p>x</p>", "1.1"},
+		"both guessed":    {"text/plain\r\n\r\ncaf\xe9", "text/html\r\n\r\n<p>caf\xe9</p>", "1.2"},
+		"damaged base64":  {cleanPlain, "text/html\r\nContent-Transfer-Encoding: base64\r\n\r\naHRt=bWw+", "1.1"},
+		"readable HTML":   {cleanPlain, "text/html\r\n\r\n<p>café</p>", "1.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: "+tc.plain+"\r\n--a\r\nContent-Type: "+tc.html+"\r\n--a--\r\n")
+			require.Equal(t, tc.want, *result.Evidence.Inventory.Messages[0].SelectedBodyPath)
+		})
 	}
+
+	cut := decodeFixture(t, "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: "+cleanPlain+"\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>pla")
+	require.Equal(t, "1.1", *cut.Evidence.Inventory.Messages[0].SelectedBodyPath, "the message ends inside its HTML")
+}
+
+func TestDecodeQuotedPrintableSplitEscape(t *testing.T) {
+	// Version 7 stored a damaged part when byte 4096 was the '=' in an escape.
+	const header = "Content-Transfer-Encoding: quoted-printable\n\n"
+	for _, media := range []string{"text/plain", "application/octet-stream"} {
+		t.Run(media, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: "+media+"\n"+header+strings.Repeat("=41", 2000)+"\n")
+			require.Equal(t, 1, countDiagnostic(result.Evidence.Inventory.Parts[0], document.EmailDiagnosticTransferInvalid))
+		})
+	}
+}
+
+// Each row is a header or body that a mail program still reads.
+func TestDecodeRecoversMalformedMail(t *testing.T) {
+	const charsetInvalid = document.EmailDiagnosticCharsetInvalid
+	const invalidHeader = document.EmailDiagnosticInvalidHeader
+	const badTransfer = document.EmailDiagnosticTransferInvalid
+	const unclosed = document.EmailDiagnosticBoundaryUnclosed
+	text := func(label, body string) string { return "Content-Type: text/plain" + label + "\r\n\r\n" + body }
+	typed := func(contentType string) string { return "Content-Type: " + contentType + "\r\n\r\nwords" }
+	encoded := func(encoding, body string) string {
+		return "Content-Transfer-Encoding: " + encoding + "\r\n\r\n" + body
+	}
+	mixed := func(boundary, parts string) string {
+		return "Content-Type: multipart/mixed; boundary=" + boundary + "\r\n\r\n" + parts
+	}
+	attached := func(disposition string) string {
+		return mixed("m", "--m\r\n\r\nwords\r\n--m\r\nContent-Disposition: attachment; "+disposition+"\r\n\r\ndata\r\n--m--\r\n")
+	}
+	longName := strings.Repeat("長", 90) + ".txt"
+	for _, tc := range []struct {
+		name, raw, want, file string
+		code                  document.EmailDiagnosticCode
+	}{
+		{name: "byte order mark", raw: "\ufeff" + encoded("base64", "d29yZHM="), want: "words"},
+		{name: "no charset", raw: text("", "caf\xe9"), want: "café", code: charsetInvalid},
+		{name: "not UTF-16", raw: text("", "\xff\xfeinvoice"), want: "ÿþinvoice", code: charsetInvalid},
+		{name: "us-ascii", raw: text("; charset=us-ascii", "\x93final\x94"), want: "“final”", code: charsetInvalid},
+		{name: "ascii", raw: text("; charset=ascii", "café"), want: "café", code: charsetInvalid},
+		{name: "ascii alias", raw: text("; charset=ansi_x3.4-1968", "café"), want: "café", code: charsetInvalid},
+		{name: "unknown charset", raw: text("; charset=x-unknown", "café\x93世界"), want: "café“世界", code: document.EmailDiagnosticCharsetUnsupported},
+		{name: "utf-8 punctuation", raw: text("; charset=utf-8", "café\x94"), want: "café”", code: charsetInvalid},
+		{name: "utf-8 byte", raw: text("; charset=utf-8", "valid\xff"), want: "validÿ", code: charsetInvalid},
+		{name: "extra semicolons", raw: typed("text/plain; charset=utf-8;;"), want: "words", code: invalidHeader},
+		{name: "unquoted name", raw: typed("text/plain; charset=utf-8; name=my file.txt"), want: "words", file: "my file.txt", code: invalidHeader},
+		{name: "braces in media type", raw: typed("text/{x}"), want: "words", code: invalidHeader},
+		{name: "no subtype", raw: typed("text"), want: "words", code: invalidHeader},
+		{name: "empty type", raw: typed(""), want: "words", code: invalidHeader},
+		{name: "unquoted boundary", raw: mixed("a=1", "--a=1\r\n\r\nwords\r\n--a=1--\r\n"), want: "words", code: invalidHeader},
+		{name: "8bits", raw: encoded("8bits", "words"), want: "words", code: document.EmailDiagnosticTransferUnsupported},
+		{name: "encoding comment", raw: encoded("base64 (mail)", "d29yZHM="), want: "words"},
+		{name: "base64 with a semicolon", raw: encoded("base64;", "d29yZHM="), want: "words"},
+		{name: "base64 trailing space", raw: encoded("base64", "d29y \r\nZHM= \r\n"), want: "words", code: badTransfer},
+		{name: "base64 leading space", raw: encoded("base64", " d29y\r\n ZHM=\r\n"), want: "words", code: badTransfer},
+		{name: "base64 footer", raw: encoded("base64", "d29yZHMu\r\n_____\r\nList footer\r\n"), want: "words.", code: badTransfer},
+		{name: "base64 stray character", raw: encoded("base64", "d29y\r\n!ZHM=\r\n"), want: "words", code: badTransfer},
+		{name: "base64 text after padding", raw: encoded("base64", "d29yZHM=\r\nList footer\r\n"), want: "words", code: badTransfer},
+		{name: "missing closing line", raw: mixed("m", "--m\r\n\r\nwords"), want: "words", code: unclosed},
+		{name: "cut off nested parts", raw: mixed("m", "--m\r\nContent-Type: multipart/alternative; boundary=n\r\n\r\n--n\r\n\r\nwords"), want: "words", code: unclosed},
+		{name: "shift_jis in HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=shift_jis><p>\x93\xfa\x96\x7b</p>", want: "<meta charset=shift_jis><p>日本</p>", code: document.EmailDiagnosticCharsetMissing},
+		{name: "windows-1251 in HTML", raw: "Content-Type: text/html\r\n\r\n<meta http-equiv=Content-Type content=\"text/html; charset=windows-1251\">\xec\xe8\xf0", want: "<meta http-equiv=Content-Type content=\"text/html; charset=windows-1251\">мир", code: document.EmailDiagnosticCharsetMissing},
+		{name: "hz-gb-2312 in HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=hz-gb-2312><p>words</p>", want: "<meta charset=hz-gb-2312><p>words</p>", code: document.EmailDiagnosticCharsetUnsupported},
+		{name: "outdated charset and a bad byte", raw: "Content-Type: text/html\r\n\r\n<meta charset=gb2312><p>café crème\xff</p>", want: "<meta charset=gb2312><p>café crèmeÿ</p>", code: charsetInvalid},
+		{name: "outdated charset in UTF-8 HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=windows-1251><p>café</p>", want: "<meta charset=windows-1251><p>café</p>", code: document.EmailDiagnosticCharsetMissing},
+		{name: "unquoted file name", raw: attached("filename=minutes of June.txt"), want: "words", file: "minutes of June.txt", code: invalidHeader},
+		{name: "brackets in file name", raw: attached("filename=scan(2).txt"), want: "words", file: "scan(2).txt", code: invalidHeader},
+		{name: "long file name", raw: attached("filename=\"" + longName + "\""), want: "words", file: strings.Repeat("長", 78) + ".txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := decodeFixture(t, tc.raw)
+			inventory := result.Evidence.Inventory
+			selected := inventory.Messages[0].SelectedBodyPath
+			require.NotNil(t, selected)
+			stream, err := result.OpenArtifact(t.Context(), *selected, "body_utf8")
+			require.NoError(t, err)
+			body, err := io.ReadAll(stream)
+			require.NoError(t, errors.Join(err, stream.Close()))
+			assert.Equal(t, tc.want, string(body))
+			var codes []document.EmailDiagnosticCode
+			if inventory.Termination != nil {
+				codes = append(codes, inventory.Termination.Code)
+			}
+			for _, part := range inventory.Parts {
+				for _, diagnostic := range slices.Concat(part.Diagnostics, part.Media.Diagnostics) {
+					codes = append(codes, diagnostic.Code)
+				}
+			}
+			if tc.code != "" {
+				assert.Contains(t, codes, tc.code)
+			}
+			if tc.file != "" {
+				assert.Equal(t, tc.file, inventory.Parts[len(inventory.Parts)-1].Filename.SafeName)
+			}
+		})
+	}
+}
+
+func TestDecodeListsAttachmentWithoutItsSemicolon(t *testing.T) {
+	result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/octet-stream name=data.csv\r\n\r\na,b\r\n--m\r\nContent-Type: text/plain\r\n\r\nwords\r\n--m--\r\n")
+	assert.Equal(t, "1.2", *result.Evidence.Inventory.Messages[0].SelectedBodyPath)
+	attachments := document.EmailAttachmentParts(result.Evidence)
+	require.Len(t, attachments, 1)
+	assert.Equal(t, "data.csv", attachments[0].Filename.SafeName)
+}
+
+func TestDecodeKeepsNoDamagedPartWithoutAType(t *testing.T) {
+	result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\n\r\nwords\r\n--m\r\nContent-Type: image\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo!AAAA\r\n--m--\r\n")
+	part := result.Evidence.Inventory.Parts[2]
+	assert.Equal(t, document.EmailDecodeFailed, part.DecodeState)
+	assert.Nil(t, part.Payload)
 }
 
 func TestEnclosedAttachmentOwnsItsMessageBody(t *testing.T) {

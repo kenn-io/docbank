@@ -11,14 +11,6 @@ afterEach(() => {
 
 it("shows a tooltip only after the shared delay, and says why a disabled control is off", async () => {
   vi.useFakeTimers();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   render(IconAction, {
     ariaLabel: "Example action",
     tip: "Example action unavailable",

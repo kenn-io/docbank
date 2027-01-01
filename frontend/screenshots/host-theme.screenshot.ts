@@ -3,6 +3,62 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 
+for (const source of ["localStorage", "cookie"]) {
+  test(`paints dark from ${source} before the app loads on a light system`, async ({ page }) => {
+    await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+    const fixture = photoFixture(
+      await fixedTempDir(path.join(repository, ".superpowers", "first-paint-")),
+    );
+    try {
+      await page.emulateMedia({ colorScheme: "light" });
+      if (source === "cookie") {
+        await page
+          .context()
+          .addCookies([
+            { name: "docbank-theme", value: "dark", domain: ".docbank.localhost", path: "/" },
+          ]);
+      } else {
+        await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+      }
+      await page.route("**/assets/index-*.js", (route) => route.abort());
+      const url = await fixture.run("web", "--no-browser");
+      const [script] = await Promise.all([
+        source === "cookie" ? page.waitForResponse("**/assets/restore-theme.js") : null,
+        page.goto(url),
+      ]);
+      if (script) {
+        expect(await script.headerValue("cache-control")).toBe("no-store");
+      }
+      await expect(page.locator("#app")).toBeEmpty();
+      await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+    } finally {
+      await fixture.dispose();
+    }
+  });
+}
+
+test("keeps the saved dark theme when the early script fails to load", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "theme-fallback-")),
+  );
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page
+      .context()
+      .addCookies([
+        { name: "docbank-theme", value: "dark", domain: ".docbank.localhost", path: "/" },
+      ]);
+    await page.route("**/assets/restore-theme.js", (route) => route.abort());
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await expect(page.locator("#app")).not.toBeEmpty();
+    await expect.soft(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
+    expect(await page.evaluate(() => document.cookie)).toContain("docbank-theme=dark");
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 test("uses the host theme and preserves standalone colors", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
@@ -293,5 +349,73 @@ test("hosted vault tables have no outline in quiet dark", async ({ page }) => {
     await expect(table).toHaveCSS("box-shadow", "none");
   } finally {
     await fixture.dispose();
+  }
+});
+
+test("keeps the picked theme across browser and daemon restarts", async ({ browser, page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "theme-restart-")),
+  );
+  try {
+    const toggle = page.getByRole("button", { name: /^Change theme/ });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(await fixture.run("web", "--no-browser"));
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+    await toggle.click();
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+
+    const hostname = new URL(page.url()).hostname;
+    const state = await page.context().storageState();
+    await page.close();
+    await fixture.run("daemon", "stop");
+
+    // A clean browser exit drops session cookies but keeps the profile's local storage.
+    const reopened = await browser.newPage({
+      colorScheme: "light",
+      storageState: { ...state, cookies: state.cookies.filter((cookie) => cookie.expires !== -1) },
+    });
+    try {
+      await reopened.goto(await fixture.run("web", "--no-browser"));
+      expect(new URL(reopened.url()).hostname).not.toBe(hostname);
+      await expect(
+        reopened.getByRole("button", { name: "Change theme (current: Dark)" }),
+      ).toBeVisible();
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("uses the latest theme when reopening another vault", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const prefix = path.join(repository, ".superpowers", "theme-vault-");
+  const first = photoFixture(await fixedTempDir(prefix));
+  const second = photoFixture(await fixedTempDir(prefix));
+  try {
+    const toggle = page.getByRole("button", { name: /^Change theme/ });
+    await page.goto(await first.run("web", "--no-browser"));
+    const firstOrigin = new URL(page.url()).origin;
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Light)");
+
+    await page.goto(await second.run("web", "--no-browser"));
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Light)");
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+
+    await page.goto(await first.run("web", "--no-browser"));
+    expect(new URL(page.url()).origin).toBe(firstOrigin);
+    await expect(toggle).toHaveAccessibleName("Change theme (current: Dark)");
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+
+    await page.goto(await second.run("web", "--no-browser"));
+    await expect(toggle).toHaveAccessibleName("Change theme (current: System)");
+  } finally {
+    await Promise.all([first.dispose(), second.dispose()]);
   }
 });

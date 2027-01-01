@@ -18,22 +18,32 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
 )
 
-func seedFaceCandidate(t *testing.T, s *store.Store, node store.Node) {
+func seedFaceCandidate(t *testing.T, s *store.Store, node corestore.Node) {
 	t.Helper()
-	first, _, err := s.CreatePhotoFace(t.Context(), node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
-	require.NoError(t, err)
-	second, _, err := s.CreatePhotoFace(t.Context(), node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
-	require.NoError(t, err)
-	candidate, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: first}, {PhotoFace: second}}, "", "")
+	var faces []photostore.FaceSuggestionFace
+	for _, name := range []string{"", "another.jpg", "third.jpg"} {
+		photo := node
+		if name != "" {
+			var err error
+			photo, err = s.CreateFile(t.Context(), s.RootID(), name, node.BlobHash, node.Size, node.MimeType)
+			require.NoError(t, err)
+		}
+		face, _, err := s.CreatePhotoFace(t.Context(), photo.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+		require.NoError(t, err)
+		faces = append(faces, photostore.FaceSuggestionFace{PhotoFace: face})
+	}
+	candidate, err := photostore.NewFaceCandidate(faces, "", "")
 	require.NoError(t, err)
 	snapshot, err := s.FaceMatchingInputs(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, s.ReplaceFaceSuggestions(t.Context(), snapshot, []store.PersonMatchCandidate{candidate}))
+	require.NoError(t, s.ReplaceFaceSuggestions(t.Context(), snapshot, []photostore.PersonMatchCandidate{candidate}))
 }
 
 func TestFaceCandidateBrowserScopeAndDecision(t *testing.T) {
@@ -51,7 +61,7 @@ func TestFaceCandidateBrowserScopeAndDecision(t *testing.T) {
 	var page api.FaceCandidatePage
 	require.NoError(t, json.Unmarshal([]byte(body), &page))
 	require.Len(t, page.Items, 1)
-	require.Len(t, page.Items[0].Faces, 2)
+	require.Len(t, page.Items[0].Faces, 3)
 	id := page.Items[0].CandidateID
 	path := "/api/v1/people/face-candidates/" + id + "/decision"
 	browser["If-Match"] = `"1"`
@@ -155,7 +165,7 @@ func TestFaceCandidateBrowserWithholdsUnreadableReferenceMatch(t *testing.T) {
 	})
 	person, err := s.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
-	var nodes []store.Node
+	var nodes []corestore.Node
 	for i, name := range []string{"visible-reference.jpg", "hidden-reference.jpg", "target.jpg", "unnamed.jpg"} {
 		hash, size, err := s.Blobs.WriteContext(ctx, bytes.NewReader(mediatest.JPEG(24, 24, color.Gray{Y: uint8(i * 50)})))
 		require.NoError(t, err)
@@ -182,11 +192,11 @@ func TestFaceCandidateBrowserWithholdsUnreadableReferenceMatch(t *testing.T) {
 	require.NoError(t, err)
 	_, err = worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	candidate, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: face}}, person.PersonID, person.DisplayName)
+	candidate, err := photostore.NewFaceCandidate([]photostore.FaceSuggestionFace{{PhotoFace: face}}, person.PersonID, person.DisplayName)
 	require.NoError(t, err)
 	snapshot, err := s.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
-	require.NoError(t, s.ReplaceFaceSuggestions(ctx, snapshot, []store.PersonMatchCandidate{candidate}))
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, snapshot, []photostore.PersonMatchCandidate{candidate}))
 	seedFaceCandidate(t, s.Store, nodes[3])
 	retained, _, err := s.FaceCandidates(ctx, s.Blobs, 24, 0)
 	require.NoError(t, err)
@@ -216,7 +226,7 @@ func TestFaceCandidateBrowserWithholdsUnreadableReferenceMatch(t *testing.T) {
 	// Keep Hidden locked and preserve a Hidden photo while restoring the reference.
 	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
 	require.NoError(t, err)
-	_, err = s.SetPhotoAssetHidden(store.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, false)
+	_, err = s.SetPhotoAssetHidden(photostore.WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, false)
 	require.NoError(t, err)
 	spare, err := s.PhotoAssetForNode(ctx, nodes[0].ID)
 	require.NoError(t, err)

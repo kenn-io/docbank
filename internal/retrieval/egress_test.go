@@ -10,31 +10,28 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
 func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []ProviderStage{ProviderStageExpansion, ProviderStageReranking} {
-		for _, outcome := range []string{"success", "failure", "canceled"} {
+		for _, outcome := range []string{"success", "failure", "canceled", "revoked", "revoked with fallback"} {
 			t.Run(string(stage)+"/"+outcome, func(t *testing.T) {
 				t.Parallel()
-				// The fence's waiters block on channels, so synctest.Wait returns
-				// while a revocation waits for the provider call.
 				synctest.Test(t, func(t *testing.T) {
 					catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "consent.db"))
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-					_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "needle.txt", strings.Repeat("a", 64), 1, "text/plain")
-					require.NoError(t, err)
-					request := store.ProviderOperationAuthorizationRequest{
+					request := processingstore.ProviderOperationAuthorizationRequest{
 						Principal: "search-user", Scope: "search", ProfileFingerprint: strings.Repeat("b", 64),
 						DisclosureFingerprint: strings.Repeat("c", 64), InputClasses: []string{"query_text"},
 					}
 					if stage == ProviderStageReranking {
 						request.InputClasses = []string{"query_text_and_excerpt"}
 					}
-					_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+					_, err = catalog.GrantConsent(t.Context(), processingstore.ProcessingConsentGrantRequest{
 						Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint,
 						DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses,
 					})
@@ -55,48 +52,74 @@ func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 					if outcome == "failure" {
 						provider.err = errors.New("provider failed")
 					}
-					config := SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute}
+					policy := ProviderFailureFailClosed
+					if outcome == "revoked with fallback" {
+						policy = ProviderFailureDegrade
+					}
+					config := SearcherConfig{Backend: &stageBackend{}, Owner: "search-test", LeaseDuration: time.Minute}
 					if stage == ProviderStageExpansion {
 						config.Expansion = ExpansionConfig{Enabled: true, Profile: ExpansionProfile{ID: "expansion", MaxVariants: 1},
-							Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}
+							Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: policy}
 					} else {
 						config.Reranking = RerankingConfig{Enabled: true, Profile: RerankingProfile{ID: "reranking", MaxCandidates: 1},
-							Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}
+							Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: policy}
 					}
-					searcher, err := NewSearcher(config)
-					require.NoError(t, err)
+					searcher := mustSearcher(t, config)
 					done := make(chan error, 1)
-					go func() { _, err := searcher.Search(ctx, Query{Text: "needle", Mode: ModeLexical}); done <- err }()
+					var report Report
+					go func() {
+						var searchErr error
+						report, searchErr = searcher.Search(ctx, Query{Text: "needle", Mode: ModeLexical})
+						done <- searchErr
+					}()
 					<-authorized
+					close(proceed)
+					<-started
+					_, err = catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{
+						Principal: request.Principal, Scope: "unrelated",
+					})
+					require.NoError(t, err)
+					synctest.Wait()
+					require.Empty(t, done, "unrelated withdrawal interrupted the search")
+					if outcome == "canceled" {
+						cancel()
+					} else if outcome != "revoked" && outcome != "revoked with fallback" {
+						close(finish)
+					}
+					synctest.Wait()
 					revoked := make(chan error, 1)
 					go func() {
-						_, err := catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
+						_, err := catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
 						revoked <- err
 					}()
 					synctest.Wait()
-					requireStillWaiting(t, revoked, "revocation completed between authorization and provider execution")
-					close(proceed)
-					<-started
-					synctest.Wait()
-					requireStillWaiting(t, revoked, "revocation completed during provider execution")
-					if outcome == "canceled" {
+					if len(done) == 0 {
 						cancel()
-					} else {
-						close(finish)
+						t.Error("withdrawal did not interrupt the provider")
 					}
 					searchErr := <-done
 					switch outcome {
 					case "success":
 						require.NoError(t, searchErr)
+					case "revoked with fallback":
+						require.NoError(t, searchErr)
+						require.Len(t, report.Receipts, 1)
+						require.Equal(t, ProviderOutcomeAuthorizationDenied, report.Receipts[0].Outcome)
 					case "canceled":
 						require.ErrorIs(t, searchErr, context.Canceled)
-					case "failure":
+					case "failure", "revoked":
 						require.Error(t, searchErr)
 					}
 					require.NoError(t, <-revoked)
 					authorizer.afterAuthorize = nil
-					_, err = searcher.Search(t.Context(), Query{Text: "needle", Mode: ModeLexical})
-					require.Error(t, err, "revoked consent must reject the next provider call")
+					next, err := searcher.Search(t.Context(), Query{Text: "needle", Mode: ModeLexical})
+					if outcome == "revoked with fallback" {
+						require.NoError(t, err)
+						require.Len(t, next.Receipts, 1)
+						require.Equal(t, ProviderOutcomeAuthorizationDenied, next.Receipts[0].Outcome)
+					} else {
+						require.Error(t, err, "revoked consent must reject the next provider call")
+					}
 				})
 			})
 		}
@@ -105,7 +128,7 @@ func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 
 type consentStageAuthorizer struct {
 	catalog        *store.Store
-	request        store.ProviderOperationAuthorizationRequest
+	request        processingstore.ProviderOperationAuthorizationRequest
 	afterAuthorize func()
 }
 
@@ -150,15 +173,4 @@ func (provider *blockingStageProvider) Rerank(ctx context.Context, request Reran
 		return nil, provider.err
 	}
 	return []RerankScore{{Document: request.Candidates[0].Document, Score: 1}}, nil
-}
-
-// requireStillWaiting fails if done has delivered. Call it after
-// synctest.Wait, when every goroutine in the bubble is blocked.
-func requireStillWaiting(t *testing.T, done <-chan error, crossed string) {
-	t.Helper()
-	select {
-	case err := <-done:
-		require.FailNow(t, crossed, "returned: %v", err)
-	default:
-	}
 }

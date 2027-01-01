@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var jobsJSON bool
@@ -31,7 +31,7 @@ operation_id in jobs --json (text output names it storage:<uuid>).`,
 	Short:   "List daemon background workers and storage operations",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := daemonconn.EnsureStartup(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -128,10 +128,7 @@ func writeJobs(w io.Writer, items []api.Job) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "NAME\tSTATUS\tCONTROL\tSTARTED\tFINISHED\tERROR"); err != nil {
-		return fmt.Errorf("writing job list header: %w", err)
-	}
+	rows := [][]string{{"NAME", "STATUS", "CONTROL", "STARTED", "FINISHED", "ERROR"}}
 	for _, job := range items {
 		control := "read-only"
 		if job.Controllable {
@@ -153,12 +150,9 @@ func writeJobs(w io.Writer, items []api.Job) error {
 		if problem == "" {
 			problem = "-"
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			job.Name, job.DisplayStatus(), control, job.StartedAt, finished, problem); err != nil {
-			return fmt.Errorf("writing job list row: %w", err)
-		}
+		rows = append(rows, []string{job.Name, job.DisplayStatus(), control, job.StartedAt, finished, problem})
 	}
-	if err := tw.Flush(); err != nil {
+	if err := termtext.WriteTable(w, rows); err != nil {
 		return fmt.Errorf("writing job list: %w", err)
 	}
 	return nil

@@ -6,7 +6,6 @@ import { root } from "./version-test-fixtures.js";
 afterEach(() => {
   cleanup();
   history.replaceState(null, "", "/");
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -25,18 +24,6 @@ it("restores a full query beside sign-in without running it as empty-text folder
     "",
     `/#web_session=secret&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const tag = {
     id: "11111111-1111-4111-8111-111111111111",
     name: "review",
@@ -54,7 +41,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
           : url.includes("/nodes?")
             ? { items: [], total: 0, limit: 1000, offset: 0, omitted_trashed: 0 }
             : { items: [], total: 0, limit: url.includes("saved-queries") ? 100 : 1000, offset: 0 };
-    return new Response(JSON.stringify(value));
+    return Response.json(value);
   });
   render(App);
   await screen.findByRole("dialog", { name: "Filters and sort" });
@@ -120,7 +107,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
   expect(screen.getByLabelText("Term 1")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Close" }));
   await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
   );

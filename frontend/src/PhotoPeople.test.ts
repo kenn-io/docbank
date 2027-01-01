@@ -24,14 +24,6 @@ beforeEach(() => {
       }
     },
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
 });
 const face = photoFace({ revision: 3, assertion_id: undefined });
 it("marks existing people and creates a new person in the whole photo", async () => {
@@ -107,6 +99,35 @@ it("marks existing people and creates a new person in the whole photo", async ()
       "version-a",
       expect.objectContaining({ person_name: "New name", person_id: expect.any(String) }),
       expect.objectContaining({ session: "session" }),
+    ),
+  );
+  faces.dispose();
+});
+it("asks which namesake before adding an earlier version's mark", async () => {
+  const namesakes = ["a", "b"].map((id) =>
+    personSummary(`person-${id}`, { display_name: "Alex", display_name_folded: "alex" }),
+  );
+  vi.spyOn(api, "listPhotoFaces").mockResolvedValue(
+    photoFacePage({ faces: [], assertions: [], people: [], earlier_people: namesakes }),
+  );
+  // The browser session may not read a person by ID, and name search returns only
+  // one page, so the chooser can rely on neither.
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
+  vi.spyOn(api, "getPerson").mockRejectedValue(new APIError("Forbidden", 403, "forbidden"));
+  const write = vi.spyOn(api, "createPhotoFace").mockResolvedValue({});
+  const faces = new PhotoFaces("session", vi.fn());
+  await faces.load("version-a");
+  render(PhotoPeople, { faces, session: "session" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Alex" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Choose Alex" }));
+  expect(write).not.toHaveBeenCalled();
+  await fireEvent.click(dialog.getByRole("radio", { name: /person-b/ }));
+  await fireEvent.click(dialog.getByRole("button", { name: "Mark person in photo" }));
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      "version-a",
+      { person_id: "person-b" },
+      expect.anything(),
     ),
   );
   faces.dispose();
@@ -734,7 +755,9 @@ it.each(["face", "mark"])("confirms %s removal with the captured revision", asyn
   await fireEvent.click(screen.getByRole("button", { name: label }));
   const dialog = screen.getByRole("dialog");
   expect(dialog.textContent).toContain(
-    target === "face" ? "You can't undo this here." : "Remove Ada from this photo?",
+    target === "face"
+      ? "You can't undo this here."
+      : "Clear the whole-photo mark for Ada on this file?",
   );
   faces.faces = faces.faces.map((row) => ({ ...row, revision: 90 }));
   faces.assertions = faces.assertions.map((row) => ({ ...row, revision: 90 }));
@@ -763,8 +786,8 @@ it.each(["exact", "absent", "broad", "case"])(
     });
     const grouped = result === "broad" || result === "case";
     const query = result === "broad" ? "Al" : "Alex";
-    const people = Array.from({ length: 300 }, (_, index) =>
-      personSummary(`00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`, {
+    const people = Array.from({ length: 6 }, (_, index) =>
+      personSummary(`00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`, {
         display_name: "Alex",
         display_name_folded: "alex",
         revision: 1,
@@ -780,7 +803,7 @@ it.each(["exact", "absent", "broad", "case"])(
         if (!query) return { items: [] };
         if (!cursor)
           return {
-            items: Array.from({ length: 100 }, (_, index) => ({
+            items: Array.from({ length: 2 }, (_, index) => ({
               ...people[index]!,
               ...(grouped
                 ? {}
@@ -803,7 +826,7 @@ it.each(["exact", "absent", "broad", "case"])(
     const write = vi.spyOn(api, "decidePhotoFace").mockResolvedValue({ receipt_id: "receipt" });
     const faces = new PhotoFaces("session", lost);
     await faces.load("version-a");
-    render(PhotoPeople, { faces, session: "session" });
+    render(PhotoPeople, { faces, session: "session", searchPageLimit: 2 });
     await fireEvent.click(screen.getByRole("button", { name: "Find or create a person: Face 1" }));
     await fireEvent.input(screen.getByRole("combobox"), { target: { value: query } });
     const more = await screen.findByRole("option", { name: "Load more" });
@@ -823,7 +846,7 @@ it.each(["exact", "absent", "broad", "case"])(
     if (result === "case") {
       await act(() =>
         finish({
-          items: Array.from({ length: 100 }, (_, i) => people[100 + i]!),
+          items: Array.from({ length: 2 }, (_, i) => people[2 + i]!),
           next_cursor: "last",
           same_name_continues: true,
         }),
@@ -831,7 +854,7 @@ it.each(["exact", "absent", "broad", "case"])(
       await fireEvent.mouseDown(await screen.findByRole("option", { name: "Load more" }));
       await waitFor(() =>
         expect(search).toHaveBeenCalledWith(
-          expect.objectContaining({ query, limit: 100, cursor: "last" }),
+          expect.objectContaining({ query, limit: 2, cursor: "last" }),
           expect.anything(),
         ),
       );
@@ -843,16 +866,16 @@ it.each(["exact", "absent", "broad", "case"])(
           result === "absent"
             ? []
             : result === "exact"
-              ? [people[100]!]
+              ? [people[2]!]
               : [
                   ...(result === "case"
-                    ? Array.from({ length: 100 }, (_, i) => ({
-                        ...people[200 + i]!,
+                    ? Array.from({ length: 2 }, (_, i) => ({
+                        ...people[4 + i]!,
                         display_name: "ALEX",
                       }))
-                    : [people[100]!]),
+                    : [people[2]!]),
                   ...(result === "broad"
-                    ? [{ ...people[101]!, display_name: "Alice", display_name_folded: "alice" }]
+                    ? [{ ...people[3]!, display_name: "Alice", display_name_folded: "alice" }]
                     : []),
                 ],
         next_cursor: result === "broad" ? "more" : undefined,
@@ -861,11 +884,11 @@ it.each(["exact", "absent", "broad", "case"])(
     if (grouped) {
       await fireEvent.mouseDown(
         await screen.findByRole("option", {
-          name: `Alex · ${result === "case" ? 300 : 101} people`,
+          name: `Alex · ${result === "case" ? 6 : 3} people`,
         }),
       );
       const dialog = await screen.findByRole("dialog", { name: "Choose Alex" });
-      const selectedID = result === "case" ? people[299]!.person_id : people[100]!.person_id;
+      const selectedID = result === "case" ? people[5]!.person_id : people[2]!.person_id;
       await fireEvent.click(dialog.querySelector(`input[value="${selectedID}"]`)!);
       await fireEvent.click(screen.getByRole("button", { name: "Name face" }));
       await waitFor(() =>
@@ -876,7 +899,11 @@ it.each(["exact", "absent", "broad", "case"])(
         ),
       );
     } else {
-      await screen.findByRole("option", { name: 'Create person "Alex"' });
+      await screen.findByRole("option", {
+        name: result === "exact" ? "Alex" : 'Create person "Alex"',
+      });
+      if (result === "exact")
+        expect(screen.queryByRole("option", { name: 'Create person "Alex"' })).toBeNull();
       expect(screen.queryByText("People search unavailable")).toBeNull();
       await fireEvent.mouseDown(
         await screen.findByRole("option", {
@@ -887,14 +914,14 @@ it.each(["exact", "absent", "broad", "case"])(
         expect(write).toHaveBeenCalledWith(
           "version-a",
           expect.objectContaining(
-            result === "exact" ? { person_id: people[100]!.person_id } : { person_name: "Alex" },
+            result === "exact" ? { person_id: people[2]!.person_id } : { person_name: "Alex" },
           ),
           expect.anything(),
         ),
       );
     }
     expect(search).toHaveBeenCalledWith(
-      expect.objectContaining({ query, limit: 100, cursor: "tail" }),
+      expect.objectContaining({ query, limit: 2, cursor: "tail" }),
       expect.anything(),
     );
     expect(search.mock.calls.filter(([params]) => params?.query === query)).toHaveLength(
@@ -1048,5 +1075,33 @@ it("restarts the picker after a load-more cursor expires", async () => {
   expect(search.mock.calls[1]![0]).toHaveProperty("cursor", "stale");
   expect(search.mock.calls[2]![0]).not.toHaveProperty("cursor");
   expect(screen.queryByRole("option", { name: "Ada" })).toBeNull();
+  faces.dispose();
+});
+
+it("adds a whole-photo mark for a person marked on an earlier version", async () => {
+  const ada = { person_id: "person-a", display_name: "Ada", state: "curated" };
+  const read = vi
+    .spyOn(api, "listPhotoFaces")
+    .mockResolvedValue(
+      photoFacePage({ faces: [], assertions: [], people: [], earlier_people: [ada] }),
+    );
+  const write = vi.spyOn(api, "createPhotoFace").mockImplementation(async () => {
+    const assertion = photoPersonAssertion({ photo_mark: true });
+    read.mockResolvedValue(photoFacePage({ faces: [], assertions: [assertion] }));
+    return { assertion };
+  });
+  const faces = new PhotoFaces("session", vi.fn());
+  await faces.load("version-a");
+  render(PhotoPeople, { faces, session: "session" });
+  screen.getByRole("heading", { name: "Marked on another file or version" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Ada" }));
+  await screen.findByRole("button", { name: "Clear whole-photo mark" });
+  expect(write).toHaveBeenCalledExactlyOnceWith(
+    "version-a",
+    { person_id: "person-a" },
+    expect.objectContaining({ session: "session" }),
+  );
+  expect(screen.getAllByText("Ada")).toHaveLength(1);
+  expect(screen.queryByRole("heading", { name: "Marked on another file or version" })).toBeNull();
   faces.dispose();
 });

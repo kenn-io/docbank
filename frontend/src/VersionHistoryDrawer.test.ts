@@ -1,3 +1,4 @@
+import type { ComponentProps } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import VersionHistoryDrawer from "./VersionHistoryDrawer.svelte";
@@ -16,6 +17,19 @@ function rows() {
   return within(screen.getByRole("list", { name: "Versions" })).getAllByRole("listitem");
 }
 
+type VersionHistoryDrawerProps = ComponentProps<typeof VersionHistoryDrawer>;
+const mountVersionHistoryDrawer = (
+  props: Omit<VersionHistoryDrawerProps, "session" | "node" | "onclose" | "onauthfailure"> &
+    Partial<VersionHistoryDrawerProps>,
+) =>
+  render(VersionHistoryDrawer, {
+    session: "short-lived",
+    node,
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+
 describe("version history drawer", () => {
   it("shows trashed-node actions and requires restore before downloads", async () => {
     const emailVersion = {
@@ -31,8 +45,7 @@ describe("version history drawer", () => {
         offset: 0,
       });
     });
-    render(VersionHistoryDrawer, {
-      session: "short-lived",
+    mountVersionHistoryDrawer({
       node: {
         ...node,
         current_version_id: emailVersion.id,
@@ -45,8 +58,6 @@ describe("version history drawer", () => {
       path: "message.eml",
       pinnedVersion: emailVersion,
       onselect: vi.fn(),
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
     });
 
     expect(await screen.findByText("1 version")).toBeTruthy();
@@ -65,24 +76,19 @@ describe("version history drawer", () => {
       version(createdVersionID, 1, "content_create", "a"),
     ];
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          items: versions,
-          total: versions.length,
-          limit: 1000,
-          offset: 0,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+      Response.json({
+        items: versions,
+        total: versions.length,
+        limit: 1000,
+        offset: 0,
+      }),
     );
     const close = vi.fn();
 
-    render(VersionHistoryDrawer, {
-      session: "short-lived",
+    mountVersionHistoryDrawer({
       node: { ...node, current_version_id: replacedVersionID },
       path: "/Reports/quarterly-report.txt",
       onclose: close,
-      onauthfailure: vi.fn(),
     });
 
     expect(await screen.findByText("3 versions")).toBeTruthy();
@@ -125,15 +131,12 @@ describe("version history drawer", () => {
     let downloadSignal: AbortSignal | undefined;
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            items: versions,
-            total: versions.length,
-            limit: 1000,
-            offset: 0,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        Response.json({
+          items: versions,
+          total: versions.length,
+          limit: 1000,
+          offset: 0,
+        }),
       )
       .mockImplementationOnce((_input, init) => {
         downloadSignal = init?.signal ?? undefined;
@@ -146,13 +149,7 @@ describe("version history drawer", () => {
         });
       });
 
-    const view = render(VersionHistoryDrawer, {
-      session: "short-lived",
-      node,
-      path: "/Reports/quarterly-report.txt",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    const view = mountVersionHistoryDrawer({ path: "/Reports/quarterly-report.txt" });
 
     expect(await screen.findByText("2 versions")).toBeTruthy();
     await fireEvent.click(within(rows()[1]!).getByRole("button", { name: "Download" }));
@@ -176,8 +173,7 @@ describe("version history drawer", () => {
         Response.json({ items: [newest, previous, older], total: 3, limit: 1000, offset: 0 }),
       );
     const onselect = vi.fn();
-    const drawer = render(VersionHistoryDrawer, {
-      session: "short-lived",
+    const drawer = mountVersionHistoryDrawer({
       node: {
         ...node,
         current_version_id: previous.id,
@@ -188,8 +184,6 @@ describe("version history drawer", () => {
       path: "/Reports/example.txt",
       pinnedVersion: older,
       onselect,
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
     });
     await screen.findByText("2 versions");
     expect(within(rows()[0]!).getByText("Current")).toBeTruthy();
@@ -235,14 +229,10 @@ describe("version history drawer", () => {
         Response.json({ items: [newest, older], total: 2, limit: 1000, offset: 0 }),
       );
     const onselect = vi.fn();
-    const drawer = render(VersionHistoryDrawer, {
-      session: "short-lived",
-      node,
+    const drawer = mountVersionHistoryDrawer({
       path: "/Reports/example.txt",
       pinnedVersion: older,
       onselect,
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
     });
     await screen.findByText("2 versions");
     expect(onselect).not.toHaveBeenCalled();
@@ -282,14 +272,10 @@ describe("version history drawer", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       Response.json({ items: newer, total: 1001, limit: 1000, offset: 0 }),
     );
-    render(VersionHistoryDrawer, {
-      session: "short-lived",
-      node,
+    mountVersionHistoryDrawer({
       path: "/Reports/example.txt",
       pinnedVersion: older,
       onselect: vi.fn(),
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
     });
     await screen.findByText("1001 versions");
     expect(rows()).toHaveLength(1001);
@@ -306,13 +292,7 @@ it.each(["Network error", ""])(
       .mockRejectedValueOnce(new TypeError(message))
       .mockRejectedValueOnce(new TypeError(message))
       .mockResolvedValueOnce(Response.json({ items: [], total: 0, limit: 1000, offset: 0 }));
-    render(VersionHistoryDrawer, {
-      session: "session",
-      node,
-      path: "/report.txt",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    mountVersionHistoryDrawer({ session: "session", path: "/report.txt" });
     await fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No versions")).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -340,13 +320,7 @@ it("retries interrupted version bodies and recovers on a manual attempt", async 
         offset: 0,
       }),
     );
-  render(VersionHistoryDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountVersionHistoryDrawer({ session: "session", path: "/report.txt" });
   const retry = await screen.findByRole("button", { name: "Try again" });
   expect(fetchMock).toHaveBeenCalledTimes(2);
   await fireEvent.click(retry);
@@ -356,13 +330,7 @@ it("retries interrupted version bodies and recovers on a manual attempt", async 
 
 it("does not retry malformed version history JSON", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{"));
-  render(VersionHistoryDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountVersionHistoryDrawer({ session: "session", path: "/report.txt" });
   await screen.findByRole("alert");
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -372,13 +340,10 @@ it("hides the previous total when refreshing history fails without a message", a
   vi.spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ items: [], total: 2, limit: 1000, offset: 0 }))
     .mockRejectedValue(new TypeError(""));
-  const drawer = render(VersionHistoryDrawer, {
+  const drawer = mountVersionHistoryDrawer({
     session: "session",
-    node,
     path: "/report.txt",
     onselect: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
   });
   await screen.findByText("2 versions");
   await drawer.rerender({ node: { ...node, current_version_id: createdVersionID } });

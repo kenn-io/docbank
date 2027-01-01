@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
@@ -27,7 +28,7 @@ import (
 func TestEmbedSendsOneTextRequestPerInputWithoutTaskType(t *testing.T) {
 	profile := geminiTestProfile(t, 768)
 	var requests [][]byte
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		require.Equal(t, http.MethodPost, request.Method)
 		assert.Equal(t, "https", request.URL.Scheme)
 		assert.Equal(t, "generativelanguage.googleapis.com", request.URL.Host)
@@ -81,7 +82,7 @@ func TestEmbedRejectsMalformedVectorAndUsageContracts(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			profile := geminiTestProfile(t, 128)
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return geminiJSONResponse(request, testCase.body), nil
 			}))
 			_, err := client.Embed(t.Context(), []document.EmbeddingInput{{
@@ -101,7 +102,7 @@ func TestEmbedNormalizesFiniteNonUnitVectorAndRejectsZero(t *testing.T) {
 		profile := geminiTestProfile(t, 128)
 		values := make([]float32, 128)
 		values[0], values[1] = 3, 4
-		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return geminiJSONResponse(request, `{"embedding":{"values":[`+vectorJSON(values)+`]}}`), nil
 		}))
 
@@ -118,7 +119,7 @@ func TestEmbedNormalizesFiniteNonUnitVectorAndRejectsZero(t *testing.T) {
 
 	t.Run("zero vector", func(t *testing.T) {
 		profile := geminiTestProfile(t, 128)
-		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return geminiJSONResponse(request, `{"embedding":{"values":[`+vectorJSON(make([]float32, 128))+`]}}`), nil
 		}))
 
@@ -147,7 +148,7 @@ func TestEmbedFailsLocallyBeforeCredentialsOrEgress(t *testing.T) {
 	profile := geminiTestProfile(t, 128)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("egress must not start")
 	}))
@@ -163,7 +164,7 @@ func TestEmbedFailsLocallyBeforeCredentialsOrEgress(t *testing.T) {
 // that omit the execution identity or retain request and response content.
 func TestEmbedWithReceiptRetainsOnlyBoundedProviderProvenance(t *testing.T) {
 	profile := geminiTestProfile(t, 128)
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		response := geminiJSONResponse(request, `{"embedding":{"values":[`+testVectorJSON(128)+`]},"usageMetadata":{"promptTokenCount":3,"cachedContentTokenCount":1,"totalTokenCount":4}}`)
 		response.Header.Set("X-Goog-Request-Id", "provider-request-1")
 		return response, nil
@@ -190,12 +191,6 @@ func TestRecordReceiptResponseTruncatesProviderIDsWithoutFailing(t *testing.T) {
 	assert.Len(t, receipt.ProviderResponseIDs, 128)
 	assert.Equal(t, 1, receipt.OmittedProviderResponseIDs)
 	assert.NotContains(t, receipt.ProviderResponseIDs, "provider-request-128")
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
 }
 
 type countingSecrets struct {
@@ -249,7 +244,7 @@ func geminiTestProfile(t *testing.T, dimension int) Profile {
 
 func newGeminiTestClient(t *testing.T, profile Profile, secrets SecretResolver, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := New(profile, secrets, syntheticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, secrets, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	client.http.Transport = transport
 	return client
@@ -305,7 +300,7 @@ func TestEmbedClassifiesTransportFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := geminiTestProfile(t, 128)
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.cause }))
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.cause }))
 			_, err := client.Embed(t.Context(), []document.EmbeddingInput{{Key: "document-1", Role: document.EmbeddingRoleDocument, Kind: document.EmbeddingInputRenditionChunk, Text: "passage"}}, geminiSingleAuthorization(profile.Descriptor))
 			require.ErrorIs(t, err, tc.want)
 			require.ErrorIs(t, err, tc.cause)
@@ -336,7 +331,7 @@ func TestGeminiVideoCapabilityUsesDurationNotSamplingCount(t *testing.T) {
 // A failed body read is a transport failure even after successful HTTP headers.
 func TestEmbedClassifiesInterruptedResponseBody(t *testing.T) {
 	profile := geminiTestProfile(t, 128)
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		response := geminiJSONResponse(request, "")
 		reader, writer := io.Pipe()
 		require.NoError(t, writer.CloseWithError(io.ErrUnexpectedEOF))

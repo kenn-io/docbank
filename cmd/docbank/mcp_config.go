@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kit/agentmcp"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/home"
 	docmcp "go.kenn.io/docbank/internal/mcp"
 )
@@ -38,7 +39,7 @@ func newMCPConfigCommand() *cobra.Command {
 		case "codex":
 			agent = agentmcp.AgentCodex
 		default:
-			return errors.New("--client must be claude-code or codex")
+			return usageError(errors.New("--client must be claude-code or codex"))
 		}
 		var extraArgs []string
 		cmd.InheritedFlags().VisitAll(func(flag *pflag.Flag) {
@@ -75,12 +76,12 @@ func mcpConfigServer(agent agentmcp.Agent, transport, listen string, extraArgs [
 	}
 	args := append([]string{"mcp", "--transport", "stdio"}, extraArgs...)
 	if transport == "http" && len(args) > 3 {
-		return agentmcp.Server{}, errors.New("--allow-* flags belong on the HTTP listener's startup command")
+		return agentmcp.Server{}, usageError(errors.New("--allow-* flags belong on the HTTP listener's startup command"))
 	}
 	if transport == "http" {
 		host, port, _ := net.SplitHostPort(listen)
 		if strings.TrimLeft(port, "0") == "" {
-			return agentmcp.Server{}, errors.New("--listen requires a nonzero port for client configuration")
+			return agentmcp.Server{}, usageError(errors.New("--listen requires a nonzero port for client configuration"))
 		}
 		if ip := net.ParseIP(host); ip.IsUnspecified() {
 			host = "::1"
@@ -92,13 +93,13 @@ func mcpConfigServer(agent agentmcp.Agent, transport, listen string, extraArgs [
 		if err != nil {
 			return agentmcp.Server{}, err
 		}
-		variable, err := mcpHTTPCredentialVariable(cfg)
-		if errors.Is(err, errMCPHTTPCredentialUnset) {
+		variable, err := daemonserver.MCPHTTPCredentialVariable(cfg)
+		if errors.Is(err, daemonserver.ErrMCPHTTPCredentialUnset) {
 			variable = "DOCBANK_MCP_HTTP_TOKEN"
 		} else if err != nil {
 			return agentmcp.Server{}, err
 		}
-		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: "http://" + net.JoinHostPort(host, port) + mcpHTTPPath, BearerTokenEnvVar: variable}, nil
+		return agentmcp.Server{Transport: agentmcp.TransportHTTP, URL: "http://" + net.JoinHostPort(host, port) + daemonserver.MCPHTTPPath, BearerTokenEnvVar: variable}, nil
 	}
 	command, err := exec.LookPath(os.Args[0])
 	if err != nil && !errors.Is(err, exec.ErrDot) {

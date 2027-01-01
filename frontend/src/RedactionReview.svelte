@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import {
+    ConfirmDialog,
     Disclosure,
     Button,
-    Modal,
     SelectDropdown,
     Spinner,
     Toggle,
@@ -97,7 +97,12 @@
   let pendingMasks = $state<RedactionMask[]>();
   let maskFileInput = $state<HTMLInputElement>();
   let title = $state(untrack(() => source.name));
-  let readerStatus = $state<ReaderReviewStatus>({ page: 1, ready: false, error: "" });
+  let readerStatus = $state<ReaderReviewStatus>({
+    page: 1,
+    ready: false,
+    letters: "checking",
+    error: "",
+  });
   let bridge = $state<PDFReviewBridge>();
   let closeWorkspace = false;
   let generation = 0,
@@ -574,25 +579,27 @@
       {authorizationRevision}
       onauthfailure={fail}
       expanded
-      review={active
-        ? {
-            preparation,
-            boxes,
-            gaps: preparation?.map.gaps ?? [],
-            proposed: expansionBoxes,
-            drawing: drawing && !busy && !numberingLocked && !preview && !dialog,
-            visible: tab === "original",
-            editable: phase === "editing" && !dialog && !preview && !busy && !numberingLocked,
-            oncommit: addBox,
-            ondrag: (value) => untrack(() => (dragging = value)),
-            ondrawing: (value) => untrack(() => (drawing = value)),
-            onselection: (value) =>
-              untrack(() => {
-                textSelection = value;
-                selectionAnnouncement = "";
-              }),
-          }
-        : undefined}
+      review={
+        active
+          ? {
+              preparation,
+              boxes,
+              gaps: preparation?.map.gaps ?? [],
+              proposed: expansionBoxes,
+              drawing: drawing && !busy && !numberingLocked && !preview && !dialog,
+              visible: tab === "original",
+              editable: phase === "editing" && !dialog && !preview && !busy && !numberingLocked,
+              oncommit: addBox,
+              ondrag: (value) => untrack(() => (dragging = value)),
+              ondrawing: (value) => untrack(() => (drawing = value)),
+              onselection: (value) =>
+                untrack(() => {
+                  textSelection = value;
+                  selectionAnnouncement = "";
+                }),
+            }
+          : undefined
+      }
       onbridge={(value) => (bridge = value)}
       onstatus={(status) => {
         readerStatus = status;
@@ -606,22 +613,25 @@
       {#if textSelection.error}<p class="notice" role="status">{textSelection.error}</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-      {#if !packageController.allocation && packageController.phase === "cleanup-failed"}<div
-          class="package-recovery"
-        >
+      {#if !packageController.allocation && packageController.phase === "cleanup-failed"}
+        <div class="package-recovery">
           <p class="error" role="alert">{packageController.error}</p>
-          <Button size="sm" onclick={() => void packageController.release()}
-            >Release recipient ZIP</Button
-          >
-        </div>{/if}
-      {#if phase === "preparing"}<p role="status"><Spinner size={16} /> Preparing PDF…</p>
-        <Button onclick={close}>Cancel preparation</Button>{/if}
+          <Button size="sm" onclick={() => void packageController.release()}>
+            Release recipient ZIP
+          </Button>
+        </div>
+      {/if}
+      {#if phase === "preparing"}
+        <p role="status"><Spinner size={16} /> Preparing PDF…</p>
+        <Button onclick={close}>Cancel preparation</Button>
+      {/if}
       {#if preparation && currentPage}
-        {#if tab !== "original"}<div class="toolbar">
+        {#if tab !== "original"}
+          <div class="toolbar">
             <nav aria-label="Redaction pages">
-              <Button size="sm" disabled={page === 1 || busy} onclick={() => changePage(page - 1)}
-                >Previous page</Button
-              >
+              <Button size="sm" disabled={page === 1 || busy} onclick={() => changePage(page - 1)}>
+                Previous page
+              </Button>
               <SelectDropdown
                 title="Page"
                 disabled={busy}
@@ -635,8 +645,10 @@
               <Button
                 size="sm"
                 disabled={page === preparation.frames.length || busy}
-                onclick={() => changePage(page + 1)}>Next page</Button
+                onclick={() => changePage(page + 1)}
               >
+                Next page
+              </Button>
             </nav>
             <SelectDropdown
               title="Zoom"
@@ -654,17 +666,16 @@
           </div>
         {/if}
         <div class="tabs" role="group" aria-label="Redaction view">
-          {#each ["original", "redacted", "text"] as value}<Button
+          {#each ["original", "redacted", "text"] as value}
+            <Button
               size="sm"
               disabled={busy || (value !== "original" && !preview)}
               surface={tab === value ? "solid" : "soft"}
               onclick={() => changeTab(value as typeof tab)}
-              >{value === "original"
-                ? "Original"
-                : value === "redacted"
-                  ? "Redacted"
-                  : "Text"}</Button
-            >{/each}
+            >
+              {value === "original" ? "Original" : value === "redacted" ? "Redacted" : "Text"}
+            </Button>
+          {/each}
         </div>
         <div class="mask-details">
           <section class="canvas-column" aria-label="Redaction page">
@@ -672,21 +683,30 @@
               <p class="notice">
                 Original is rendered in your browser. Check Redacted before downloading.
               </p>
-              {#if readerStatus.error}<p class="error" role="alert">{readerStatus.error}</p>
+              {#if readerStatus.error}
+                <p class="error" role="alert">{readerStatus.error}</p>
                 <Button onclick={() => bridge?.retry(page)}>Retry page</Button>
-              {:else if !imageReady}<p role="status">
-                  <Spinner size={16} /> Rendering page {page}…
-                </p>{/if}
+              {:else if !imageReady}
+                <p role="status"><Spinner size={16} /> Rendering page {page}…</p>
+              {:else if readerStatus.letters === "shifted"}
+                <p class="notice" role="status">
+                  The redacted PDF places the letters on this page differently, so a rectangle could
+                  miss some. Use Mask selected text or mask the whole page.
+                </p>
+              {/if}
             {/if}
-            {#if drawing}<p id="mask-keyboard" class="notice">
+            {#if drawing && readerStatus.letters !== "shifted"}
+              <p id="mask-keyboard" class="notice">
                 Drag a rectangle, or use arrows (Shift: 0.1 inch), Enter for each corner, Escape to
                 cancel.
-              </p>{/if}
+              </p>
+            {/if}
           </section>
           <aside aria-label="Masks and coverage">
             <div class="masks-header">
               <h3>Masks <span>{maskItems.length}</span></h3>
-              {#if !preview}<div class="actions">
+              {#if !preview}
+                <div class="actions">
                   <input
                     bind:this={maskFileInput}
                     type="file"
@@ -699,49 +719,60 @@
                   <Button
                     size="sm"
                     disabled={busy || numberingLocked || dragging}
-                    onclick={() => maskFileInput?.click()}>Load JSON</Button
+                    onclick={() => maskFileInput?.click()}
                   >
-                  <Button size="sm" disabled={busy || masks.length === 0} onclick={saveMasksFile}
-                    >Save JSON</Button
-                  >
-                </div>{/if}
+                    Load JSON
+                  </Button>
+                  <Button size="sm" disabled={busy || masks.length === 0} onclick={saveMasksFile}>
+                    Save JSON
+                  </Button>
+                </div>
+              {/if}
             </div>
             {#if masks.length === 0}<p class="notice">No masks</p>{/if}
             <ol>
-              {#each maskItems as { mask, group }, index (mask.id)}<li>
-                  <span
-                    >{#if group}Selected text · Page {group.page}
-                    {:else if mask.selector.kind === "text" && mask.selector.span}Text · Page {textMaskPages(
-                        preparation,
-                        mask.selector.span,
-                      ).join(", ")}
-                    {:else if mask.selector.kind === "page"}Whole page {mask.selector.pages?.join(
-                        ", ",
-                      )}
-                    {:else}Rectangle {index + 1} · Page {[
-                        ...new Set(mask.selector.boxes?.map((b) => b.page)),
-                      ].join(", ")}{/if}</span
-                  ><Button
+              {#each maskItems as { mask, group }, index (mask.id)}
+                <li>
+                  <span>
+                    {#if group}
+                      Selected text · Page {group.page}
+                    {:else if mask.selector.kind === "text" && mask.selector.span}
+                      Text · Page {textMaskPages(preparation, mask.selector.span).join(", ")}
+                    {:else if mask.selector.kind === "page"}
+                      Whole page {mask.selector.pages?.join(", ")}
+                    {:else}
+                      Rectangle {index + 1} · Page
+                      {[...new Set(mask.selector.boxes?.map((b) => b.page))].join(", ")}
+                    {/if}
+                  </span><Button
                     size="sm"
                     disabled={busy || numberingLocked || !!preview}
                     onclick={() => {
                       changed();
                       masks = masks.filter((m) => !(group?.ids ?? [mask.id]).includes(m.id));
                       textGroups = textGroups.filter((g) => g !== group);
-                    }}>Remove</Button
+                    }}
                   >
-                </li>{/each}
+                    Remove
+                  </Button>
+                </li>
+              {/each}
             </ol>
-            {#if gapPages.length}<h3>Coverage gaps</h3>
+            {#if gapPages.length}
+              <h3>Coverage gaps</h3>
               <p class="notice">Cover each outlined gap. Unordered gaps need a whole-page mask.</p>
               <div class="gap-pages">
-                {#each gapPages as n}<Button size="sm" onclick={() => changePage(n)}
-                    >Page {n}{preparation.map.gaps.some((g) => g.box.page === n && g.unordered)
+                {#each gapPages as n}
+                  <Button size="sm" onclick={() => changePage(n)}>
+                    Page {n}{preparation.map.gaps.some((g) => g.box.page === n && g.unordered)
                       ? " · whole page"
-                      : ""}</Button
-                  >{/each}
-              </div>{/if}
-            {#if expansion}<section class="expansion" aria-label="Proposed mask expansion">
+                      : ""}
+                  </Button>
+                {/each}
+              </div>
+            {/if}
+            {#if expansion}
+              <section class="expansion" aria-label="Proposed mask expansion">
                 <h3>Expand mask?</h3>
                 <p>
                   {#if expansionKind === "text"}
@@ -762,27 +793,39 @@
                     const proposal = expansion!;
                     masks = masks.map((m) => (m.id === proposal.id ? proposal : m));
                     changed();
-                  }}>Use expanded mask</Button
-                ><Button size="sm" onclick={() => (expansion = undefined)}>Keep editing</Button>
-              </section>{/if}
+                  }}
+                >
+                  Use expanded mask
+                </Button><Button size="sm" onclick={() => (expansion = undefined)}>
+                  Keep editing
+                </Button>
+              </section>
+            {/if}
           </aside>
         </div>
-        {#if review || latestNumbering}<Disclosure variant="plain" title="Private review files">
+        {#if review || latestNumbering}
+          <Disclosure variant="plain" title="Private review files">
             <p>
               Keep these for offline verification. Preparation contains unredacted evidence; do not
               include it with the delivery.
             </p>
             <div class="actions">
-              {#each ["preparation", "masks", "review"] as kind}<Button
+              {#each ["preparation", "masks", "review"] as kind}
+                <Button
                   size="sm"
                   onclick={() => savePrivate(kind as "preparation" | "masks" | "review")}
-                  >Save {kind}</Button
-                >{/each}
-              {#if !latestNumbering?.published}<p class="notice">
+                >
+                  Save {kind}
+                </Button>
+              {/each}
+              {#if !latestNumbering?.published}
+                <p class="notice">
                   Save all three before numbering to finish through the CLI if this tab closes.
-                </p>{/if}
+                </p>
+              {/if}
             </div>
-          </Disclosure>{/if}
+          </Disclosure>
+        {/if}
         {#each numberingReviews as item (item.inputs.review.sha256)}
           <RedactionNumbering
             {session}
@@ -799,51 +842,66 @@
             {onproductions}
           />
         {/each}
-        {#if preview}<p class="notice">
+        {#if preview}
+          <p class="notice">
             Preview expires {new Date(preview.expires_at).toLocaleTimeString()}. It is removed on
             tab close, reload or daemon restart.
-          </p>{/if}
+          </p>
+        {/if}
       {/if}
     </div>
-    {#if tab !== "original" && preparation && currentPage}<div
-        class="review-output"
-        {@attach overlayScrollbars({ axis: "both" })}
-      >
-        {#if outputLoading}<p role="status"><Spinner size={16} /> Verifying preview…</p>
-        {:else if tab === "text"}<pre
-            aria-label={`Sanitized text for page ${page}`}>{outputText}</pre>
-        {:else if outputURL}<PageCanvas
+    {#if tab !== "original" && preparation && currentPage}
+      <div class="review-output" {@attach overlayScrollbars({ axis: "both" })}>
+        {#if outputLoading}
+          <p role="status"><Spinner size={16} /> Verifying preview…</p>
+        {:else if tab === "text"}
+          <pre aria-label={`Sanitized text for page ${page}`}>{outputText}</pre>
+        {:else if outputURL}
+          <PageCanvas
             url={outputURL}
             width={currentPage.width}
             height={currentPage.height}
             {zoom}
             maxHeight="min(65vh, 800px)"
             label={`Verified redacted page ${page} of ${title}`}
-          />{/if}
-      </div>{/if}
+          />
+        {/if}
+      </div>
+    {/if}
     <div class="review-footer">
       <div class="footer actions">
         <Button onclick={() => requestClose()}>Back to reading</Button>
-        {#if phase === "resolving" || phase === "rendering"}<span role="status"
-            ><Spinner size={16} />{phase === "resolving"
+        {#if phase === "resolving" || phase === "rendering"}
+          <span role="status">
+            <Spinner size={16} />{phase === "resolving"
               ? "Resolving masks…"
-              : "Rendering and verifying PDF…"}</span
-          ><Button onclick={cancelRender}>Cancel preview</Button>
+              : "Rendering and verifying PDF…"}
+          </span><Button onclick={cancelRender}>Cancel preview</Button>
         {:else if phase === "releasing" || phase === "release-failed"}
-          {#if phase === "releasing"}<span role="status"
-              ><Spinner size={16} />Releasing preview…</span
-            >{/if}
-          <Button disabled={phase === "releasing"} onclick={() => void releaseUnreceivedPreview()}
-            >Release preview</Button
+          {#if phase === "releasing"}
+            <span role="status"><Spinner size={16} />Releasing preview…</span>
+          {/if}
+          <Button disabled={phase === "releasing"} onclick={() => void releaseUnreceivedPreview()}>
+            Release preview
+          </Button>
+        {:else if preview}
+          <Button disabled={downloading || numberingLocked} onclick={() => void back()}>
+            Back to masks
+          </Button><Button
+            disabled={downloading || outputLoading}
+            onclick={() => (dialog = "download")}
           >
-        {:else if preview}<Button
-            disabled={downloading || numberingLocked}
-            onclick={() => void back()}>Back to masks</Button
-          ><Button disabled={downloading || outputLoading} onclick={() => (dialog = "download")}
-            >Download unnumbered ZIP</Button
-          >
-        {:else if preparation}<Toggle
-            disabled={busy || numberingLocked || !imageReady || masks.length >= 256}
+            Download unnumbered ZIP
+          </Button>
+        {:else if preparation}
+          <Toggle
+            disabled={
+              busy ||
+              numberingLocked ||
+              !imageReady ||
+              (readerStatus.letters !== "aligned" && !drawing) ||
+              masks.length >= 256
+            }
             label="Draw rectangle"
             bind:checked={drawing}
             onchange={() => {
@@ -851,76 +909,81 @@
               if (drawing) bridge?.focus();
             }}
           /><Button
-            disabled={busy ||
+            disabled={
+              busy ||
               numberingLocked ||
               drawing ||
               !imageReady ||
               !textSelection.candidate ||
-              textSelection.busy}
+              textSelection.busy
+            }
             onclick={addSelectedText}
-            >{textSelection.busy ? "Matching text…" : "Mask selected text"}</Button
-          >{#each [page] as pageNumber (pageNumber)}<Button
+          >
+            {textSelection.busy ? "Matching text…" : "Mask selected text"}
+          </Button>{#each [page] as pageNumber (pageNumber)}
+            <Button
               disabled={busy || numberingLocked || !imageReady || masks.length >= 256}
-              onclick={() => maskPage(pageNumber)}>Mask whole page {pageNumber}</Button
-            >{/each}<Button
+              onclick={() => maskPage(pageNumber)}
+            >
+              Mask whole page {pageNumber}
+            </Button>
+          {/each}<Button
             tone="info"
             surface="solid"
-            disabled={busy ||
-              numberingLocked ||
-              dragging ||
-              textSelection.busy ||
-              masks.length === 0}
-            onclick={() => void renderPreview()}>Preview redaction</Button
-          >{/if}
+            disabled={
+              busy || numberingLocked || dragging || textSelection.busy || masks.length === 0
+            }
+            onclick={() => void renderPreview()}
+          >
+            Preview redaction
+          </Button>
+        {/if}
       </div>
     </div>
   {/if}
 </div>
-{#if dialog === "discard"}<Modal title="Discard redaction?" onclose={() => (dialog = undefined)}
-    ><p>The masks and temporary preview will be removed. The original is unchanged.</p>
-    {#if numberingLocked}<p>
-        Any reserved numbers and retained original remain. Keep the private review files to finish
-        publication through the CLI.
-      </p>{/if}
-    {#snippet footer()}<Button onclick={() => (dialog = undefined)}>Keep reviewing</Button><Button
-        tone="danger"
-        onclick={close}>Discard and close</Button
-      >{/snippet}</Modal
-  >
-{:else if dialog === "download" && preview}<Modal
+<ConfirmDialog
+  open={dialog === "discard"}
+  title="Discard redaction?"
+  message="The masks and temporary preview will be removed. The original is unchanged."
+  hint={
+    numberingLocked
+      ? "Any reserved numbers and retained original remain. Keep the private review files to finish publication through the CLI."
+      : undefined
+  }
+  confirmLabel="Discard and close"
+  cancelLabel="Keep reviewing"
+  onconfirm={close}
+  oncancel={() => (dialog = undefined)}
+/>
+{#if dialog === "download" && preview}
+  <ConfirmDialog
+    open
     title="Download reviewed PDF?"
-    onclose={() => (dialog = undefined)}
-    ><p>{title} · {preview.pages.length} pages · {maskItems.length} masks</p>
-    <p>Downloads this reviewed result. The original is unchanged.</p>
-    {#snippet footer()}<Button onclick={() => (dialog = undefined)}>Keep reviewing</Button><Button
-        tone="info"
-        surface="solid"
-        onclick={() => void download()}>Download ZIP</Button
-      >{/snippet}</Modal
-  >
-{:else if dialog === "replace-masks" && pendingMasks}<Modal
+    message={`${title} · ${preview.pages.length} pages · ${maskItems.length} masks`}
+    hint="Downloads this reviewed result. The original is unchanged."
+    tone="info"
+    confirmLabel="Download ZIP"
+    cancelLabel="Keep reviewing"
+    onconfirm={() => void download()}
+    oncancel={() => (dialog = undefined)}
+  />
+{:else if dialog === "replace-masks" && pendingMasks}
+  {@const masksFromFile = pendingMasks}
+  <ConfirmDialog
+    open
     title="Replace current masks?"
-    onclose={() => {
+    message={`Replaces ${maskItems.length} current ${maskItems.length === 1 ? "mask" : "masks"} with ${masksFromFile.length} from the file.`}
+    tone="info"
+    confirmLabel="Replace masks"
+    cancelLabel="Keep current"
+    onconfirm={() => applyLoadedMasks(masksFromFile)}
+    oncancel={() => {
       dialog = undefined;
       pendingMasks = undefined;
     }}
-    ><p>
-      Replaces {maskItems.length} current {maskItems.length === 1 ? "mask" : "masks"} with {pendingMasks.length}
-      from the file.
-    </p>
-    {#snippet footer()}<Button
-        onclick={() => {
-          dialog = undefined;
-          pendingMasks = undefined;
-        }}>Keep current</Button
-      ><Button
-        tone="info"
-        surface="solid"
-        onclick={() => {
-          if (pendingMasks) applyLoadedMasks(pendingMasks);
-        }}>Replace masks</Button
-      >{/snippet}</Modal
-  >{/if}
+  />
+{/if}
 
 <style>
   .review-workspace {

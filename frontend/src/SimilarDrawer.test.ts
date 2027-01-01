@@ -10,7 +10,6 @@ import { plan, versionID } from "./processing-test-fixtures.js";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.restoreAllMocks();
 });
 
@@ -68,18 +67,6 @@ function setup(
 
 describe("similar documents drawer", () => {
   it("can switch profiles after a plan fails", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
     const similar = vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
     setup([versionID], ["semantic"], true);
     expect(await screen.findByRole("alert")).toHaveProperty(

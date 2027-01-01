@@ -82,8 +82,7 @@
       "description": [
         "GLM-OCR freezes the vLLM base image, vLLM version, Dockerfile hash, and deployment fingerprint together across deploy/glmocr and document/glmocr. Update them manually after requalification."
       ],
-      "matchManagers": ["dockerfile"],
-      "matchFileNames": ["deploy/glmocr/Dockerfile"],
+      "matchFileNames": ["deploy/glmocr/Dockerfile", "document/glmocr/policy.go"],
       "enabled": false
     },
     {
@@ -101,9 +100,32 @@
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": [
+        "Each fastgcl release, pinned in the Makefile, supports one golangci-lint version, pinned in .custom-gcl.yml."
+      ],
+      "matchDepNames": ["golangci/golangci-lint", "go.kenn.io/fastgcl"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint"
     }
   ],
   "customManagers": [
+    {
+      "description": ["The Node.js version in the docs screenshot image. The rewrite covers the whole address, so the file name changes too."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^frontend/screenshots/Dockerfile$/"],
+      "matchStrings": ["https://nodejs\\.org/dist/v(?<currentValue>\\d+\\.\\d+\\.\\d+)/[^\\s\"]*"],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Makefile$/"],
+      "matchStrings": ["FASTGCL_VERSION := (?<currentValue>v\\S+)"],
+      "depNameTemplate": "go.kenn.io/fastgcl",
+      "datasourceTemplate": "go"
+    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.custom-gcl\\.yml$/"],

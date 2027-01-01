@@ -9,16 +9,17 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 // WatchMailboxJob closes its response stream on cancellation or callback error.
 // Disconnecting a watcher does not cancel the durable daemon job.
-func (c *Connection) WatchMailboxJob(ctx context.Context, id string, receive func(store.MailboxJob) error) error {
+func (c *Connection) WatchMailboxJob(ctx context.Context, id string, receive func(productionstore.MailboxJob) error) error {
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).MailboxEvents(runtime.WithStreamingResponse(ctx), &apiclient.MailboxEventsRequestOptions{PathParams: &apiclient.MailboxEventsPath{ID: id}})
+	_, err := c.apiWithResponse(&response).MailboxEvents(runtime.WithStreamingResponse(ctx), &apiclient.MailboxEventsRequestOptions{PathParams: &apiclient.MailboxEventsPath{ID: url.PathEscape(id)}})
 	if err != nil {
 		return err
 	}

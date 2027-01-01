@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/report"
 )
 
@@ -25,18 +25,15 @@ func createReleaseReport(t *testing.T, ts *httptest.Server,
 		content += " Document dated 2024-06-07."
 	}
 	node := createFileWithContent(t, ts, catalog, "/synthetic-alpha.txt", content)
-	require.NoError(t, catalog.RecordExtraction(t.Context(), store.ExtractionResult{
+	require.NoError(t, catalog.RecordExtraction(t.Context(), peoplestore.ExtractionResult{
 		BlobHash: node.BlobHash, Extractor: "synthetic-native", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: content,
+		Status: processingstore.ExtractionOK, Text: content,
 	}))
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
 		CoverageMode: "available_only", Terms: []report.Term{{Number: 1,
 			Expression: "alpha", Syntax: "simple",
 			Dates: report.DateRange{Start: "2024-01-01", End: "2024-12-31"}}}}
-	response, body := do(t, ts, http.MethodPost, "/api/v1/search-exports", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := doJSON[report.Summary](t, ts, http.MethodPost, "/api/v1/search-exports", nil, request, http.StatusOK)
 	return summary
 }
 

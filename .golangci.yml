@@ -109,6 +109,10 @@ linters:
   #     contextcheck (flags those lifetimes and every closure passed to a gate)
 
   settings:
+    gomoddirectives:
+      replace-allow-list:
+        - github.com/mattn/go-sqlite3
+
     nolintlint:
       require-specific: true
 
@@ -122,6 +126,9 @@ linters:
         description: Kit sleeptest, deadlinetest, and benchtest analyzers for test timing, memory probes, scale drills, and large-N loops.
         original-url: go.kenn.io/kit/lint
         settings:
+          enable: [packagesize]
+          packagesize:
+            max-lines: 100000
           disable: [errtext, nohttpmux, rowserrcheck, sqlcheck, sqlclosecheck, testifyhelper]
           benchtest:
             enabled: true
@@ -231,6 +238,10 @@ linters:
     paths:
       - ^frontend/node_modules/
     rules:
+      # Test servers and fixtures drop encoding errors; a bad payload fails the test.
+      - linters: [errchkjson]
+        path: _test\.go
+
       # Tests legitimately repeat fixture strings
       - linters: [goconst]
         path: _test\.go
@@ -245,6 +256,11 @@ linters:
       - linters: [gosec]
         path: _test\.go
         text: "G204|G704|G306|G301|G302|G101|G117|G703|G122|G403|G115"
+
+      # G101: these packages hold synthetic processing profiles for tests.
+      - linters: [gosec]
+        path: internal/(modelruntimetest|daemonservertest|storetest)/
+        text: "G101"
 
       # gosec's taint rules (G7xx) fire nondeterministically between runs, so
       # an inline //nolint fails nolintlint whenever the taint pass stays
@@ -290,4 +306,4 @@ linters:
 
       # Only these packages run their tests in parallel so far.
       - linters: [paralleltest]
-        path-except: (internal/(store|api|processing)/|^docbank/)
+        path-except: (internal/((core|audit|processing|photo|query|people|production)?store|api|processing|maintenance|reporting|geo)/|^docbank/)

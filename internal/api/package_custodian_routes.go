@@ -10,7 +10,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 const packageLimitParameter = "limit"
@@ -93,9 +95,9 @@ func registerPackageCustodianRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			writeError(w, NewError(422, "cursor_expired", "invalid people cursor"))
 			return
 		}
-		people, scope, err := d.Store.PeopleByDisplayName(r.Context(), query, afterName, afterID, limit+1, browserSessionRequest(r.Context()), store.PeopleSearchOptions{FaceID: faceID, FaceReader: d.Blobs, RecentFirst: recentFirst, AfterRecent: afterRecent, PhotoSummary: projection, GridRecipe: gridRecipe})
+		people, scope, err := d.Store.PeopleByDisplayName(r.Context(), query, afterName, afterID, limit+1, browserSessionRequest(r.Context()), peoplestore.PeopleSearchOptions{FaceID: faceID, FaceReader: d.Blobs, RecentFirst: recentFirst, AfterRecent: afterRecent, PhotoSummary: projection, GridRecipe: gridRecipe})
 		if err != nil {
-			if faceID != "" && errors.Is(err, store.ErrStaleRevision) {
+			if faceID != "" && errors.Is(err, corestore.ErrStaleRevision) {
 				writeError(w, NewError(422, "cursor_expired", "invalid people cursor"))
 				return
 			}
@@ -129,7 +131,7 @@ func registerPackageCustodianRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			return
 		}
 		packageID := r.PathValue("package_id")
-		scope := store.CustodianScope{Kind: "package", PackageID: packageID, HasPackageRecordID: true}
+		scope := peoplestore.CustodianScope{Kind: "package", PackageID: packageID, HasPackageRecordID: true}
 		if r.URL.Query().Has("row_id") {
 			scope.HasPackageRecordID = true
 			scope.PackageRecordID = r.URL.Query().Get("row_id")
@@ -169,7 +171,7 @@ func registerPackageCustodianRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			writeError(w, problem)
 			return
 		}
-		var assignment store.CustodianAssignment
+		var assignment peoplestore.CustodianAssignment
 		err := g.mutate(r.Context(), func() error {
 			var err error
 			assignment, err = d.Store.ResolveCustodian(r.Context(), r.PathValue("assignment_id"), request.PersonID, request.IfMatchRevision)
@@ -188,7 +190,7 @@ func registerPackageCustodianRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			writeError(w, problem)
 			return
 		}
-		scope := store.CustodianScope{Kind: "package", PackageID: r.PathValue("package_id")}
+		scope := peoplestore.CustodianScope{Kind: "package", PackageID: r.PathValue("package_id")}
 		if request.RowID != nil {
 			if *request.RowID == "" {
 				writeError(w, NewError(http.StatusUnprocessableEntity, "validation", "row_id cannot be empty"))
@@ -196,10 +198,10 @@ func registerPackageCustodianRoutes(mux *http.ServeMux, d Deps, g *gate) {
 			}
 			scope.PackageRecordID, scope.HasPackageRecordID = *request.RowID, true
 		}
-		var assignment store.CustodianAssignment
+		var assignment peoplestore.CustodianAssignment
 		err := g.mutate(r.Context(), func() error {
 			var err error
-			assignment, err = d.Store.SetOperatorPackageCustodian(r.Context(), store.CustodianRequest{
+			assignment, err = d.Store.SetOperatorPackageCustodian(r.Context(), peoplestore.CustodianRequest{
 				Scope: scope, PersonID: request.PersonID, RawLabel: request.RawLabel, Rank: "primary",
 				Basis: "operator_assigned", SourceRef: "operator", IfMatchRevision: request.IfMatchRevision,
 			})
@@ -213,7 +215,7 @@ func registerPackageCustodianRoutes(mux *http.ServeMux, d Deps, g *gate) {
 	})
 }
 
-func packageCustodianOutput(value store.CustodianAssignment) CustodianAssignment {
+func packageCustodianOutput(value peoplestore.CustodianAssignment) CustodianAssignment {
 	out := CustodianAssignment{AssignmentID: value.AssignmentID, ScopeKind: value.ScopeKind,
 		RawLabel: value.RawLabel, Rank: value.Rank, Basis: value.Basis, SourceRef: value.SourceRef,
 		Revision: value.Revision, RecordedAt: value.RecordedAt}
@@ -268,7 +270,7 @@ func decodePeopleCursor(cursor, binding string) (string, string, string, string,
 }
 
 // peopleScopeBinding binds a cursor to the Hidden scope a page was read under.
-func peopleScopeBinding(scope *store.PhotoHiddenState) string {
+func peopleScopeBinding(scope *photostore.PhotoHiddenState) string {
 	if scope == nil {
 		return ""
 	}

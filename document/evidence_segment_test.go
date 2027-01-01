@@ -36,8 +36,7 @@ func TestSegmentEvidenceRequiresMatchingUnitOmissions(t *testing.T) {
 					},
 				}},
 			}
-			policy, err := document.NewEvidencePolicy(10_000)
-			require.NoError(t, err)
+			policy := mustEvidencePolicy(t, 10_000)
 			normalized, err := document.NormalizeEvidenceV1(source, policy)
 			require.NoError(t, err, "segment omissions need not cover every gap between cues")
 
@@ -77,10 +76,8 @@ func TestSegmentEvidenceAllowsAdjacentAndOverlappingCues(t *testing.T) {
 			},
 		})
 	}
-	policy, err := document.NewEvidencePolicy(10_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 10_000)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	raw, sum, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.NoError(t, err)
 	require.NotEmpty(t, raw)

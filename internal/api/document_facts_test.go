@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 )
 
 func TestWhenFieldTable(t *testing.T) {
@@ -52,7 +54,7 @@ func TestVersionDatesProjectionUsesSelectedDisclosure(t *testing.T) {
 	t.Parallel()
 	sent := document.DocumentEventV1{EventID: "sent", DateKind: "sent", Precision: "date", DateValue: "2026-03-10", Actors: []document.DocumentEventActorV1{{Role: "sender"}, {Role: "blind_copy", Sensitive: true}}}
 	created := document.DocumentEventV1{EventID: "created", DateKind: "created", Precision: "date", DateValue: "2026-03-09"}
-	f := store.DocumentDateFacts{Version: store.ContentVersion{ID: "version", NodeID: 1}, State: "published", View: store.DocumentEventView{Events: document.DocumentEventsV1{DocumentKind: "email", Events: []document.DocumentEventV1{sent, created}, Primaries: []document.DocumentEventPrimaryV1{{EventID: "created", ScopeClass: "vault", Disclosure: "safe"}, {EventID: "sent", ScopeClass: "vault", Disclosure: "full"}}}}}
+	f := peoplestore.DocumentDateFacts{Version: corestore.ContentVersion{ID: "version", NodeID: 1}, State: "published", View: peoplestore.DocumentEventView{Events: document.DocumentEventsV1{DocumentKind: "email", Events: []document.DocumentEventV1{sent, created}, Primaries: []document.DocumentEventPrimaryV1{{EventID: "created", ScopeClass: "vault", Disclosure: "safe"}, {EventID: "sent", ScopeClass: "vault", Disclosure: "full"}}}}}
 	safe := versionDatesAPI(f, "safe")
 	if len(safe.Claims) != 1 || safe.Claims[0].EventID != "created" || !safe.Claims[0].Primary {
 		t.Fatalf("safe = %+v", safe)
@@ -65,7 +67,7 @@ func TestVersionDatesProjectionUsesSelectedDisclosure(t *testing.T) {
 		t.Fatalf("primary placement: safe=%+v full=%+v", safe.Claims, full.Claims)
 	}
 	event := document.DocumentEventV1{EventID: "fallback", DateKind: "imported", Precision: "date", DateValue: "2026-03-09"}
-	facts := store.DocumentDateFacts{State: "published", View: store.DocumentEventView{Events: document.DocumentEventsV1{Events: []document.DocumentEventV1{event}, Primaries: []document.DocumentEventPrimaryV1{{EventID: "fallback", ScopeClass: "vault", Disclosure: "safe", RuleID: "primary-rule/v1"}}}}}
+	facts := peoplestore.DocumentDateFacts{State: "published", View: peoplestore.DocumentEventView{Events: document.DocumentEventsV1{Events: []document.DocumentEventV1{event}, Primaries: []document.DocumentEventPrimaryV1{{EventID: "fallback", ScopeClass: "vault", Disclosure: "safe", RuleID: "primary-rule/v1"}}}}}
 	placed := versionDatesAPI(facts, "safe").Claims[0].When.PlacedBy
 	if placed == nil || !placed.Fallback || placed.Source != "imported" || placed.Rule != "primary-rule/v1" {
 		t.Fatalf("fallback placement = %+v", placed)
@@ -74,8 +76,8 @@ func TestVersionDatesProjectionUsesSelectedDisclosure(t *testing.T) {
 
 func TestVersionPeopleProjectionHidesUnsupportedPeople(t *testing.T) {
 	t.Parallel()
-	f := store.DocumentPeopleFacts{Version: store.ContentVersion{ID: "version", NodeID: 1}, State: "published", Persons: map[string]store.FactPerson{"visible": {Person: store.Person{PersonID: "visible", DisplayName: "Visible"}, Visible: true}, "hidden": {Person: store.Person{PersonID: "hidden", DisplayName: "Hidden", State: "provisional"}}}, Edges: []document.DocumentPersonEdgeV1{{PersonID: "visible", Role: "author"}, {PersonID: "hidden", Role: "author"}, {PersonID: "visible", Role: "blind_copy", Sensitive: true}}, Assertions: []store.PersonDocumentAssertion{{PersonID: "hidden", Role: "author"}}, Unresolved: []store.UnresolvedPersonOccurrence{{Role: "blind_copy", Label: "Blind", CandidateIDs: []string{"candidate"}}, {Role: "author", Label: "Recipient", EvidenceID: "source-a", CandidateIDs: []string{"candidate", "candidate-b"}}}}
-	f.Persons["visible"] = store.FactPerson{Person: store.Person{PersonID: "visible", DisplayName: "Private Bcc", State: "provisional", Origin: "derived"}, Visible: true}
+	f := peoplestore.DocumentPeopleFacts{Version: corestore.ContentVersion{ID: "version", NodeID: 1}, State: "published", Persons: map[string]peoplestore.FactPerson{"visible": {Person: photostore.Person{PersonID: "visible", DisplayName: "Visible"}, Visible: true}, "hidden": {Person: photostore.Person{PersonID: "hidden", DisplayName: "Hidden", State: "provisional"}}}, Edges: []document.DocumentPersonEdgeV1{{PersonID: "visible", Role: "author"}, {PersonID: "hidden", Role: "author"}, {PersonID: "visible", Role: "blind_copy", Sensitive: true}}, Assertions: []photostore.PersonDocumentAssertion{{PersonID: "hidden", Role: "author"}}, Unresolved: []peoplestore.UnresolvedPersonOccurrence{{Role: "blind_copy", Label: "Blind", CandidateIDs: []string{"candidate"}}, {Role: "author", Label: "Recipient", EvidenceID: "source-a", CandidateIDs: []string{"candidate", "candidate-b"}}}}
+	f.Persons["visible"] = peoplestore.FactPerson{Person: photostore.Person{PersonID: "visible", DisplayName: "Private Bcc", State: "provisional", Origin: "derived"}, Visible: true}
 	f.Edges[0].RawLabel = "Public Author"
 	// The store supplies already-filtered candidate occurrences for safe reads.
 	safeFacts := f
@@ -110,18 +112,18 @@ func TestVersionPeopleProjectionHidesUnsupportedPeople(t *testing.T) {
 	}
 	curatedFacts := safeFacts
 	curatedFacts.Persons = maps.Clone(safeFacts.Persons)
-	curatedFacts.Persons["visible"] = store.FactPerson{Person: store.Person{PersonID: "visible", DisplayName: "Confirmed Name", State: "curated", Origin: "derived"}, Visible: true}
+	curatedFacts.Persons["visible"] = peoplestore.FactPerson{Person: photostore.Person{PersonID: "visible", DisplayName: "Confirmed Name", State: "curated", Origin: "derived"}, Visible: true}
 	if got := versionPeopleAPI(curatedFacts, true).Edges[0].DisplayName; got != "Confirmed Name" {
 		t.Fatalf("curated name = %q", got)
 	}
 	fullFacts := f
 	fullFacts.Persons = maps.Clone(f.Persons)
-	fullFacts.Persons["hidden"] = store.FactPerson{Person: store.Person{PersonID: "hidden", DisplayName: "Hidden"}, Visible: true}
+	fullFacts.Persons["hidden"] = peoplestore.FactPerson{Person: photostore.Person{PersonID: "hidden", DisplayName: "Hidden"}, Visible: true}
 	full := versionPeopleAPI(fullFacts, false)
 	if len(full.Edges) != 3 || len(full.Assertions) != 1 || full.Assertions[0].DisplayName != "Hidden" || len(full.Unresolved) != 2 {
 		t.Fatalf("full: %+v", full)
 	}
-	unknownFacts := store.DocumentPeopleFacts{Unresolved: []store.UnresolvedPersonOccurrence{{Role: "author", Label: "Unknown"}}}
+	unknownFacts := peoplestore.DocumentPeopleFacts{Unresolved: []peoplestore.UnresolvedPersonOccurrence{{Role: "author", Label: "Unknown"}}}
 	raw, err := json.Marshal(versionPeopleAPI(unknownFacts, true).Unresolved)
 	if err != nil {
 		t.Fatal(err)

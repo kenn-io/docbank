@@ -18,8 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -28,8 +29,7 @@ func TestIndexWorkerRebuildPublishesSourceMembership(t *testing.T) {
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 
-	record, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	record := mustRebuild(t, worker, space)
 	assert.Equal(t, space, record.VectorSpaceID)
 	assert.Equal(t, catalog.source.ManifestChecksum, record.SourceManifestChecksum)
 	assert.Equal(t, record, catalog.active[space])
@@ -48,11 +48,11 @@ func TestIndexWorkerFailedUpdateLeavesPriorGenerationActive(t *testing.T) {
 		{"non-canonical payload", func(c *fakeIndexCatalog) {
 			c.payloads[c.source.Members[0].PayloadBlobHash] = []byte("not a vector set")
 		}, ErrVectorIndexCandidateInvalid},
-		{"membership drift", func(c *fakeIndexCatalog) { c.publishErr = store.ErrVectorIndexSourceStale }, store.ErrVectorIndexSourceStale},
+		{"membership drift", func(c *fakeIndexCatalog) { c.publishErr = processingstore.ErrVectorIndexSourceStale }, processingstore.ErrVectorIndexSourceStale},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			catalog, space := newIndexCatalogFixture(t)
-			prior := store.VectorIndexGenerationRecord{ID: indexWorkerHash("prior"), VectorSpaceID: space,
+			prior := processingstore.VectorIndexGenerationRecord{ID: indexWorkerHash("prior"), VectorSpaceID: space,
 				SourceManifestChecksum: indexWorkerHash("prior-source"), RowCount: 1, CreatedAt: indexWorkerTime(indexWorkerNow)}
 			catalog.active[space] = prior
 			catalog.generations[prior.ID] = map[string]bool{}
@@ -89,11 +89,11 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 	missingPayload := included.source.Members[0]
 	missingPayload.PayloadBlobHash = indexWorkerHash("missing-payload")
 	omittedSpace := indexWorkerHash("omitted-space")
-	included.sources = map[string]store.VectorIndexSource{
+	included.sources = map[string]processingstore.VectorIndexSource{
 		includedSpace: included.source,
 		omittedSpace: {
 			VectorSpaceID: omittedSpace, ManifestChecksum: indexWorkerHash("omitted-source"),
-			Members: []store.VectorIndexMember{missingPayload},
+			Members: []processingstore.VectorIndexMember{missingPayload},
 		},
 	}
 	included.spaces = []string{omittedSpace, includedSpace}
@@ -131,8 +131,7 @@ func TestIndexWorkerUpdatesPublishedGenerationInPlace(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
-	first, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	first := mustRebuild(t, worker, space)
 	firstSet := catalog.source.Members[0].VectorSetID
 
 	// A new document brings a new vector set, and a second profile reuses the
@@ -143,18 +142,16 @@ func TestIndexWorkerUpdatesPublishedGenerationInPlace(t *testing.T) {
 	catalog.setMembers(space, "with-added", append(slices.Clone(catalog.source.Members), added, shared))
 	reads := catalog.readCalls
 
-	second, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	second := mustRebuild(t, worker, space)
 	assert.Equal(t, first.ID, second.ID, "new members update the published generation in place")
 	assert.Equal(t, catalog.source.ManifestChecksum, second.SourceManifestChecksum)
 	assert.Equal(t, 3, second.RowCount)
 	assert.Equal(t, 1, catalog.readCalls-reads, "only the new vector set is read")
 	assert.Equal(t, []string{firstSet, added.VectorSetID}, catalog.saved)
 
-	catalog.setMembers(space, "without-added", []store.VectorIndexMember{catalog.source.Members[0], shared})
+	catalog.setMembers(space, "without-added", []processingstore.VectorIndexMember{catalog.source.Members[0], shared})
 	reads = catalog.readCalls
-	third, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	third := mustRebuild(t, worker, space)
 	assert.Equal(t, first.ID, third.ID)
 	assert.Equal(t, []string{added.VectorSetID}, catalog.removed)
 	assert.Equal(t, reads, catalog.readCalls, "removing a member reads no payload")
@@ -173,16 +170,15 @@ func TestIndexWorkerRebuildsUnusableGenerationOnce(t *testing.T) {
 		want    error
 	}{
 		{name: "unusable generation", saveErr: unusable, rebuild: true},
-		{name: "fenced claim", saveErr: store.ErrVectorIndexBuildFenced, want: store.ErrVectorIndexBuildFenced},
-		{name: "stale source", saveErr: store.ErrVectorIndexSourceStale, want: store.ErrVectorIndexSourceStale},
+		{name: "fenced claim", saveErr: processingstore.ErrVectorIndexBuildFenced, want: processingstore.ErrVectorIndexBuildFenced},
+		{name: "stale source", saveErr: processingstore.ErrVectorIndexSourceStale, want: processingstore.ErrVectorIndexSourceStale},
 		{name: "missing payload", missing: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			catalog, space := newIndexCatalogFixture(t)
 			worker := newIndexWorkerForTest(t, catalog)
 			retryEverything(worker)
-			first, err := worker.Rebuild(t.Context(), space)
-			require.NoError(t, err)
+			first := mustRebuild(t, worker, space)
 			added := catalog.addMember(t, space, "added", [][]float64{{1, 1}})
 			catalog.setMembers(space, "with-added", append(slices.Clone(catalog.source.Members), added))
 			catalog.failGeneration, catalog.saveErr = first.ID, testCase.saveErr
@@ -216,7 +212,7 @@ func TestIndexWorkerRenewsBuildClaimDuringLongUpdate(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	// Three sets of one full save batch each.
-	var members []store.VectorIndexMember
+	var members []processingstore.VectorIndexMember
 	for set := range 3 {
 		rows := make([][]float64, vectorIndexSaveBatchRows)
 		for row := range rows {
@@ -232,8 +228,7 @@ func TestIndexWorkerRenewsBuildClaimDuringLongUpdate(t *testing.T) {
 	worker.buildLease = 30 * time.Second
 	worker.clock = func() time.Time { at = at.Add(5 * time.Second); return at }
 
-	record, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	record := mustRebuild(t, worker, space)
 	assert.Equal(t, 3*vectorIndexSaveBatchRows, record.RowCount)
 	assert.GreaterOrEqual(t, len(catalog.renewals), 2)
 	assert.Len(t, catalog.saveBatches, 3, "each full batch is saved on its own")
@@ -243,13 +238,13 @@ func TestIndexWorkerScanSkipsBrokenSpace(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name, reported string
-		arrange        func(*fakeIndexCatalog, store.VectorIndexMember)
+		arrange        func(*fakeIndexCatalog, processingstore.VectorIndexMember)
 	}{
-		{"non-canonical payload", "candidate is invalid", func(c *fakeIndexCatalog, broken store.VectorIndexMember) {
+		{"non-canonical payload", "candidate is invalid", func(c *fakeIndexCatalog, broken processingstore.VectorIndexMember) {
 			c.payloads[broken.PayloadBlobHash] = []byte("not a vector set")
 		}},
-		{"cleanup failure", "synthetic abandonment failure", func(c *fakeIndexCatalog, broken store.VectorIndexMember) {
-			c.publishErrs = map[string]error{broken.VectorSetID: store.ErrVectorIndexSourceStale}
+		{"cleanup failure", "synthetic abandonment failure", func(c *fakeIndexCatalog, broken processingstore.VectorIndexMember) {
+			c.publishErrs = map[string]error{broken.VectorSetID: processingstore.ErrVectorIndexSourceStale}
 			c.abandonErr = errors.New("synthetic abandonment failure")
 		}},
 	} {
@@ -316,8 +311,8 @@ type fakeIndexCatalog struct {
 	reclaimErr              error
 	mu                      sync.Mutex
 	noBackend               bool
-	source                  store.VectorIndexSource
-	sources                 map[string]store.VectorIndexSource
+	source                  processingstore.VectorIndexSource
+	sources                 map[string]processingstore.VectorIndexSource
 	spaces                  []string
 	payloads                map[string][]byte
 	rows                    map[string]int
@@ -325,8 +320,8 @@ type fakeIndexCatalog struct {
 	readErrs                map[string]error
 	generations             map[string]map[string]bool
 	generationCount         int
-	active                  map[string]store.VectorIndexGenerationRecord
-	claim                   store.VectorIndexBuildClaim
+	active                  map[string]processingstore.VectorIndexGenerationRecord
+	claim                   processingstore.VectorIndexBuildClaim
 	publishErr              error
 	publishErrs             map[string]error
 	prepareErrBySpace       map[string]error
@@ -347,33 +342,33 @@ type fakeIndexCatalog struct {
 func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
 	t.Helper()
 	space := indexWorkerHash("space")
-	catalog := &fakeIndexCatalog{sources: map[string]store.VectorIndexSource{}, spaces: []string{space},
+	catalog := &fakeIndexCatalog{sources: map[string]processingstore.VectorIndexSource{}, spaces: []string{space},
 		payloads: map[string][]byte{}, rows: map[string]int{}, unavailable: make(map[string]bool),
-		generations: map[string]map[string]bool{}, active: map[string]store.VectorIndexGenerationRecord{}}
+		generations: map[string]map[string]bool{}, active: map[string]processingstore.VectorIndexGenerationRecord{}}
 	member := catalog.addMember(t, space, "embedding-set", [][]float64{{1, 0}, {0, 1}})
-	catalog.setMembers(space, "source-manifest", []store.VectorIndexMember{member})
+	catalog.setMembers(space, "source-manifest", []processingstore.VectorIndexMember{member})
 	return catalog, space
 }
 
 // newTwoSpaceCatalog has a broken space listed before a healthy one.
-func newTwoSpaceCatalog(t *testing.T) (*fakeIndexCatalog, string, string, store.VectorIndexMember) {
+func newTwoSpaceCatalog(t *testing.T) (*fakeIndexCatalog, string, string, processingstore.VectorIndexMember) {
 	t.Helper()
 	catalog, healthy := newIndexCatalogFixture(t)
 	broken := indexWorkerHash("broken-space")
 	member := catalog.addMember(t, broken, "broken-set", [][]float64{{0, 1}})
-	catalog.setMembers(broken, "broken-source", []store.VectorIndexMember{member})
+	catalog.setMembers(broken, "broken-source", []processingstore.VectorIndexMember{member})
 	catalog.spaces = []string{broken, healthy}
 	return catalog, healthy, broken, member
 }
 
 // addMember stores a canonical two-dimensional vector set in space and
 // returns a member naming it.
-func (c *fakeIndexCatalog) addMember(t *testing.T, space, label string, values [][]float64) store.VectorIndexMember {
+func (c *fakeIndexCatalog) addMember(t *testing.T, space, label string, values [][]float64) processingstore.VectorIndexMember {
 	t.Helper()
 	return c.addMemberDimension(t, space, label, 2, values)
 }
 
-func (c *fakeIndexCatalog) addMemberDimension(t *testing.T, space, label string, dimension int, values [][]float64) store.VectorIndexMember {
+func (c *fakeIndexCatalog) addMemberDimension(t *testing.T, space, label string, dimension int, values [][]float64) processingstore.VectorIndexMember {
 	t.Helper()
 	keys := make([]string, len(values))
 	checksums := make([]string, len(values))
@@ -392,13 +387,13 @@ func (c *fakeIndexCatalog) addMemberDimension(t *testing.T, space, label string,
 	payloadHash := indexWorkerHashBytes(payload)
 	c.payloads[payloadHash] = payload
 	c.rows[setID] = len(values)
-	return store.VectorIndexMember{EmbeddingSetID: indexWorkerHash(label), VectorSetID: setID,
+	return processingstore.VectorIndexMember{EmbeddingSetID: indexWorkerHash(label), VectorSetID: setID,
 		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload))}
 }
 
 // setMembers makes members the space's current source membership.
-func (c *fakeIndexCatalog) setMembers(space, manifest string, members []store.VectorIndexMember) {
-	source := store.VectorIndexSource{VectorSpaceID: space, ManifestChecksum: indexWorkerHash(manifest), Members: members}
+func (c *fakeIndexCatalog) setMembers(space, manifest string, members []processingstore.VectorIndexMember) {
+	source := processingstore.VectorIndexSource{VectorSpaceID: space, ManifestChecksum: indexWorkerHash(manifest), Members: members}
 	c.sources[space] = source
 	if c.source.VectorSpaceID == "" || c.source.VectorSpaceID == space {
 		c.source = source
@@ -407,10 +402,9 @@ func (c *fakeIndexCatalog) setMembers(space, manifest string, members []store.Ve
 
 func newIndexWorkerForTest(t *testing.T, catalog *fakeIndexCatalog) *IndexWorker {
 	t.Helper()
-	worker, err := NewIndexWorker(IndexWorkerConfig{Mutate: func(_ context.Context, fn func() error) error { return fn() }, Catalog: catalog, ReadVectorSet: catalog.ReadVectorIndexVectorSet, Owner: "test-index-worker",
+	worker := mustIndexWorker(t, IndexWorkerConfig{Mutate: func(_ context.Context, fn func() error) error { return fn() }, Catalog: catalog, ReadVectorSet: catalog.ReadVectorIndexVectorSet, Owner: "test-index-worker",
 		Clock: func() time.Time { return indexWorkerNow }, BuildLease: time.Minute,
 		ReaderLease: time.Minute, IdleDelay: time.Millisecond})
-	require.NoError(t, err)
 	return worker
 }
 
@@ -425,14 +419,19 @@ func (c *fakeIndexCatalog) VectorIndexAvailable(context.Context) (bool, error) {
 	return !c.noBackend, nil
 }
 
-func (c *fakeIndexCatalog) CaptureVectorIndexSource(_ context.Context, space string) (store.VectorIndexSource, error) {
+func (c *fakeIndexCatalog) CaptureVectorIndexSource(_ context.Context, space string) (processingstore.VectorIndexSource, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	source, ok := c.sources[space]
 	if !ok {
-		return store.VectorIndexSource{}, store.ErrNotFound
+		return processingstore.VectorIndexSource{}, corestore.ErrNotFound
 	}
 	return source, nil
+}
+
+func (c *fakeIndexCatalog) CaptureVectorIndexSourceChecksum(ctx context.Context, space string) (string, error) {
+	source, err := c.CaptureVectorIndexSource(ctx, space)
+	return source.ManifestChecksum, err
 }
 
 func (c *fakeIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, error) {
@@ -446,7 +445,7 @@ func (c *fakeIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, err
 	return append([]string(nil), c.spaces...), nil
 }
 
-func (c *fakeIndexCatalog) ReadVectorIndexVectorSet(_ context.Context, member store.VectorIndexMember) ([]byte, error) {
+func (c *fakeIndexCatalog) ReadVectorIndexVectorSet(_ context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 	c.mu.Lock()
 	c.readCalls++
 	started, allow := c.readStarted, c.allowRead
@@ -463,28 +462,28 @@ func (c *fakeIndexCatalog) ReadVectorIndexVectorSet(_ context.Context, member st
 		<-allow
 	}
 	if unavailable {
-		return nil, store.ErrVectorSetUnavailable
+		return nil, processingstore.ErrVectorSetUnavailable
 	}
 	return payload, readErr
 }
 
-func (c *fakeIndexCatalog) ClaimVectorIndexBuild(_ context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
+func (c *fakeIndexCatalog) ClaimVectorIndexBuild(_ context.Context, space, source, owner string, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.claim = store.VectorIndexBuildClaim{VectorSpaceID: space, SourceManifestChecksum: source, Owner: owner, FencingToken: c.claim.FencingToken + 1, ExpiresAt: at.Add(lease)}
+	c.claim = processingstore.VectorIndexBuildClaim{VectorSpaceID: space, SourceManifestChecksum: source, Owner: owner, FencingToken: c.claim.FencingToken + 1, ExpiresAt: at.Add(lease)}
 	return c.claim, true, nil
 }
 
 // requireClaim fences a call the way the store does: the claim must be the
 // latest and unexpired.
-func (c *fakeIndexCatalog) requireClaim(claim store.VectorIndexBuildClaim, at time.Time) error {
+func (c *fakeIndexCatalog) requireClaim(claim processingstore.VectorIndexBuildClaim, at time.Time) error {
 	if claim != c.claim || !at.Before(c.claim.ExpiresAt) {
-		return store.ErrVectorIndexBuildFenced
+		return processingstore.ErrVectorIndexBuildFenced
 	}
 	return nil
 }
 
-func (c *fakeIndexCatalog) RenewVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, error) {
+func (c *fakeIndexCatalog) RenewVectorIndexBuild(_ context.Context, claim processingstore.VectorIndexBuildClaim, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.requireClaim(claim, at); err != nil {
@@ -495,17 +494,17 @@ func (c *fakeIndexCatalog) RenewVectorIndexBuild(_ context.Context, claim store.
 	return c.claim, nil
 }
 
-func (c *fakeIndexCatalog) PrepareVectorIndexUpdate(_ context.Context, claim store.VectorIndexBuildClaim, source store.VectorIndexSource, rebuild bool, at time.Time) (store.VectorIndexUpdate, error) {
+func (c *fakeIndexCatalog) PrepareVectorIndexUpdate(_ context.Context, claim processingstore.VectorIndexBuildClaim, source processingstore.VectorIndexSource, rebuild bool, at time.Time) (processingstore.VectorIndexUpdate, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.requireClaim(claim, at); err != nil {
-		return store.VectorIndexUpdate{}, err
+		return processingstore.VectorIndexUpdate{}, err
 	}
 	if err := c.prepareErrBySpace[source.VectorSpaceID]; err != nil {
-		return store.VectorIndexUpdate{}, err
+		return processingstore.VectorIndexUpdate{}, err
 	}
 	c.prepared = append(c.prepared, rebuild)
-	update := store.VectorIndexUpdate{GenerationID: c.active[source.VectorSpaceID].ID}
+	update := processingstore.VectorIndexUpdate{GenerationID: c.active[source.VectorSpaceID].ID}
 	if update.GenerationID == "" || rebuild {
 		c.generationCount++
 		update.GenerationID, update.Created = indexWorkerHash(fmt.Sprintf("generation-%d", c.generationCount)), true
@@ -529,7 +528,7 @@ func (c *fakeIndexCatalog) PrepareVectorIndexUpdate(_ context.Context, claim sto
 	return update, nil
 }
 
-func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error {
+func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim processingstore.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.requireClaim(claim, at); err != nil {
@@ -542,7 +541,7 @@ func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim store.
 	return nil
 }
 
-func (c *fakeIndexCatalog) SaveVectorIndexSets(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, sets []store.IndexedVectorSet, at time.Time) error {
+func (c *fakeIndexCatalog) SaveVectorIndexSets(_ context.Context, claim processingstore.VectorIndexBuildClaim, generationID string, sets []processingstore.IndexedVectorSet, at time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.requireClaim(claim, at); err != nil {
@@ -564,22 +563,22 @@ func (c *fakeIndexCatalog) SaveVectorIndexSets(_ context.Context, claim store.Ve
 	return nil
 }
 
-func (c *fakeIndexCatalog) PublishVectorIndexGeneration(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, at time.Time) (store.VectorIndexGenerationRecord, error) {
+func (c *fakeIndexCatalog) PublishVectorIndexGeneration(_ context.Context, claim processingstore.VectorIndexBuildClaim, generationID string, at time.Time) (processingstore.VectorIndexGenerationRecord, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.publishCalls++
 	if c.publishErr != nil {
-		return store.VectorIndexGenerationRecord{}, c.publishErr
+		return processingstore.VectorIndexGenerationRecord{}, c.publishErr
 	}
 	if err := c.requireClaim(claim, at); err != nil {
-		return store.VectorIndexGenerationRecord{}, err
+		return processingstore.VectorIndexGenerationRecord{}, err
 	}
 	source := c.sources[claim.VectorSpaceID]
 	desired := map[string]bool{}
 	rows := 0
 	for _, member := range source.Members {
 		if err := c.publishErrs[member.VectorSetID]; err != nil {
-			return store.VectorIndexGenerationRecord{}, err
+			return processingstore.VectorIndexGenerationRecord{}, err
 		}
 		if !desired[member.VectorSetID] {
 			desired[member.VectorSetID] = true
@@ -587,24 +586,24 @@ func (c *fakeIndexCatalog) PublishVectorIndexGeneration(_ context.Context, claim
 		}
 	}
 	if source.ManifestChecksum != claim.SourceManifestChecksum {
-		return store.VectorIndexGenerationRecord{}, store.ErrVectorIndexSourceStale
+		return processingstore.VectorIndexGenerationRecord{}, processingstore.ErrVectorIndexSourceStale
 	}
 	if !maps.Equal(desired, c.generations[generationID]) {
-		return store.VectorIndexGenerationRecord{}, store.ErrVectorIndexCandidateIncomplete
+		return processingstore.VectorIndexGenerationRecord{}, processingstore.ErrVectorIndexCandidateIncomplete
 	}
-	record := store.VectorIndexGenerationRecord{ID: generationID, VectorSpaceID: claim.VectorSpaceID,
+	record := processingstore.VectorIndexGenerationRecord{ID: generationID, VectorSpaceID: claim.VectorSpaceID,
 		SourceManifestChecksum: claim.SourceManifestChecksum, RowCount: rows, CreatedAt: indexWorkerTime(at)}
 	c.active[claim.VectorSpaceID] = record
 	return record, nil
 }
 
-func (c *fakeIndexCatalog) ActiveVectorIndexGeneration(_ context.Context, space string) (store.VectorIndexGenerationRecord, error) {
+func (c *fakeIndexCatalog) ActiveVectorIndexGeneration(_ context.Context, space string) (processingstore.VectorIndexGenerationRecord, error) {
 	c.mu.Lock()
 	c.activeLoads++
 	defer c.mu.Unlock()
 	record, ok := c.active[space]
 	if !ok {
-		return store.VectorIndexGenerationRecord{}, store.ErrNotFound
+		return processingstore.VectorIndexGenerationRecord{}, corestore.ErrNotFound
 	}
 	return record, nil
 }
@@ -616,29 +615,29 @@ func (c *fakeIndexCatalog) VectorIndexGenerationIntact(_ context.Context, genera
 	return !c.damaged[generationID], nil
 }
 
-func (c *fakeIndexCatalog) ActiveVectorIndexHead(_ context.Context, space string) (store.VectorIndexHead, error) {
+func (c *fakeIndexCatalog) ActiveVectorIndexHead(_ context.Context, space string) (processingstore.VectorIndexHead, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	record, ok := c.active[space]
 	if !ok {
-		return store.VectorIndexHead{}, store.ErrNotFound
+		return processingstore.VectorIndexHead{}, corestore.ErrNotFound
 	}
-	return store.VectorIndexHead{GenerationID: record.ID, SourceManifestChecksum: record.SourceManifestChecksum, RowCount: record.RowCount}, nil
+	return processingstore.VectorIndexHead{GenerationID: record.ID, SourceManifestChecksum: record.SourceManifestChecksum, RowCount: record.RowCount}, nil
 }
 
-func (c *fakeIndexCatalog) AcquireVectorIndexGeneration(_ context.Context, space string, _ string, at time.Time, duration time.Duration) (store.VectorIndexReaderLease, error) {
+func (c *fakeIndexCatalog) AcquireVectorIndexGeneration(_ context.Context, space string, _ string, at time.Time, duration time.Duration) (processingstore.VectorIndexReaderLease, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	record, ok := c.active[space]
 	if !ok {
-		return store.VectorIndexReaderLease{}, store.ErrNotFound
+		return processingstore.VectorIndexReaderLease{}, corestore.ErrNotFound
 	}
-	return store.VectorIndexReaderLease{ID: "lease", FencingToken: 1, ExpiresAt: at.Add(duration), Generation: record}, nil
+	return processingstore.VectorIndexReaderLease{ID: "lease", FencingToken: 1, ExpiresAt: at.Add(duration), Generation: record}, nil
 }
 
 // OpenVectorIndexView fails: the fake keeps no vectors. Tests that search use
 // a real store.
-func (c *fakeIndexCatalog) OpenVectorIndexView(context.Context, store.VectorIndexGenerationRecord) (*store.VectorIndexView, error) {
+func (c *fakeIndexCatalog) OpenVectorIndexView(context.Context, processingstore.VectorIndexGenerationRecord) (*processingstore.VectorIndexView, error) {
 	return nil, errors.New("the fake index catalog stores no vectors")
 }
 
@@ -657,7 +656,7 @@ func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Conte
 	return nil
 }
 
-func (c *fakeIndexCatalog) RecordVectorIndexUnsupportedSpace(_ context.Context, claim store.VectorIndexBuildClaim, _ string, at time.Time) error {
+func (c *fakeIndexCatalog) RecordVectorIndexUnsupportedSpace(_ context.Context, claim processingstore.VectorIndexBuildClaim, _ string, at time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.requireClaim(claim, at); err != nil {
@@ -670,7 +669,7 @@ func (c *fakeIndexCatalog) RecordVectorIndexUnsupportedSpace(_ context.Context, 
 	return nil
 }
 
-func (c *fakeIndexCatalog) AbandonVectorIndexBuild(context.Context, store.VectorIndexBuildClaim, time.Time) error {
+func (c *fakeIndexCatalog) AbandonVectorIndexBuild(context.Context, processingstore.VectorIndexBuildClaim, time.Time) error {
 	return c.abandonErr
 }
 
@@ -689,15 +688,14 @@ func indexWorkerTime(value time.Time) string {
 
 func TestIndexWorkerRunReturnsDiscoveryFailure(t *testing.T) {
 	t.Parallel()
-	metadata, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "index.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(t.TempDir(), "index.db"))
 	require.NoError(t, metadata.Close())
 	catalog, _ := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 	worker.catalog = metadata
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err = worker.Run(ctx)
+	err := worker.Run(ctx)
 	require.Error(t, err, "a broken catalog must not leave the supervised worker appearing healthy")
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
 }
@@ -755,8 +753,7 @@ func TestIndexWorkerScanDoesNotReloadUnchangedGeneration(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
-	_, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	mustRebuild(t, worker, space)
 	catalog.activeLoads = 0
 	require.NoError(t, worker.scan(t.Context()))
 	require.NoError(t, worker.scan(t.Context()))
@@ -820,11 +817,11 @@ type retryAbandonIndexCatalog struct {
 	abandoned int
 }
 
-func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
+func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, space, source, owner string, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, bool, error) {
 	c.mu.Lock()
 	if c.reserved {
 		c.mu.Unlock()
-		return store.VectorIndexBuildClaim{}, false, nil
+		return processingstore.VectorIndexBuildClaim{}, false, nil
 	}
 	c.mu.Unlock()
 	claim, claimed, err := c.fakeIndexCatalog.ClaimVectorIndexBuild(ctx, space, source, owner, at, lease)
@@ -834,7 +831,7 @@ func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, sp
 	return claim, claimed, err
 }
 
-func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, _ time.Time) error {
+func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim processingstore.VectorIndexBuildClaim, _ time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.abandonErr != nil {
@@ -852,7 +849,7 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture, space := newIndexCatalogFixture(t)
 		outage := errors.New("synthetic index storage outage")
-		fixture.publishErr, fixture.abandonErr = store.ErrVectorIndexSourceStale, outage
+		fixture.publishErr, fixture.abandonErr = processingstore.ErrVectorIndexSourceStale, outage
 		catalog := &retryAbandonIndexCatalog{fakeIndexCatalog: fixture}
 		worker := newIndexWorkerForTest(t, fixture)
 		worker.catalog = catalog
@@ -890,7 +887,7 @@ func TestIndexWorkerRestoreSkipsUnsupportedDimensionsAndFailsOnCorruption(t *tes
 	ctx := t.Context()
 	catalog, okSpace, wideSpace, _ := newTwoSpaceCatalog(t)
 	catalog.prepareErrBySpace = map[string]error{
-		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", store.ErrVectorIndexSpaceUnsupported),
+		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", processingstore.ErrVectorIndexSpaceUnsupported),
 	}
 	worker := newIndexWorkerForTest(t, catalog)
 
@@ -913,7 +910,7 @@ func TestIndexWorkerScanDoesNotChurnUnsupportedSpace(t *testing.T) {
 	ctx := t.Context()
 	catalog, okSpace, wideSpace, _ := newTwoSpaceCatalog(t)
 	catalog.prepareErrBySpace = map[string]error{
-		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", store.ErrVectorIndexSpaceUnsupported),
+		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", processingstore.ErrVectorIndexSpaceUnsupported),
 	}
 	worker := newIndexWorkerForTest(t, catalog)
 
@@ -942,18 +939,17 @@ func TestIndexWorkerTransientUnavailableReadRetriesInPlaceWithoutReplacingGenera
 	}
 
 	// Publish the initial generation holding firstMember.
-	initial, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	initial := mustRebuild(t, worker, space)
 	require.Equal(t, 1, catalog.readCalls)
 
 	// Add a second member whose payload read transiently fails once.
 	secondMember := catalog.addMember(t, space, "second-embedding-set", [][]float64{{0, 1}, {1, 0}})
-	catalog.setMembers(space, "source-manifest-v2", []store.VectorIndexMember{firstMember, secondMember})
+	catalog.setMembers(space, "source-manifest-v2", []processingstore.VectorIndexMember{firstMember, secondMember})
 	catalog.readErrs = map[string]error{
 		secondMember.PayloadBlobHash: fmt.Errorf("temporary storage outage: %w", packstore.ErrStoreUnavailable),
 	}
 
-	err = worker.scan(ctx)
+	err := worker.scan(ctx)
 	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
 	assert.Equal(t, []bool{false, false}, catalog.prepared,
 		"transient unavailable read must not trigger a replacement generation rebuild")
@@ -985,8 +981,7 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 	worker := newIndexWorkerForTest(t, catalog)
 
 	// Publish the initial healthy generation.
-	initial, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	initial := mustRebuild(t, worker, space)
 	require.Equal(t, 1, catalog.readCalls)
 	require.Zero(t, catalog.intactChecks)
 
@@ -1000,13 +995,13 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 	// vectors via VectorIndexGenerationIntact.
 	firstMember := catalog.sources[space].Members[0]
 	secondMember := catalog.addMember(t, space, "incremental-member", [][]float64{{0, 1}})
-	catalog.setMembers(space, "source-manifest-add", []store.VectorIndexMember{firstMember, secondMember})
+	catalog.setMembers(space, "source-manifest-add", []processingstore.VectorIndexMember{firstMember, secondMember})
 	require.NoError(t, worker.scan(ctx))
 	assert.Zero(t, catalog.intactChecks, "routine refresh adding one document must not scan all indexed vectors")
 	assert.Equal(t, initial.ID, catalog.active[space].ID, "routine refresh must update in place")
 	assert.Equal(t, 2, catalog.readCalls, "routine refresh must read only the added vector set")
 
-	catalog.setMembers(space, "source-manifest-remove", []store.VectorIndexMember{firstMember})
+	catalog.setMembers(space, "source-manifest-remove", []processingstore.VectorIndexMember{firstMember})
 	synced, err := worker.sync(ctx, space)
 	require.NoError(t, err)
 	assert.Zero(t, catalog.intactChecks, "synchronous update removing one document must not scan all indexed vectors")
@@ -1015,16 +1010,14 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 
 	// Mark the published generation damaged while leaving membership unchanged.
 	catalog.damaged[initial.ID] = true
-	recovered, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	recovered := mustRebuild(t, worker, space)
 	assert.Equal(t, 1, catalog.intactChecks)
 	assert.NotEqual(t, initial.ID, recovered.ID, "explicit Rebuild must replace a damaged generation even when membership is unchanged")
 	assert.Equal(t, []bool{false, false, false, true}, catalog.prepared, "damaged generation recovery must request a fresh replacement generation")
 	assert.Equal(t, 3, catalog.readCalls, "recovery must reread retained canonical vectors")
 
 	// A healthy explicit Rebuild still short-circuits without rebuilding.
-	same, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	same := mustRebuild(t, worker, space)
 	assert.Equal(t, recovered.ID, same.ID)
 	assert.Equal(t, 3, catalog.readCalls, "healthy explicit Rebuild must not reread retained vectors")
 

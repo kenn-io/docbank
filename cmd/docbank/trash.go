@@ -2,13 +2,13 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var trashListJSON bool
@@ -48,17 +48,15 @@ var trashListCmd = &cobra.Command{
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "trash is empty")
 			return nil
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "SELECTOR\tTRASHED AT\tNAME")
+		rows := [][]string{{"SELECTOR", "TRASHED AT", "NAME"}}
 		for _, n := range roots.Items {
 			trashedAt, err := formatHumanTimestamp(n.TrashedAt)
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-				formatNodeSelector(n.ID), trashedAt, n.Name)
+			rows = append(rows, []string{formatNodeSelector(n.ID), trashedAt, displayName(n.Name)})
 		}
-		return w.Flush()
+		return termtext.WriteTable(cmd.OutOrStdout(), rows)
 	},
 }
 
@@ -78,14 +76,18 @@ they are unreachable and an explicit gc run removes their authority; packed
 space then requires repack.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if _, err := api.ParseAge(trashOlderThan); err != nil {
+		var olderThan *string
+		if cmd.Flags().Changed("older-than") {
+			olderThan = new(trashOlderThan)
+		}
+		if _, err := api.ParseOptionalAge(olderThan); err != nil {
 			return usageError(err)
 		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
 			return err
 		}
-		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(trashOlderThan), Run: new(trashRun)}})
+		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: olderThan, Run: new(trashRun)}})
 
 		if err != nil {
 			return err
@@ -96,7 +98,10 @@ space then requires repack.`,
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d trashed root(s) eligible for permanent deletion\n",
 			rep.CandidateRoots)
 		if rep.RetainedRoots > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "retained %d trashed root(s) referenced by email publications or photo checkouts\n", rep.RetainedRoots)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"retained %d trashed root(s) still needed by recordings, imported packages, email records, photo checkouts, or exports\n"+
+					"recordings and imported packages cannot be deleted; exported documents can be, about 10 minutes after `docbank export release`\n",
+				rep.RetainedRoots)
 		}
 		if rep.HeldRoots > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),

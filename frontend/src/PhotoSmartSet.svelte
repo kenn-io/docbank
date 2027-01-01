@@ -1,9 +1,10 @@
 <script lang="ts">
   import PhotoSearchStatus from "./PhotoSearchStatus.svelte";
   import { onMount, onDestroy, tick, untrack } from "svelte";
-  import { Button, Modal, TextInput } from "@kenn-io/kit-ui";
+  import { Button, Modal, TextInput, draftKey } from "@kenn-io/kit-ui";
   import type { Photos } from "./photos.svelte.js";
   import type { PhotoAlbums } from "./photoAlbums.svelte.js";
+  import { clearSavedName, nameDrafts } from "./nameDrafts.js";
   import PhotoAlbumPending from "./PhotoAlbumPending.svelte";
   import { canonicalQuery } from "./query.js";
   import { createSavedQuery, subscribeSavedQueries } from "./savedQueries.js";
@@ -17,6 +18,8 @@
   }: { photos: Photos; albums: PhotoAlbums; onnavigate: (path: string) => void } = $props();
   let dialog = $state<"smart" | "album">();
   let name = $state("");
+  // The search or smart set the name was typed for, so another one starts without it.
+  let nameKey = "";
   let busy = $state(false);
   let error = $state("");
   const frozen = $derived(photos.frozen);
@@ -58,6 +61,15 @@
   });
   onDestroy(() => controller.abort());
 
+  function open(kind: "smart" | "album") {
+    nameKey =
+      kind === "smart"
+        ? draftKey("search", identity)
+        : draftKey("frozen", saved?.id ?? "", identity);
+    name = nameDrafts.get(nameKey) ?? (kind === "album" ? (saved?.name ?? "") : "");
+    dialog = kind;
+  }
+
   async function save() {
     if (busy || !name.trim()) return;
     if (dialog === "album" && albums.rejectBusy()) {
@@ -65,6 +77,8 @@
       return;
     }
     const signal = controller.signal;
+    const savingKey = nameKey;
+    const submitted = name;
     busy = true;
     error = "";
     try {
@@ -74,6 +88,7 @@
           kind: "query",
           payload: query,
         });
+        clearSavedName(savingKey, submitted);
         if (signal.aborted) return;
         photos.rememberSmartSet(result);
         photos.clearFrozen();
@@ -83,6 +98,7 @@
           snapshot_id: frozen.snapshot.snapshot_id,
           member_hash: frozen.snapshot.member_hash,
         });
+        if (result) clearSavedName(savingKey, submitted);
         if (signal.aborted) return;
         if (result) {
           photos.clearFrozen();
@@ -197,55 +213,53 @@
     <PhotoSearchStatus status={frozen.snapshot} total={frozen.run.total} />
     <div class="frozen-summary" role="status">
       <strong>Frozen results</strong>
-      <span
-        >{frozen.run.total.toLocaleString()}
-        {frozen.run.total === 1 ? "photo" : "photos"} · Expires {new Date(
-          frozen.run.expires_at,
-        ).toLocaleTimeString()}</span
-      >
+      <span>
+        {frozen.run.total.toLocaleString()}
+        {frozen.run.total === 1 ? "photo" : "photos"} · Expires
+        {new Date(frozen.run.expires_at).toLocaleTimeString()}
+      </span>
     </div>
-    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-      >{busy ? "Freezing…" : "Freeze again"}</Button
-    >
-    <Button
-      size="sm"
-      tone="info"
-      disabled={busy || albums.busy}
-      onclick={() => {
-        name = saved?.name ?? "";
-        dialog = "album";
-      }}>Save as album</Button
-    >
-    <Button size="sm" disabled={busy || albums.busy} onclick={() => photos.clearFrozen()}
-      >Discard</Button
-    >
+    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+      {busy ? "Freezing…" : "Freeze again"}
+    </Button>
+    <Button size="sm" tone="info" disabled={busy || albums.busy} onclick={() => open("album")}>
+      Save as album
+    </Button>
+    <Button size="sm" disabled={busy || albums.busy} onclick={() => photos.clearFrozen()}>
+      Discard
+    </Button>
   {:else if photos.frozenExpired && !dialog}
     <span role="alert">Frozen results expired.</span>
-    {#if saved}<Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-        >Refresh results</Button
-      >{/if}
+    {#if saved}
+      <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+        Refresh results
+      </Button>
+    {/if}
   {:else if saved}
     <span class="smart-set-summary">
       <strong class="smart-set-name">{saved.name}</strong>
       <span class="smart-set-kind">Smart set</span>
     </span>
-    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-      >{busy ? "Freezing…" : "Freeze results"}</Button
-    >
+    <Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}>
+      {busy ? "Freezing…" : "Freeze results"}
+    </Button>
   {:else}
-    {#if photos.smartSet}<span class="smart-set-name" title={`Changes from ${photos.smartSet.name}`}
-        >Changes from {photos.smartSet.name}</span
-      >{/if}
+    {#if photos.smartSet}
+      <span class="smart-set-name" title={`Changes from ${photos.smartSet.name}`}>
+        Changes from {photos.smartSet.name}
+      </span>
+    {/if}
     <Button
       size="sm"
       tone="info"
       disabled={busy || photos.blocking}
       onclick={() => {
-        name = "";
         error = "";
-        dialog = "smart";
-      }}>{photos.smartSet ? "Save as new search" : "Save search"}</Button
+        open("smart");
+      }}
     >
+      {photos.smartSet ? "Save as new search" : "Save search"}
+    </Button>
   {/if}
   {#if error && !dialog}<p class="smart-error" role="alert">{error}</p>{/if}
 </div>
@@ -262,30 +276,40 @@
         void save();
       }}
     >
-      <TextInput ariaLabel={dialog === "smart" ? "Search name" : "Album name"} bind:value={name} />
+      <TextInput
+        ariaLabel={dialog === "smart" ? "Search name" : "Album name"}
+        bind:value={name}
+        oninput={(value) => nameDrafts.set(nameKey, value)}
+      />
       {#if error}<p role="alert">{error}</p>{/if}
-      {#if dialog === "album" && photos.frozenExpired}<p role="alert">
-          Frozen results expired. Refresh results to save this album.
-        </p>{/if}
-      {#if dialog === "album" && !frozen}<Button
-          disabled={busy || !saved}
-          onclick={() => void freeze()}
-          >{photos.frozenExpired ? "Refresh results" : "Freeze again"}</Button
-        >{/if}
-      {#if dialog === "album"}<PhotoAlbumPending
+      {#if dialog === "album" && photos.frozenExpired}
+        <p role="alert">Frozen results expired. Refresh results to save this album.</p>
+      {/if}
+      {#if dialog === "album" && !frozen}
+        <Button disabled={busy || !saved} onclick={() => void freeze()}>
+          {photos.frozenExpired ? "Refresh results" : "Freeze again"}
+        </Button>
+      {/if}
+      {#if dialog === "album"}
+        <PhotoAlbumPending
           {albums}
           onnavigate={(path) => {
             dialog = undefined;
             onnavigate(path);
           }}
-        />{/if}
+        />
+      {/if}
       <div class="modal-actions">
         <Button disabled={busy} onclick={() => (dialog = undefined)}>Cancel</Button><Button
           type="submit"
-          disabled={busy ||
+          disabled={
+            busy ||
             !name.trim() ||
-            (dialog === "album" && (!frozen || albums.busy || !!albums.unconfirmed))}>Save</Button
+            (dialog === "album" && (!frozen || albums.busy || !!albums.unconfirmed))
+          }
         >
+          Save
+        </Button>
       </div>
     </form>
   </Modal>

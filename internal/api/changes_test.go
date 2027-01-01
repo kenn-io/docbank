@@ -116,9 +116,9 @@ func TestVaultChangesLaterPollFailure(t *testing.T) {
 		tx, err := db.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		_, err = tx.Exec(`INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES (3,'processed',?,1)`, node.ID)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES (3,'processed',?,1)`, node.ID)
 		require.NoError(t, err)
-		_, err = tx.Exec(`DELETE FROM vault_changes WHERE seq<=2`)
+		_, err = tx.ExecContext(t.Context(), `DELETE FROM vault_changes WHERE seq<=2`)
 		require.NoError(t, err)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/api/v1/changes?follow=true&after="+url.QueryEscape(cursor), nil)
 		require.NoError(t, err)
@@ -218,9 +218,7 @@ func TestVaultChangesCurrentCheckpoint(t *testing.T) {
 		ids = append(ids, node.ID)
 	}
 	response, body := get(t, ts, "/api/v1/changes?limit=0", nil)
-	require.Equal(t, http.StatusOK, response.StatusCode)
-	var checkpoint api.ChangeEvent
-	require.NoError(t, json.Unmarshal([]byte(body), &checkpoint))
+	checkpoint := decodeReply[api.ChangeEvent](t, http.StatusOK, response, body)
 	require.Equal(t, "result", checkpoint.Type)
 	require.NotEmpty(t, checkpoint.Cursor)
 	require.Nil(t, checkpoint.Change)

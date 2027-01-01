@@ -26,7 +26,7 @@ var labelsCmd = &cobra.Command{
 matches; use package show or bates show to inspect their package/allocation IDs.`,
 	GroupID: groupProductions,
 	Use:     "labels",
-	Short:   "Look up package-scoped received and assigned labels"}
+	Short:   "Look up received and assigned labels"}
 
 var labelsLookupCmd = &cobra.Command{
 	Example: `  docbank labels lookup ACME000001 --json`,
@@ -34,6 +34,9 @@ var labelsLookupCmd = &cobra.Command{
 	Short:   "Find every scoped match for an exact Bates label",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := rejectBlankFilters(cmd, "package", "label-set", "provenance"); err != nil {
+			return err
+		}
 		if labelLookupPackage != "" {
 			if _, err := uuid.Parse(labelLookupPackage); err != nil {
 				return usageError(errors.New("--package must be a UUID"))
@@ -68,8 +71,12 @@ var labelsLookupCmd = &cobra.Command{
 			return writeCLIJSON(cmd.OutOrStdout(), page)
 		}
 		for _, item := range page.Items {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\n",
-				strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID); err != nil {
+			pageRef := ""
+			if item.Provenance == "assigned" && item.PageNumber > 0 {
+				pageRef = fmt.Sprintf("\tpage %d\t%s", item.PageNumber, item.ContentVersionID)
+			}
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s%s\n",
+				strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID, pageRef); err != nil {
 				return fmt.Errorf("writing label matches: %w", err)
 			}
 		}

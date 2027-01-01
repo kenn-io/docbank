@@ -106,7 +106,7 @@ class MemoryJournal implements ActionJournalAccess {
 }
 
 function audit(id = vaultID): Response {
-  return new Response(JSON.stringify({ vault_id: id, unrelated: "discard" }), { status: 200 });
+  return Response.json({ vault_id: id, unrelated: "discard" });
 }
 function receipt(action: PersistedAction, index = 0): Promise<BatchTagReceipt> {
   return receiptFor(action.batches[index].request);
@@ -121,9 +121,7 @@ describe("recoverable action runner", () => {
     const load = vi.spyOn(journal, "load");
     let index = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-      input === "/api/v1/audit/status"
-        ? audit()
-        : new Response(JSON.stringify(await receipt(action, index++))),
+      input === "/api/v1/audit/status" ? audit() : Response.json(await receipt(action, index++)),
     );
     const completed = await runAction("session", journal, new AbortController().signal, () => {});
     expect(completed.state).toBe("complete");
@@ -144,7 +142,7 @@ describe("recoverable action runner", () => {
     const confirmed = await receipt(base, 1);
     const observed: BatchTagReceipt[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-      input === "/api/v1/audit/status" ? audit() : new Response(JSON.stringify(confirmed)),
+      input === "/api/v1/audit/status" ? audit() : Response.json(confirmed),
     );
     await runAction("session", journal, new AbortController().signal, (_action, receipt) => {
       if (receipt) observed.push(receipt);
@@ -163,7 +161,7 @@ describe("recoverable action runner", () => {
       const journal = new MemoryJournal(await persisted(1_001));
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
         if (input === "/api/v1/audit/status") return audit();
-        return new Response(JSON.stringify({ code, detail }), { status });
+        return Response.json({ code, detail }, { status });
       });
 
       await expect(
@@ -181,9 +179,7 @@ describe("recoverable action runner", () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (input) =>
-        input === "/api/v1/audit/status"
-          ? audit()
-          : new Response(JSON.stringify(await receipt(action))),
+        input === "/api/v1/audit/status" ? audit() : Response.json(await receipt(action)),
       );
     await expect(
       runAction("session", journal, new AbortController().signal, () => {}),
@@ -213,7 +209,7 @@ describe("recoverable action runner", () => {
       if (input === "/api/v1/audit/status") return audit();
       sent.push(String(init?.body));
       if (sent.length === 1) throw new TypeError("Synthetic response loss");
-      return new Response(JSON.stringify(await receipt(journal.action)), { status: 200 });
+      return Response.json(await receipt(journal.action));
     });
 
     await expect(
@@ -254,7 +250,7 @@ describe("recoverable action runner", () => {
       if (input === "/api/v1/audit/status") return audit();
       const index = networkCalls++;
       journal.action = { ...journal.action, state: "paused" };
-      return new Response(JSON.stringify(await receipt(journal.action, index)), { status: 200 });
+      return Response.json(await receipt(journal.action, index));
     });
     const result = await runAction(
       "fresh-session",
@@ -283,9 +279,7 @@ it("does not send a batch cancelled while its durable sending marker is being wr
   const fetch = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input) =>
-      input === "/api/v1/audit/status"
-        ? audit()
-        : new Response(JSON.stringify(await receipt(journal.action))),
+      input === "/api/v1/audit/status" ? audit() : Response.json(await receipt(journal.action)),
     );
   const controller = new AbortController();
   const run = runAction("session", journal, controller.signal, () => {});

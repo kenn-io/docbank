@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-10
+last_edited: 2026-12-31
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -22,7 +22,7 @@ canonical evidence is the validated text and source locations behind it.
 | Build or validate a canonical timed transcript artifact | `document/mediatranscript` |
 | Identify provider destinations and define retrieval policy | `document/embedding` |
 | Compare retrieval approaches | `document/embedding/eval` |
-| Use a provider-neutral OCR interface or local GLM-OCR with vLLM or llama.cpp | `document/ocr`, `document/glmocr` |
+| Use a provider-neutral OCR interface or local GLM-OCR with vLLM | `document/ocr`, `document/glmocr` |
 | Detect media formats and enforce input limits | `document/media` |
 | Stage exact bytes for an authorized provider upload | `document/upload` |
 | Bind outbound connections to a declared destination | `document/providerhttp` |
@@ -50,6 +50,7 @@ renditions; for the optional pinned local page runtime, see
 | Provider package | Where it runs | Contract and scope |
 |------------------|---------------|--------------------|
 | `document/pdftext` | In process | PDF text-layer pages and exact `no_text_layer` omissions |
+| `document/mhtml` | In process | Root page text from saved web archives and Confluence Word exports |
 | `document/epub` | In process | EPUB XHTML spine text and virtual usage |
 | [`document/plaintext`](https://github.com/kenn-io/docbank/tree/main/document/plaintext) | In process | UTF-8 text, including declared source, structured-text, CSV, and mail formats; one generic unit with degraded provenance |
 | [`document/suppliedtranscript`](https://github.com/kenn-io/docbank/tree/main/document/suppliedtranscript) | In process | Caller-held transcript text for bounded WAV, MP3, and M4A, plus supplied SubRip captions for WAV, MP3, M4A, and MP4 originals; captions produce timed segment units with supplied provenance |
@@ -114,8 +115,15 @@ as `pdftext.in-process-v1`. Construct it with
 In the daemon, select this provider with `docbank-pdftext-rendition/v1`; see
 [configuration](usage/configuration.md#local-pdf-text-rendition).
 
-Present units keep one-based page locations, and any omission makes the
-evidence partial. A page with zero native text-layer characters produces a
+Each page also gains the values of its filled text and choice fields, except
+password and hidden fields. A page with no text layer gains them only when it
+holds no image, so a scanned page under a form is still reported as omitted.
+Docbank also joins words hyphenated with U+2010 at a line end, joins evenly
+letter-spaced capitals, and restores the order of Arabic lam ligatures.
+
+Each page keeps its characters and line breaks. In the Markdown it sits in a
+code block. Present units keep one-based page locations, and any omission makes
+the evidence partial. A page with zero native text-layer characters produces a
 `no_text_layer` unit omission, while a page whose native characters extract to
 empty text or only whitespace and control characters records a
 `no_readable_text` omission. An entirely image-only PDF publishes its page
@@ -139,12 +147,50 @@ ordinary decoded streams, page counts, text, and result bytes remain bounded.
 You can set page limits from 1 through 100,000. Parser, limit, and cancellation
 errors fail the build, while omissions describe absent or unreadable text.
 Daemon processing authorizations expire after ten minutes, so a PDF can exceed
-its processing time budget within the configured page limit. For each page, the
-provider opens a seekable view of the verified source in a fresh runtime with a
-512 MiB WASM memory cap, a 60-second execution deadline, and the existing
-process RSS watchdog. Waiting for the shared engine uses the job context and
-authorization expiry, and each completed page releases the engine so a waiting
-redaction job can acquire it.
+its processing time budget within the configured page limit. Consecutive pages
+reuse one engine and open document, with a 512 MiB WASM memory cap, a 60-second
+execution deadline per page, and the existing process RSS watchdog. Waiting for
+the shared engine uses the job context and authorization expiry. The provider
+releases the engine after about a second, or after the page in progress if that
+takes longer, so a waiting redaction job can acquire it.
+
+## Extract saved web pages locally
+
+Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
+`document/mhtml` to read a saved web page (`.mhtml` or `.mht`). Confluence
+**Export to Word** files also work when the `.doc` contains a
+`multipart/related` web archive. Binary Word documents and email use separate
+formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
+
+Choose the MHTML profile to decode the page, including files previously
+stored as text, mail, or Word documents.
+Processing leaves the original file and stored media type unchanged.
+
+The provider returns one section from the HTML or XHTML part named by
+`start`, or the first HTML or XHTML part when `start` is absent. It reads
+static body text, including text inside forms and saved shadow roots
+(`<template shadowmode="open">` or `<template shadowmode="closed">`).
+It skips other templates, controls, scripts, styles, frames, and elements
+marked `hidden`. It never runs code or loads resources. CSS layout and
+visibility rules do not apply.
+
+The reader counts up from nonnegative list starts and item values. It ignores
+negative numbers and the `reversed` attribute.
+Inside table cells, it keeps the list text without the numbers.
+
+Set the archive size limit from 1 byte through 100 MiB. The decoded page can
+be up to 16 MiB or the archive limit, whichever is lower. The reader follows
+up to eight levels of MIME nesting and skips images and other resources.
+Text limits count the lines and characters in the extracted page. A missing
+or undecodable page, a page without readable text, a broken MIME structure,
+or an exceeded limit prevents extraction.
+
+The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
+total. Marking an inline formatting element such as `<a>`, `<b>` or `<font>` as
+`hidden` lowers this limit: one such element name leaves room for at most about
+149,000 tags and text runs, and each additional name lowers it further.
+HTML nesting is limited to 512 levels and XHTML nesting to 64.
+The XHTML reader allows up to 262,144 attributes per element.
 
 ## Extract EPUB locally
 
@@ -159,9 +205,10 @@ binds both limits to its policy identity.
 
 To use the provider with an embedded vault, pass it through
 `ProcessingProfileConfig.RenditionProvider` along with its processing profile.
-In the daemon, select it with the `docbank-epub-rendition/v1` adapter and set
-`max_document_bytes` and `max_units` to match the limits you used to construct
-the descriptor. Use the public planning and consent flow before processing.
+In the daemon, select it with the `docbank-epub-rendition/v1` adapter; to set
+the limits and find the descriptor fingerprint, see
+[configuration](usage/configuration.md#local-epub-rendition). Use the public
+planning and consent flow before processing.
 Filename disclosure follows the profile's `disclose_filename` setting, and
 extraction works with the filename disclosed or withheld.
 
@@ -204,6 +251,11 @@ text spans for keyword search, while embedding chunks are built separately with
 the selected model's tokenizer. Call `MarshalNormalizedEvidenceV1` to produce
 the canonical retained evidence bytes and checksum.
 
+`BuildRenditionV1` reads a unit's evidence text as Markdown. For plain text, set
+`Text` to `document.LiteralMarkdown(text)`. Every character and line break is
+then kept, and the unit's text and lexical segments hold the plain text. Audio
+and video evidence is a transcript and is always read as plain text.
+
 For the owning contracts, see
 [evidence](https://github.com/kenn-io/docbank/blob/main/document/evidence.go),
 [evidence validation and normalization](https://github.com/kenn-io/docbank/blob/main/document/evidence_codec.go),
@@ -213,9 +265,10 @@ and [renditions](https://github.com/kenn-io/docbank/blob/main/document/rendition
 
 If you only need text normalization for ordered source units such as pages, use
 `document.NormalizeDocument`. It turns those units into consistent text and
-returns heading paths, chunks, checksums, and source spans that locate each
-result in the original input. The same input and policy always produce the same
-result.
+returns heading paths, chunks, checksums, and spans. Each chunk's span names a
+unit (`UnitIndex`) and a character range in that unit's normalized `Text`, not
+in your input. `CharStart` and `CharEnd` count Unicode characters, and `CharEnd`
+is exclusive. The same input and policy always produce the same result.
 
 ```go
 policy, err := document.NewNormalizePolicy(2_000_000)
@@ -307,28 +360,31 @@ preserves the v1 WAV/MP3 consent boundary. See
 for service and decoder requirements. Gemini audio qualification remains
 limited to WAV and MP3.
 
-The opt-in Docling ASR v3 contract adds `video/mp4` with `.mp4`. Its sealed
-`video_audio_track` inspection policy streams the original, proves exactly
-one qualified AAC/ALAC sound track (movies with more than one sound track are
-refused) and local sound-sample ranges, and admits non-visual metadata and
-timecode tracks. It keeps the 16 MiB movie-metadata bound and 1 GiB source
-ceiling while avoiding the visual 20 MiB and 10,000-frame limits. It rejects
-fragmented containers, videos without qualified sound, and sound tracks whose
-edit list would shift transcript times: an empty edit, several edits, or a
-media start beyond ordinary AAC encoder priming. The flag is omitted from
-existing policies, preserving their bytes and checksums; supplied captions keep
-visual inspection. Provider-host FFmpeg demuxes the audio. Timed text becomes
-video-family transcript evidence; embedded frame images remain subject to the
-existing response bound.
+The opt-in Docling ASR v3 contract adds support for `video/mp4` files with a
+`.mp4` extension. Its sealed `video_audio_track` inspection policy streams the
+original file to verify that it has exactly one qualified AAC/ALAC sound track
+(refusing movies with more than one sound track) and local sound-sample ranges,
+while admitting non-visual metadata and timecode tracks. It keeps the 16 MiB
+movie-metadata bound and 1 GiB source ceiling while avoiding the visual 20 MiB
+and 10,000-frame limits. It rejects fragmented containers, videos without
+qualified sound, and sound tracks whose edit list would shift transcript times:
+an empty edit, several edits, or a media start beyond ordinary AAC encoder
+priming.
+
+Existing inspection policies omit the `video_audio_track` flag, preserving
+their bytes and checksums, and supplied captions keep visual inspection. On the
+provider host, FFmpeg demuxes the audio. Timed text becomes video-family
+transcript evidence, and embedded frame images remain subject to the existing
+response bound.
 
 The v4 contract adds a separate sealed `quicktime_audio_track` policy for
-`video/quicktime` whose provider filename ends in `.mov`, which is
-`document.mov` when the name is withheld. It requires the QuickTime
-major brand, a picture track, qualified AAC configuration, local sound
-ranges, and one-frame AAC packet timing. It applies the same sound-timeline
-refusal as v3. The provider receives the original bytes after v4 consent and
-returns timed video transcript evidence. Supplied captions and existing ASR
-profiles keep their prior inspection policies.
+`video/quicktime` files whose provider filename ends in `.mov` (`document.mov`
+when the name is withheld). It requires the QuickTime major brand, a picture
+track, qualified AAC configuration, local sound ranges, and one-frame AAC
+packet timing, and it applies the same sound-timeline refusal as v3. After v4
+consent, the provider receives the original bytes and returns timed video
+transcript evidence. Supplied captions and existing ASR profiles keep their
+prior inspection policies.
 
 When the source supplies segment timing, use `document/mediatranscript`. Its
 `media-transcript/v1` artifact retains ordered text, start and end
@@ -342,10 +398,12 @@ keeps the supplied form free of invented values.
 
 ### Supplied caption timing limits
 
-If any cue ends after the recording's measured duration, even by one
-millisecond, the `supplied-captions` profile rejects the entire caption file.
-It preserves the supplied times without rounding, clipping, or adding a
-tolerance. Check that the captions match that recording before you import them.
+When a cue starts before the recording ends but finishes after it, the
+`supplied-captions` profile ends that cue at the recording's measured duration
+in the transcript. All other cue times stay as supplied, and the imported
+caption file is unchanged. If any cue starts at or after the end of the
+recording, the profile rejects the entire caption file. Check that the captions
+match that recording before you import them.
 
 ## Run Mistral OCR safely
 
@@ -899,20 +957,21 @@ if err != nil {
 ```
 
 The DOCX, DOC, ODT, and RTF profiles emit FODT, PPT emits FODP, and XLS, ODS,
-and XLSX emit FODS. Normalization strips unsafe external and active constructs
-where LibreOffice can remove them, and the normalized scan rejects any such
-constructs that survive. It rejects every `xml:base` attribute, so local
-fragment links cannot inherit an external base URI. Local formulas, internal
-fragment links, and embedded raster images remain valid. The scanner rejects
-ordinary hyperlinks to external sites or relative files if they survive
-normalization. It also rejects embedded OLE objects, plugins, applets, and
-nested documents. The scanner admits two LibreOffice metadata forms: an empty Basic
-script container whose library list is empty or contains only the Standard
-embedded-library marker, and presentation layout placeholders for all ODF
-object types. Local spreadsheet filter and sort ranges are also admitted. The
-scanner still rejects script code, event handlers, external or relative links,
-DDE, external formulas, database sources, charts, OLE, plugins, embedded
-documents, and other active objects. The render policy limits normalized bytes,
+and XLSX emit FODS. Ordinary web and email links on text or shapes can pass
+when they require a click. Local formulas, fragment links, and embedded
+raster images remain valid.
+
+If `errors.Is(err, renderpdf.ErrOfficeExternalReference)` is true, ask the
+user whether to convert this file with its linked images or hyperlinks.
+After approval, call `policy.WithOfficeExternalReferences(source.SHA256)`
+and retry `Convert` with the returned policy and a fresh source reader.
+The exception applies only to those exact bytes. The sandbox still blocks
+network access, so linked images may be missing from the PDF.
+
+The scanner rejects XML Base, scripts, event handlers, DDE, external
+formulas, database sources, charts, OLE, plugins, and nested documents.
+It accepts empty Basic script metadata, presentation layout placeholders,
+and local spreadsheet filter and sort ranges. The render policy limits normalized bytes,
 PDF bytes, work bytes, XML depth and elements, and generated PDF pages.
 `MaxPages` sets the limit for generated PDF pages.
 
@@ -952,49 +1011,15 @@ transport. You can use `document/embedding` without a database or provider
 client, and you can use `document/media` alone to record image dimensions at
 ingest without any provider.
 
-## Run GLM-OCR with llama.cpp
+## Read a single image on a laptop or small GPU
 
-For single images on a small GPU, Apple Silicon, or a CPU, use `document/glmocr` with llama.cpp. The `deploy/glmocr` service also handles PDF layout but needs a larger NVIDIA GPU.
+For a PNG or JPEG, use [Kit’s `embedclient.ReadImage`](https://pkg.go.dev/go.kenn.io/kit/embedclient#ReadImage) from Kit v0.75.0 or later.
+First, call [`embedlocal.Install`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Install) with `Model: embedlocal.OCRModel`, the `DataDir` from `embedlocal.DefaultDir()`, and a `Confirm` callback that approves the download.
+Then pass the returned `DataDir` and `Executable` with the same `Model` to [`embedlocal.Endpoint`](https://pkg.go.dev/go.kenn.io/kit/embedlocal#Endpoint), which starts the local GLM-OCR server if it isn't running.
+See [Kit's install guide](https://github.com/kenn-io/kit/blob/v0.75.0/docs/kennembed.md#reading-an-image) for download size and image limits.
 
-Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-OCR-GGUF at revision 65a42de](https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578). Verify the files with `sha256sum GLM-OCR-Q8_0.gguf mmproj-GLM-OCR-Q8_0.gguf` on Linux or `shasum -a 256 GLM-OCR-Q8_0.gguf mmproj-GLM-OCR-Q8_0.gguf` on macOS. The output should match:
+Pass the returned `/v1` URL and the image bytes to `embedclient.ReadImage(ctx, baseURL, image)`.
+Convert WebP images to PNG or JPEG first.
 
-```text
-45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1  GLM-OCR-Q8_0.gguf
-9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f  mmproj-GLM-OCR-Q8_0.gguf
-```
-
-For WebP images, install FFmpeg and ensure both `ffmpeg` and `ffprobe` are on the server's `PATH`. llama-server b13435 needs them to decode WebP.
-
-Start llama-server build b13435 or later, using `-ngl 0` for CPU or `-ngl 99` for GPU:
-
-```sh
-llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --alias ggml-org/GLM-OCR-GGUF --host 127.0.0.1 --port 30006 -np 1 -ngl 99
-```
-
-In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image. When a dense image exceeds the output token limit, the client returns an error rather than partial text.
-
-Inside a function that has a `context.Context` named `ctx`, create a source from an image and process it. This example uses `bytes`, `crypto/sha256`, `encoding/hex`, `io`, and `os`, along with `document`, `document/glmocr`, and `document/ocr` from Docbank.
-
-```go
-content, err := os.ReadFile("image.png")
-if err != nil { return err }
-digest := sha256.Sum256(content)
-source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(content)), "image/png", int64(len(content)), hex.EncodeToString(digest[:]))
-if err != nil { return err }
-normalize, err := document.NewNormalizePolicy(1_000_000)
-if err != nil { return err }
-policy, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{
-    MaxDocumentBytes: glmocr.MaxDocumentBytes,
-    MaxResponseBytes: glmocr.MaxResponseBytes,
-    NormalizePolicy: normalize,
-})
-if err != nil { return err }
-client, err := glmocr.NewLlamaClient(policy, glmocr.ClientConfig{})
-if err != nil { return err }
-if err := client.Health(ctx); err != nil { return err }
-result, err := client.Process(ctx, source)
-if err != nil { return err }
-_ = result // Use result.Document.Units for normalized text.
-```
-
-`Health` checks the model name, shape, and image support reported by the server. It cannot verify either file's digest. The checksum step establishes the revision recorded in the processor identity; using different files makes that revision incorrect. Switching between llama.cpp and the vLLM service changes the processor identity.
+For PDF page layout, use Docbank’s `document/glmocr` client with the [vLLM service](https://github.com/kenn-io/docbank/tree/main/deploy/glmocr).
+The service requires a larger NVIDIA GPU.

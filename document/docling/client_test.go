@@ -12,9 +12,11 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/providerhttp"
 )
 
 //go:embed testdata/docling-pages.json
@@ -61,16 +64,6 @@ func (upload *testUpload) Close() error {
 }
 func (upload *testUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
 
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("missing test secret")
-	}
-	return value, nil
-}
-
 func TestClientRendersDoclingPagesAndRequestsBothFormats(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", []byte("synthetic PDF bytes"))
@@ -94,9 +87,8 @@ func TestClientRendersDoclingPagesAndRequestsBothFormats(t *testing.T) {
 			}
 		}))
 
-		client := newClient(t, origin, fixture.descriptor, testSecrets{"docling-api": "synthetic-secret"}, httpClient)
-		result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-		require.NoError(t, err)
+		client := newClient(t, origin, fixture.descriptor, mediatest.Secrets{"docling-api": "synthetic-secret"}, httpClient)
+		result := mustRender(t, client, fixture.upload(), fixture.authorization)
 		require.Len(t, result.Evidence.Units, 2)
 		assert.Equal(t, document.EvidenceComplete, result.Evidence.Completeness)
 		assert.Equal(t, document.EvidenceUnitPage, result.Evidence.UnitKind)
@@ -113,29 +105,37 @@ func TestClientRendersDoclingPagesAndRequestsBothFormats(t *testing.T) {
 	})
 }
 
-func TestClientAcceptsProviderFilenameWhenDisclosureIsWithheld(t *testing.T) {
-	fixture := newFixture(t, "pdf", "application/pdf", "private-report.pdf", []byte("synthetic PDF bytes"))
-	fixture.authorization.DiscloseFilename = false
-	redactedMetadata := fixture.metadata
-	redactedMetadata.Filename = "document.pdf"
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case convertPath:
-			assertDoclingSubmission(t, request, redactedMetadata, fixture.source, []string{"md", "json"}, nil)
-			writeJSON(t, response, doclingTask("redacted", "success"))
-		case resultPath + "redacted":
-			writeJSON(t, response, doclingResultResponse("provider-generated.pdf", "# report\n", []any{
-				map[string]any{"text": "page", "prov": []any{map[string]any{"page_no": 1}}},
+// Docling picks its parser from the upload's file ending, so a withheld name
+// takes one from its media type. The result may carry the provider's own name.
+func TestClientWithholdsFilename(t *testing.T) {
+	for _, tc := range []struct{ family, mediaType, filename, want string }{
+		{"pdf", "application/pdf", "private-report.pdf", "document.pdf"},
+		{"text", "text/markdown", "", "document.md"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			fixture := newFixture(t, tc.family, tc.mediaType, tc.filename, []byte("synthetic bytes"))
+			fixture.authorization.DiscloseFilename = false
+			redactedMetadata := fixture.metadata
+			redactedMetadata.Filename = tc.want
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case convertPath:
+					assertDoclingSubmission(t, request, redactedMetadata, fixture.source, []string{"md", "json"}, nil)
+					writeJSON(t, response, doclingTask("redacted", "success"))
+				case resultPath + "redacted":
+					writeJSON(t, response, doclingResultResponse("provider-generated.pdf", "# report\n", []any{
+						map[string]any{"text": "page", "prov": []any{map[string]any{"page_no": 1}}},
+					}))
+				default:
+					http.NotFound(response, request)
+				}
 			}))
-		default:
-			http.NotFound(response, request)
-		}
-	}))
-	t.Cleanup(server.Close)
+			t.Cleanup(server.Close)
 
-	client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-	require.NoError(t, err)
+			client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
+			mustRender(t, client, fixture.upload(), fixture.authorization)
+		})
+	}
 }
 
 func TestClientRejectsMultipartFilenameNewlinesBeforeSubmission(t *testing.T) {
@@ -195,8 +195,7 @@ func TestClientOmitsUnauthorizedProviderMarkdown(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-			result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-			require.NoError(t, err)
+			result := mustRender(t, client, fixture.upload(), fixture.authorization)
 			assert.Empty(t, result.ProviderMarkdown)
 		})
 	}
@@ -245,6 +244,7 @@ func TestMapEvidenceUsesContiguousPageRegistryAndNeverDropsText(t *testing.T) {
 		{name: "page gap", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "3": map[string]any{}}, "texts": []any{}}},
 		{name: "aliased page", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "01": map[string]any{}}, "texts": []any{}}},
 		{name: "unlocated text", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}}, "texts": []any{map[string]any{"text": "one"}}}},
+		{name: "unlocated checkbox", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "2": map[string]any{}}, "texts": []any{map[string]any{"text": "one", "prov": []any{map[string]any{"page_no": 1}}}, map[string]any{"label": "checkbox_selected", "text": ""}}}},
 		{name: "cross page provenance", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}, "2": map[string]any{}}, "texts": []any{map[string]any{"text": "one", "prov": []any{map[string]any{"page_no": 1}, map[string]any{"page_no": 2}}}}}},
 		{name: "v2 drift", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "2.0.0", "pages": map[string]any{"1": map[string]any{}}, "texts": []any{}}},
 		{name: "unknown top-level field", want: false, raw: map[string]any{"schema_name": "DoclingDocument", "version": "1.7.0", "pages": map[string]any{"1": map[string]any{}}, "texts": []any{}, "future_content": []any{map[string]any{"text": "not mapped"}}}},
@@ -258,6 +258,51 @@ func TestMapEvidenceUsesContiguousPageRegistryAndNeverDropsText(t *testing.T) {
 				require.Len(t, evidence.Units, 2)
 				assert.Empty(t, evidence.Units[1].Text)
 			}
+		})
+	}
+}
+
+// Item shapes follow Docling's published DoclingDocument schema: label and
+// marker on a text, and a character span for each page in its provenance.
+func TestMapEvidenceKeepsDoclingTextAsWritten(t *testing.T) {
+	at := func(page, start, end int) map[string]any {
+		return map[string]any{"page_no": page, "charspan": []int{start, end}}
+	}
+	item := func(label, marker, text string, provenance ...any) map[string]any {
+		return map[string]any{"label": label, "marker": marker, "text": text, "prov": provenance}
+	}
+	for _, testCase := range []struct {
+		name  string
+		texts []any
+		want  []string
+	}{
+		{name: "angle brackets and a leading hash", want: []string{`order \<invoice\-1729\>\, if a\<b and c\>d`, `\# 4 pallets`},
+			texts: []any{item("text", "", "order <invoice-1729>, if a<b and c>d", at(1, 0, 37)), item("text", "", "# 4 pallets", at(2, 0, 11))}},
+		{name: "clause numbers but not bullet glyphs", want: []string{"8\\. Payment is due\n\nPets are allowed", `b\. Garden only`},
+			texts: []any{item("list_item", "8.", "Payment is due", at(1, 0, 14)), item("list_item", "•", "Pets are allowed", at(1, 0, 16)),
+				item("list_item", "b.", "Garden only", at(2, 0, 11))}},
+		{name: "checkbox states", want: []string{`\[x\] I accept`, "\\[ \\] Insurance\n\n\\[ \\]"},
+			texts: []any{item("checkbox_selected", "", "I accept", at(1, 0, 8)), item("checkbox_unselected", "", "Insurance", at(2, 0, 9)),
+				item("checkbox_unselected", "", "", at(2, 0, 0))}},
+		{name: "code keeps its lines", want: []string{"```text\na <- 1\n  b <- 2\n```", "after"},
+			texts: []any{item("code", "", "a <- 1\n  b <- 2", at(1, 0, 15)), item("text", "", "after", at(2, 0, 5))}},
+		{name: "paragraph across a page break", want: []string{"starts here and", `ends there\.`},
+			texts: []any{item("text", "", "starts here and ends there.", at(1, 0, 15), at(2, 16, 27))}},
+		{name: "paragraph without spaces across a page break", want: []string{"甲乙", "丙丁"},
+			texts: []any{item("text", "", "甲乙丙丁", at(1, 0, 2), at(2, 2, 4))}},
+		// Docling's spans count the hyphen that it removed from "example".
+		{name: "word hyphenated across a page break", want: []string{"an example", "of it"},
+			texts: []any{item("text", "", "an example of it", at(1, 0, 7), at(2, 8, 17))}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			content := rangeContent([]int64{1, 2})
+			content["texts"] = testCase.texts
+			raw, err := json.Marshal(content)
+			require.NoError(t, err)
+			evidence, _, usable := mapEvidence(raw, "pdf", 1, false)
+			require.True(t, usable)
+			require.Len(t, evidence.Units, 2)
+			assert.Equal(t, testCase.want, []string{evidence.Units[0].Text, evidence.Units[1].Text})
 		})
 	}
 }
@@ -306,12 +351,11 @@ func TestClientMapsDoclingTablesAndPicturesToPages(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-	require.NoError(t, err)
+	result := mustRender(t, client, fixture.upload(), fixture.authorization)
 	assert.Equal(t, document.EvidenceComplete, result.Evidence.Completeness)
 	assert.Empty(t, result.Evidence.Omissions)
 	require.Len(t, result.Evidence.Units, 4)
-	assert.Contains(t, result.Evidence.Units[0].Text, "Example Trading Co.")
+	assert.Contains(t, result.Evidence.Units[0].Text, `Example Trading Co\.`)
 	assert.Equal(t, int64(2), result.Evidence.Units[1].Locator.Start)
 	assert.Equal(t, int64(2), result.Evidence.Units[1].Locator.End)
 }
@@ -760,10 +804,56 @@ func TestClientClassifiesHTTPStatusByOperationBeforeContentType(t *testing.T) {
 	}
 }
 
+type offlineResolver struct{}
+
+func (offlineResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, &net.DNSError{Err: "lookup failed", IsTemporary: true}
+}
+
+func TestClientRetriesUnsentUpload(t *testing.T) {
+	transport, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
+		Scheme: "https", Host: "offline.invalid", Port: 443, ProxyMode: providerhttp.ProxyDisabled,
+		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, offlineResolver{})
+	require.NoError(t, err)
+	fixture := newFixture(t, "pdf", "application/pdf", "offline.pdf", []byte("synthetic PDF bytes"))
+	client := newClient(t, "https://offline.invalid", fixture.descriptor, nil, &http.Client{Transport: transport})
+	_, err = document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
+}
+
+func TestClientRetriesUnsentUploadWithDefaultTransport(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	fixture := newFixture(t, "pdf", "application/pdf", "offline.pdf", []byte("synthetic PDF bytes"))
+	client := newClient(t, server.URL, fixture.descriptor, nil, &http.Client{})
+	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
+}
+
+func TestClientTreatsLostUploadReplyAsAmbiguousSubmission(t *testing.T) {
+	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		_, err := io.Copy(io.Discard, request.Body)
+		assert.NoError(t, err)
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	client := newClient(t, server.URL, fixture.descriptor, nil, server.Client())
+	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorAmbiguousSubmission, failure.Code())
+}
+
 func TestClientTreatsFailedUploadTransportAsAmbiguousSubmission(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
 	var consumed atomic.Bool
-	client := newClient(t, "http://127.0.0.1", fixture.descriptor, nil, &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+	client := newClient(t, "http://127.0.0.1", fixture.descriptor, nil, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		_, err := io.Copy(io.Discard, request.Body)
 		require.NoError(t, err)
 		consumed.Store(true)
@@ -790,7 +880,7 @@ func TestClientTreatsInFlightSubmissionDeadlinesAsAmbiguous(t *testing.T) {
 			now := time.Now()
 			synctest.Test(t, func(t *testing.T) {
 				time.Sleep(time.Until(now))
-				client := newClient(t, "http://127.0.0.1", fixture.descriptor, nil, &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+				client := newClient(t, "http://127.0.0.1", fixture.descriptor, nil, &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 					_, err := io.Copy(io.Discard, request.Body)
 					require.NoError(t, err)
 					<-request.Context().Done()
@@ -938,8 +1028,7 @@ func TestClientRecoversKnownTaskWithoutResubmitting(t *testing.T) {
 					}
 				}))
 				client := newClient(t, origin, fixture.descriptor, nil, httpClient)
-				_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-				require.NoError(t, err)
+				mustRender(t, client, fixture.upload(), fixture.authorization)
 				assert.Equal(t, int64(1), submits.Load())
 				assert.Equal(t, int64(2), failures.Load())
 			})
@@ -1021,18 +1110,11 @@ func TestClientReceiptCountsEveryResponseBodyAndRequest(t *testing.T) {
 			}
 		}))
 		client := newClient(t, origin, fixture.descriptor, nil, httpClient)
-		result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-		require.NoError(t, err)
+		result := mustRender(t, client, fixture.upload(), fixture.authorization)
 		assert.Equal(t, int64(4), result.Receipt.Usage.Requests)
 		assert.Equal(t, int64(1), result.Receipt.Usage.Retries)
 		assert.Equal(t, outputBytes.Load(), result.Receipt.Usage.OutputBytes)
 	})
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
 }
 
 type readerFunc func([]byte) (int, error)
@@ -1078,7 +1160,7 @@ func inMemoryServer(t *testing.T, handler http.Handler) (string, *http.Client) {
 // handlerClient serves requests in memory, so a test can run in a synctest
 // bubble that a real listener would never let go idle.
 func handlerClient(handler http.Handler) *http.Client {
-	return &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+	return &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if request.Body != nil {
 			if _, err := io.Copy(io.Discard, request.Body); err != nil {
 				return nil, fmt.Errorf("draining synthetic request: %w", err)
@@ -1110,8 +1192,7 @@ func TestClientHandlesPartialSuccessAndSanitizesTerminalFailures(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-		result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-		require.NoError(t, err)
+		result := mustRender(t, client, fixture.upload(), fixture.authorization)
 		assert.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
 		assert.Contains(t, result.Receipt.Warnings, "partial_success")
 		require.NotEmpty(t, result.Evidence.Units[0].Omissions)
@@ -1131,8 +1212,7 @@ func TestClientHandlesPartialSuccessAndSanitizesTerminalFailures(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-		result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-		require.NoError(t, err)
+		result := mustRender(t, client, fixture.upload(), fixture.authorization)
 		assert.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
 		assert.Contains(t, result.Receipt.Warnings, "partial_success")
 		require.NotEmpty(t, result.Evidence.Units[0].Omissions)
@@ -1142,7 +1222,7 @@ func TestClientHandlesPartialSuccessAndSanitizesTerminalFailures(t *testing.T) {
 		want   document.RenditionErrorCode
 	}{
 		{status: "failure", want: document.RenditionErrorMalformedEvidence},
-		{status: "skipped", want: document.RenditionErrorPolicyRejected},
+		{status: "skipped", want: document.RenditionErrorUnsupportedInput},
 	} {
 		t.Run(testCase.status, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -1325,8 +1405,7 @@ func TestClientPreservesPartialPageEvidence(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-	require.NoError(t, err)
+	result := mustRender(t, client, fixture.upload(), fixture.authorization)
 	assert.Equal(t, document.EvidenceDegradedProvenance, result.Evidence.Completeness)
 	require.Len(t, result.Evidence.Omissions, 1)
 }
@@ -1369,8 +1448,7 @@ func TestClientFallsBackToDegradedMarkdownWhenStructuredTextIsBlank(t *testing.T
 	t.Cleanup(server.Close)
 
 	client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-	require.NoError(t, err)
+	result := mustRender(t, client, fixture.upload(), fixture.authorization)
 	assert.Equal(t, document.EvidenceDegradedProvenance, result.Evidence.Completeness)
 	assert.Equal(t, document.EvidenceUnitGeneric, result.Evidence.UnitKind)
 	assert.Equal(t, "# Table only\n", result.Evidence.Units[0].Text)
@@ -1476,8 +1554,7 @@ func TestClientClonesHTTPClientAndRefusesRedirects(t *testing.T) {
 func TestClientAcceptanceSyntheticUpload(t *testing.T) {
 	fixture := newFixture(t, "text", "text/plain", "synthetic-acceptance.txt", []byte("Synthetic Docling acceptance document.\n"))
 	client := acceptanceClient(t, fixture)
-	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-	require.NoError(t, err)
+	result := mustRender(t, client, fixture.upload(), fixture.authorization)
 	assert.Equal(t, fixture.authorization.SourceSHA256, result.Receipt.SourceSHA256)
 	assert.NotEmpty(t, result.Evidence.Units)
 }
@@ -1541,7 +1618,7 @@ func acceptanceClient(t *testing.T, fixture fixture) *Client {
 	}
 	var secrets SecretResolver
 	if apiKey := os.Getenv("DOCLING_ACCEPTANCE_API_KEY"); apiKey != "" {
-		secrets = testSecrets{"docling-api": apiKey}
+		secrets = mediatest.Secrets{"docling-api": apiKey}
 	}
 	binding := ""
 	if secrets != nil {
@@ -1571,6 +1648,7 @@ func newFixture(t *testing.T, family, mediaType, filename string, source []byte)
 		SupportedFormats: []document.RenditionFormatCapability{
 			{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "text", MediaType: "text/plain", InputKind: document.RenditionInputOriginalFile},
+			{MediaFamily: "text", MediaType: "text/markdown", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "word", MediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", InputKind: document.RenditionInputOriginalFile},
 		},
 		ReturnsMarkdown: true, ReturnsStructured: true,
@@ -1757,6 +1835,8 @@ func TestDoclingUnlocksPDF(t *testing.T) {
 				return
 			}
 			writeJSON(t, w, doclingTask("task-1", "success"))
+		case "/v1/status/poll/task-1":
+			writeJSON(t, w, doclingTask("task-1", "success"))
 		case "/v1/result/task-1":
 			writeRecordedJSON(t, w, recordedPagesResponse)
 		default:
@@ -1765,13 +1845,64 @@ func TestDoclingUnlocksPDF(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := newClient(t, server.URL, fixture.descriptor, testSecrets{"docling-api": "synthetic-secret"}, server.Client())
-	result, err := document.RenderRendition(t.Context(), client, sealed, fixture.authorization)
-
+	client := newClient(t, server.URL, fixture.descriptor, mediatest.Secrets{"docling-api": "synthetic-secret"}, server.Client())
+	var handle document.RenditionResumeHandle
+	result, err := document.RenderRenditionWithResume(t.Context(), client, sealed, fixture.authorization, nil, func(h document.RenditionResumeHandle) error { handle = h; return nil })
 	require.NoError(t, err)
+	resumed, err := client.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
+	require.NoError(t, err)
+	require.Equal(t, result.Receipt.UploadSHA256, resumed.Receipt.UploadSHA256)
+	require.Equal(t, result.Receipt.Usage.InputBytes, resumed.Receipt.Usage.InputBytes)
 	require.NotEqual(t, source, sent)
 	digest := sha256.Sum256(sent)
 	require.Equal(t, fixture.metadata.SHA256, result.Receipt.SourceSHA256)
 	require.Equal(t, hex.EncodeToString(digest[:]), result.Receipt.UploadSHA256)
 	require.Equal(t, int64(len(sent)), result.Receipt.Usage.InputBytes)
+}
+
+// testSecrets is the shared fake under the name asr_test.go uses.
+type testSecrets = mediatest.Secrets
+
+func TestClientResumesSavedTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", []byte("synthetic PDF"))
+		var uploads, polls atomic.Int32
+		origin, httpClient := inMemoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/convert/file/async":
+				uploads.Add(1)
+				writeJSON(t, w, doclingTask("task-1", "pending"))
+			case "/v1/status/poll/task-1":
+				polls.Add(1)
+				writeJSON(t, w, doclingTask("task-1", "success"))
+			case "/v1/result/task-1":
+				time.Sleep(15 * time.Second) // a large result takes a while to download
+				writeRecordedJSON(t, w, recordedPagesResponse)
+			default:
+				t.Errorf("unexpected request %s", r.URL.Path)
+			}
+		}))
+		fresh := func() *Client {
+			return newClient(t, origin, fixture.descriptor, mediatest.Secrets{"docling-api": "synthetic-secret"}, httpClient)
+		}
+		var handle document.RenditionResumeHandle
+		stopped := errors.New("interrupted")
+		_, err := fresh().RenderResumable(t.Context(), fixture.upload(), fixture.authorization, nil, func(h document.RenditionResumeHandle) error { handle = h; return stopped })
+		require.ErrorIs(t, err, stopped)
+		require.Zero(t, polls.Load())
+		time.Sleep(time.Hour) // overdue, but finished: one check still collects it
+		resumed := fresh()
+		resumed.pollInterval = 15 * time.Minute
+		resumed.totalTimeout = 10 * time.Second // the download outlasts it
+		result, err := resumed.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
+		require.NoError(t, err)
+		require.Len(t, result.Evidence.Units, 2)
+		var failure *document.RenditionProviderError
+		changed := fixture.authorization
+		changed.MaxTotalResultBytes++
+		_, err = fresh().RenderResumable(t.Context(), nil, changed, &handle, nil)
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, document.RenditionErrorPolicyRejected, failure.Code())
+		require.EqualValues(t, 1, uploads.Load())
+	})
 }

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
@@ -52,24 +53,17 @@ func TestNativePDFPreparationCLI(t *testing.T) {
 	var cfg bytes.Buffer
 	require.NoError(t, toml.NewEncoder(&cfg).Encode(map[string]any{"page_runtime": profile}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), cfg.Bytes(), 0o600))
-	stop := startServe(t)
-	waitForDaemon(t, home)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, home)
 	fixture := redactionFixture{font: "Helvetica", x: 72, y: 72, text: "SECRET KEEP SECRET",
 		mask: redaction.Box{X0: 9000, Y0: 7800, X1: 17000, Y1: 11000}, black: image.Rect(280, 240, 505, 325),
 		retained: []image.Rectangle{image.Rect(515, 240, 655, 325), image.Rect(660, 240, 875, 325)}}
 	data := redactionSourcePDF(t, fixture)
 	input := filepath.Join(t.TempDir(), "native.pdf")
 	require.NoError(t, os.WriteFile(input, data, 0o600))
-	_, err := runCLI(t, "add", input, "--dest", "/inbox", "--json")
-	require.NoError(t, err)
-	stat, err := runCLI(t, "stat", "/inbox/native.pdf", "--json")
-	require.NoError(t, err)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(stat), &node))
-	encoded, err := runCLI(t, "redaction", "prepare", "/inbox/native.pdf", "--json")
-	require.NoError(t, err)
-	var result processing.RedactionPreparation
-	require.NoError(t, json.Unmarshal([]byte(encoded), &result))
+	mustCLI(t, "add", input, "--dest", "/inbox", "--json")
+	node := cliJSON[api.Node](t, "stat", "/inbox/native.pdf", "--json")
+	result := cliJSON[processing.RedactionPreparation](t, "redaction", "prepare", "/inbox/native.pdf", "--json")
 	require.NoError(t, processing.ValidateRedactionPreparation(result))
 	require.Equal(t, node.ID, result.Selection.NodeID)
 	require.Equal(t, node.CurrentVersionID, result.Selection.Source.VersionID)
@@ -82,28 +76,22 @@ func TestNativePDFPreparationCLI(t *testing.T) {
 	require.Len(t, result.Frames, 1)
 	require.EqualValues(t, 85000, result.Frames[0].Width)
 	require.EqualValues(t, 110000, result.Frames[0].Height)
-	human, err := runCLI(t, "redaction", "prepare", "/inbox/native.pdf")
-	require.NoError(t, err)
+	human := mustCLI(t, "redaction", "prepare", "/inbox/native.pdf")
 	require.Contains(t, human, "16 atoms, 0 ordered gaps, 0 unordered gaps")
 	require.Contains(t, human, "Ordered gaps need covering masks; unordered gaps need whole-page masks.")
 	require.NotContains(t, human, fixture.text)
-	_, err = runCLI(t, "redaction", "prepare", "/inbox")
+	_, err := runCLI(t, "redaction", "prepare", "/inbox")
 	require.ErrorContains(t, err, `"/inbox" is a directory`)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
-	_, err = runCLI(t, "add", input, "--dest", "/other")
-	require.NoError(t, err)
+	mustCLI(t, "add", input, "--dest", "/other")
 	_, err = runCLI(t, "redaction", "prepare", "/other/native.pdf", "--version", node.CurrentVersionID)
 	require.ErrorContains(t, err, `does not belong to "/other/native.pdf"`)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
 	_, err = runCLI(t, "redaction", "prepare", "/missing.pdf")
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
 	replacement := writeSourceFile(t, "replacement.txt", "replacement text")
-	_, err = runCLI(t, "put", replacement, "/inbox/native.pdf")
-	require.NoError(t, err)
-	historical, err := runCLI(t, "redaction", "prepare", "/inbox/native.pdf", "--version", node.CurrentVersionID, "--json")
-	require.NoError(t, err)
-	var old processing.RedactionPreparation
-	require.NoError(t, json.Unmarshal([]byte(historical), &old))
+	mustCLI(t, "put", replacement, "/inbox/native.pdf")
+	old := cliJSON[processing.RedactionPreparation](t, "redaction", "prepare", "/inbox/native.pdf", "--version", node.CurrentVersionID, "--json")
 	require.Equal(t, result.Map, old.Map)
 	_, err = runCLI(t, "redaction", "prepare", "/inbox/native.pdf")
 	require.Equal(t, exitGeneral, commandExitCode(err, true))
@@ -138,15 +126,10 @@ func qualifyMCPHistoricalPreparation(t *testing.T) {
 	pdf := redactiontest.FontPDF("BT /F1 24 Tf 72 720 Td (A) Tj ET", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>", "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0020> endbfchar")
 	file := filepath.Join(t.TempDir(), "gap.pdf")
 	require.NoError(t, os.WriteFile(file, pdf, 0600))
-	_, err := runCLI(t, "add", file, "--dest", "/inbox")
-	require.NoError(t, err)
-	stat, err := runCLI(t, "stat", path, "--json")
-	require.NoError(t, err)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(stat), &node))
+	mustCLI(t, "add", file, "--dest", "/inbox")
+	node := cliJSON[api.Node](t, "stat", path, "--json")
 	replacement := writeSourceFile(t, "new-current.txt", "current text is not the historical PDF")
-	_, err = runCLI(t, "put", replacement, path)
-	require.NoError(t, err)
+	mustCLI(t, "put", replacement, path)
 
 	agent := startWorkflowMCP(t, mcp.ServerOptions{AllowPackageWrites: true})
 	defer agent.stop(t)
@@ -198,8 +181,7 @@ func qualifyMCPHistoricalPreparation(t *testing.T) {
 	saved, err := os.ReadFile(f.preparation)
 	require.NoError(t, err)
 	require.Equal(t, redactionPDFHash(saved), receipt.SHA256)
-	cli, err := runCLI(t, "redaction", "prepare", path, "--version", node.CurrentVersionID, "--json")
-	require.NoError(t, err)
+	cli := mustCLI(t, "redaction", "prepare", path, "--version", node.CurrentVersionID, "--json")
 	require.True(t, bytes.Equal([]byte(cli), saved), "MCP and CLI must save identical preparation JSON")
 	require.NoError(t, json.Unmarshal(saved, &f.prep))
 	uncovered := processing.RedactionMask{ID: uuid.New(), Selector: redaction.Selector{Kind: "rectangle", MapSHA256: f.prep.Map.SHA256,
@@ -223,8 +205,7 @@ func qualifyMCPHistoricalPreparation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(f.masks, wholePage, 0600))
 	const renamed = "/inbox/renamed-gap.pdf"
-	_, err = runCLI(t, "mv", path, renamed)
-	require.NoError(t, err)
+	mustCLI(t, "mv", path, renamed)
 	reviewBytes := saveMCPResolution(t, agent, info.VaultID, f, f.review, "review")
 	var review processing.RedactionReview
 	require.NoError(t, json.Unmarshal(reviewBytes, &review))
@@ -234,8 +215,7 @@ func qualifyMCPHistoricalPreparation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "[REDACTED]\f", string(text))
 
-	_, err = runCLI(t, "rm", renamed)
-	require.NoError(t, err)
+	mustCLI(t, "rm", renamed)
 	missing := filepath.Join(f.dir, "missing-source.json")
 	refused = agent.call(t, "resolve_native_pdf", map[string]any{"vault_id": info.VaultID, "preparation_path": f.preparation,
 		"masks_path": f.masks, "destination_path": missing})

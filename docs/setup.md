@@ -24,7 +24,7 @@ from source, you also need:
 - On Linux, the SQLite development header `sqlite3.h`, such as Debian's and
   Ubuntu's `libsqlite3-dev` package. The sqlite-vec extension compiles against
   it. macOS and Windows builds need no extra package.
-- Node.js 24 or newer and npm, because source builds compile the embedded web
+- Node.js 24.22.1 or newer and npm, because source builds compile the embedded web
   application before building the Go binary
 
 ## Install a release
@@ -42,13 +42,17 @@ by default:
 curl -fsSL https://docbank.ai/install.sh | sh
 ```
 
+If the directory isn't on your `PATH`, the installer adds it to your Bash, Zsh,
+or fish startup files. Open a new terminal or run the command it prints.
+Set `DOCBANK_NO_MODIFY_PATH=1` to get manual instructions instead.
+
 To choose another destination, set `DOCBANK_INSTALL_DIR`. To install a specific
 release instead of the latest one, set `DOCBANK_VERSION=vX.Y.Z`.
 
 On Windows, run the PowerShell installer:
 
 ```powershell
-irm https://docbank.ai/install.ps1 | iex
+irm https://www.docbank.ai/install.ps1 | iex
 ```
 
 It installs to `%LOCALAPPDATA%\Programs\docbank\bin` and adds that directory to

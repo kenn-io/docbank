@@ -15,8 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/querystore"
 )
 
 type coverageRuntime struct {
@@ -26,7 +29,7 @@ type coverageRuntime struct {
 	mode   string
 }
 
-func (r coverageRuntime) Prepare(ctx context.Context, work store.RenditionJobWork, now time.Time) (RenditionExecution, error) {
+func (r coverageRuntime) Prepare(ctx context.Context, work processingstore.RenditionJobWork, now time.Time) (RenditionExecution, error) {
 	execution, err := (workerRuntime{provider: r.base}).Prepare(ctx, work, now)
 	if err != nil {
 		return RenditionExecution{}, err
@@ -41,7 +44,7 @@ func (r coverageRuntime) Prepare(ctx context.Context, work store.RenditionJobWor
 			return
 		}
 		require.NoError(r.t, err)
-		require.NoError(r.t, store.ValidateRenditionBuildRecord(candidate.Build))
+		require.NoError(r.t, processingstore.ValidateRenditionBuildRecord(candidate.Build))
 	}}
 	return execution, nil
 }
@@ -106,8 +109,7 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 			source := encoded.Bytes()
 			require.NoError(t, pdfapi.Validate(t.Context(), bytes.NewReader(source), model.NewStatelessConfiguration(), nil))
 			require.NotContains(t, string(source), "renditiononlyneedle")
-			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-			require.NoError(t, err)
+			receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader(source))
 			run, err := fixture.catalog.BeginIngest(t.Context(), "cli", "Synthetic PDF coverage")
 			require.NoError(t, err)
 			node, _, err := fixture.catalog.IngestFile(t.Context(), run, fixture.catalog.RootID(), "manual.pdf", receipt.Hash, receipt.Size, "application/pdf", "synthetic://manual.pdf", "", processingBlobPhysical(t, receipt))
@@ -120,16 +122,15 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 			request.ExecutionIdentity.Authorization.SourceSHA256 = receipt.Hash
 			request.ExecutionIdentity.Authorization.SourceBytes = receipt.Size
 			grantWorkerConsent(t, fixture.catalog, request)
-			_, _, err = fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-			require.NoError(t, err)
-			selection := store.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
+			mustEnqueueRendition(t, fixture.catalog, request)
+			selection := photostore.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 			before, err := fixture.catalog.CollectionQuality(t.Context(), run.ID(), selection, nil)
 			require.NoError(t, err)
-			createSnapshot := func() store.SnapshotProjection {
+			createSnapshot := func() querystore.SnapshotProjection {
 				t.Helper()
 				value, err := query.Parse([]byte(`{"text":"renditiononlyneedle"}`))
 				require.NoError(t, err)
-				page, err := fixture.catalog.MaterializeQuerySnapshot(t.Context(), store.SnapshotRequest{
+				page, err := fixture.catalog.MaterializeQuerySnapshot(t.Context(), querystore.SnapshotRequest{
 					Query: value, Coverage: selection, PageSize: 50,
 				})
 				require.NoError(t, err)
@@ -137,26 +138,22 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 			}
 			require.NotNil(t, before.Collection.Coverage.Counts)
 			assert.Equal(t, int64(1), before.Collection.Coverage.Counts.Unprocessed)
-			hits, _, err := fixture.catalog.SearchPage(t.Context(), "renditiononlyneedle", 10)
-			require.NoError(t, err)
+			hits := mustSearchPage(t, fixture.catalog, "renditiononlyneedle")
 			require.Empty(t, hits)
 			beforeSnapshot := createSnapshot()
 			require.Empty(t, beforeSnapshot.Rows)
 			registry := NewRenditionRuntimeRegistry()
 			require.NoError(t, registry.Register(provider.Descriptor().Fingerprint, coverageRuntime{t: t, base: provider, source: source, mode: mode}))
-			worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: registry, Gate: newWorkerTestGate(), Owner: "synthetic-coverage", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-			require.NoError(t, err)
-			processed, err := worker.RunOne(t.Context())
-			require.NoError(t, err)
+			worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: registry, Gate: newWorkerTestGate(), Owner: "synthetic-coverage", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+			processed := mustRunRendition(t, worker)
 			require.True(t, processed)
 			after, err := fixture.catalog.CollectionQuality(t.Context(), run.ID(), selection, nil)
 			require.NoError(t, err)
 			counts := after.Collection.Coverage.Counts
 			require.NotNil(t, counts)
-			expected := map[string]store.CoverageCounts{"complete": {Complete: 1}, "partial": {Partial: 1}, "blank": {Failed: 1}, "failed": {Failed: 1}}
+			expected := map[string]querystore.CoverageCounts{"complete": {Complete: 1}, "partial": {Partial: 1}, "blank": {Failed: 1}, "failed": {Failed: 1}}
 			assert.Equal(t, expected[mode], *counts)
-			hits, _, err = fixture.catalog.SearchPage(t.Context(), "renditiononlyneedle", 10)
-			require.NoError(t, err)
+			hits = mustSearchPage(t, fixture.catalog, "renditiononlyneedle")
 			if mode == "complete" || mode == "partial" {
 				require.Len(t, hits, 1)
 				assert.Equal(t, node.ID, hits[0].Node.ID)
@@ -179,14 +176,14 @@ func TestCollectionCoverageConfiguredPDFWorkerToSearch(t *testing.T) {
 func proveSnapshotReplacementAndRetainedFailure(
 	t *testing.T,
 	fixture publicationFixture,
-	node store.Node,
-	profile store.ProcessingProfileRecord,
+	node corestore.Node,
+	profile processingstore.ProcessingProfileRecord,
 	provider *workerProvider,
-	createSnapshot func() store.SnapshotProjection,
-	frozen store.SnapshotProjection,
+	createSnapshot func() querystore.SnapshotProjection,
+	frozen querystore.SnapshotProjection,
 ) {
 	t.Helper()
-	replace := func(label string) (store.Node, []byte, blob.WriteReceipt) {
+	replace := func(label string) (corestore.Node, []byte, blob.WriteReceipt) {
 		t.Helper()
 		pdf := fpdf.New("P", "mm", "A4", "")
 		pdf.SetCompression(false)
@@ -197,15 +194,13 @@ func proveSnapshotReplacementAndRetainedFailure(
 		require.NoError(t, pdf.Output(&encoded))
 		source := encoded.Bytes()
 		require.NotContains(t, string(source), "renditiononlyneedle")
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-		require.NoError(t, err)
-		updated, _, err := fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision,
+		receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader(source))
+		updated, _ := mustReplace(t, fixture.catalog, node.ID, node.Revision,
 			receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
 		node = updated
 		return updated, source, receipt
 	}
-	runWorker := func(current store.Node, source []byte, receipt blob.WriteReceipt, mode string) {
+	runWorker := func(current corestore.Node, source []byte, receipt blob.WriteReceipt, mode string) {
 		t.Helper()
 		request := workerJobRequest(current.CurrentVersionID, profile, provider.Descriptor())
 		request.ExecutionIdentity.Upload.SHA256 = receipt.Hash
@@ -213,19 +208,16 @@ func proveSnapshotReplacementAndRetainedFailure(
 		request.ExecutionIdentity.Authorization.SourceSHA256 = receipt.Hash
 		request.ExecutionIdentity.Authorization.SourceBytes = receipt.Size
 		grantWorkerConsent(t, fixture.catalog, request)
-		_, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-		require.NoError(t, err)
+		mustEnqueueRendition(t, fixture.catalog, request)
 		registry := NewRenditionRuntimeRegistry()
 		require.NoError(t, registry.Register(provider.Descriptor().Fingerprint,
 			coverageRuntime{t: t, base: provider, source: source, mode: mode}))
-		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+		worker := mustRenditionWorker(t, RenditionWorkerConfig{
 			Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: registry,
 			Gate: newWorkerTestGate(), Owner: "synthetic-snapshot-replacement",
 			LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
 		})
-		require.NoError(t, err)
-		processed, err := worker.RunOne(t.Context())
-		require.NoError(t, err)
+		processed := mustRunRendition(t, worker)
 		require.True(t, processed)
 	}
 

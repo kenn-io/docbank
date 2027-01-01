@@ -18,8 +18,13 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/cohere"
+	"go.kenn.io/docbank/document/gemini"
+	"go.kenn.io/docbank/document/openai"
+	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 var (
@@ -40,26 +45,26 @@ var (
 )
 
 // EmbeddingWorkClaim is the store-owned durable claim authority.
-type EmbeddingWorkClaim = store.EmbeddingJobClaim
+type EmbeddingWorkClaim = processingstore.EmbeddingJobClaim
 
 // EmbeddingWork is the store-owned durable execution authority.
-type EmbeddingWork = store.EmbeddingJobWork
+type EmbeddingWork = processingstore.EmbeddingJobWork
 
 // EmbeddingAttemptReceipt is the store-owned sanitized attempt receipt.
-type EmbeddingAttemptReceipt = store.EmbeddingAttemptReceipt
+type EmbeddingAttemptReceipt = processingstore.EmbeddingAttemptReceipt
 
 type embeddingWorkerCatalog interface {
-	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
+	FindReusableEmbeddingSet(ctx context.Context, work processingstore.EmbeddingJobWork, after, semanticID string, matchIDs bool) (processingstore.EmbeddingSetRecord, error)
 	WriteRevision() uint64
-	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
+	ReconcileEmbeddingJobs(ctx context.Context, request processingstore.EmbeddingReconcileRequest) (processingstore.EmbeddingReconcileResult, error)
 	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
 	EmbeddingProviderRetryPending(ctx context.Context, fingerprints []string) (bool, error)
 	RenewEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time, lease time.Duration) (EmbeddingWorkClaim, error)
 	ReleaseEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
 	ValidateEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, at time.Time) error
-	BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *store.ProviderOperationAuthorization, at time.Time) (store.ProviderOperationAuthorization, *store.ProviderEgressFence, error)
+	BeginEmbeddingProviderEgress(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, prior *processingstore.ProviderOperationAuthorization, at time.Time) (processingstore.ProviderOperationAuthorization, *processingstore.ProviderEgressFence, error)
 	AbandonEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, at time.Time) error
-	FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code store.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error
+	FailEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork, code processingstore.EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at time.Time) error
 }
 
 type targetedEmbeddingWorkerCatalog interface {
@@ -68,10 +73,10 @@ type targetedEmbeddingWorkerCatalog interface {
 }
 
 type embeddingWorkerAuthority interface {
-	RecordRenditionBlob(ctx context.Context, hash string, size int64, physical store.BlobPhysical) error
-	StageEmbeddingSetWithLease(ctx context.Context, record store.EmbeddingSetRecord, rootID string, fencingToken int64, at time.Time) error
+	RecordRenditionBlob(ctx context.Context, hash string, size int64, physical corestore.BlobPhysical) error
+	StageEmbeddingSetWithLease(ctx context.Context, record processingstore.EmbeddingSetRecord, rootID string, fencingToken int64, at time.Time) error
 	PublishEmbeddingWork(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
-		head store.EmbeddingHeadRecord, prior store.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, at time.Time) error
+		head processingstore.EmbeddingHeadRecord, prior processingstore.ProviderOperationAuthorization, receipt EmbeddingAttemptReceipt, at time.Time) error
 }
 
 // EmbeddingExecution contains only transient provider material.
@@ -109,7 +114,7 @@ type EmbeddingRuntimeRegistry struct {
 	mu                     sync.RWMutex
 	runtimes               map[string]EmbeddingRuntime
 	bindings               map[embeddingRuntimeBinding]EmbeddingRuntime
-	profiles               map[string]store.ProcessingProfileRecord
+	profiles               map[string]processingstore.ProcessingProfileRecord
 	holds                  *embeddingAuthorizationHolds
 }
 
@@ -131,13 +136,13 @@ func (registry *EmbeddingRuntimeRegistry) Descriptors() []document.EmbeddingDesc
 	return descriptors
 }
 
-func (registry *EmbeddingRuntimeRegistry) VectorSpaces() map[string]store.EmbeddingVectorSpaceRecord {
+func (registry *EmbeddingRuntimeRegistry) VectorSpaces() map[string]processingstore.EmbeddingVectorSpaceRecord {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	spaces := make(map[string]store.EmbeddingVectorSpaceRecord)
+	spaces := make(map[string]processingstore.EmbeddingVectorSpaceRecord)
 	for binding, runtime := range registry.bindings {
 		if provider, ok := runtime.(*ProviderEmbeddingRuntime); ok && provider.vectorSpaceID != "" {
-			spaces[binding.profileFingerprint+"/"+binding.bindingID] = store.EmbeddingVectorSpaceRecord{ID: provider.vectorSpaceID, Descriptor: provider.provider.Descriptor()}
+			spaces[binding.profileFingerprint+"/"+binding.bindingID] = processingstore.EmbeddingVectorSpaceRecord{ID: provider.vectorSpaceID, Descriptor: provider.provider.Descriptor()}
 		}
 	}
 	return spaces
@@ -176,7 +181,7 @@ func (registry *EmbeddingRuntimeRegistry) Fingerprints() []string {
 func NewEmbeddingRuntimeRegistry() *EmbeddingRuntimeRegistry {
 	return &EmbeddingRuntimeRegistry{
 		automaticVideoBindings: make(map[string]struct{}),
-		holds:                  newEmbeddingAuthorizationHolds(), profiles: make(map[string]store.ProcessingProfileRecord), runtimes: make(map[string]EmbeddingRuntime), bindings: make(map[embeddingRuntimeBinding]EmbeddingRuntime),
+		holds:                  newEmbeddingAuthorizationHolds(), profiles: make(map[string]processingstore.ProcessingProfileRecord), runtimes: make(map[string]EmbeddingRuntime), bindings: make(map[embeddingRuntimeBinding]EmbeddingRuntime),
 	}
 }
 
@@ -321,11 +326,11 @@ type EmbeddingWorker struct {
 	holds                                          *embeddingAuthorizationHolds
 	reconcileAfter                                 string
 	reconcileTextDone, reconcileImageDone          bool
-	imageAfter                                     store.ImageReconcilePosition
+	imageAfter                                     processingstore.ImageReconcilePosition
 	reconcileAt                                    time.Time
 	reconcileRequested                             atomic.Bool
 	reconcile                                      embeddingReconcileState
-	imageRejections                                map[store.ImagePreparationRejectionKey]struct{}
+	imageRejections                                map[processingstore.ImagePreparationRejectionKey]struct{}
 	maxImageRejections                             int
 	pendingReleases                                []EmbeddingWorkClaim
 
@@ -349,6 +354,7 @@ type embeddingCredential struct {
 
 type embeddingAuthorizationHolds struct {
 	mu            sync.Mutex
+	builds        map[string]chan struct{}
 	items         map[embeddingCredential]time.Time
 	hidden        map[embeddingCredential]time.Time
 	endpoints     map[string]string
@@ -360,7 +366,31 @@ type embeddingAuthorizationHolds struct {
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string), endpointRefs: make(map[string]int)}
+	return &embeddingAuthorizationHolds{builds: make(map[string]chan struct{}), items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string), endpointRefs: make(map[string]int)}
+}
+
+func (holds *embeddingAuthorizationHolds) lockBuild(ctx context.Context, work EmbeddingWork) (func(), error) {
+	parts := []string{work.VaultID, work.Binding.Name, work.VectorSpaceID, work.EmbeddingInputFingerprint, string(work.Binding.InputKind)}
+	for _, input := range work.InputGeneration.Inputs {
+		parts = append(parts, input.RenderedChecksum)
+	}
+	key := workerHashBytes([]byte(strings.Join(parts, "\x00")))
+	for {
+		holds.mu.Lock()
+		if wait := holds.builds[key]; wait != nil {
+			holds.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		holds.builds[key] = done
+		holds.mu.Unlock()
+		return func() { holds.mu.Lock(); delete(holds.builds, key); close(done); holds.mu.Unlock() }, nil
+	}
 }
 
 func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
@@ -599,7 +629,7 @@ func (state *embeddingReconcileState) inputError(err error) {
 	if err == nil || errors.Is(err, ErrEmbeddingInputRejected) {
 		return
 	}
-	if _, ok := errors.AsType[*store.ImagePreparationError](err); ok && !errors.Is(err, errPhotoDescriptionInput) {
+	if _, ok := errors.AsType[*processingstore.ImagePreparationError](err); ok && !errors.Is(err, errPhotoDescriptionInput) {
 		return
 	}
 	state.retry = true
@@ -632,7 +662,7 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 		return nil, errors.New("embedding worker requires executable descriptor fingerprints")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return store.Now().UTC() }
+		config.Clock = func() time.Time { return corestore.Now().UTC() }
 	}
 	injectedWait := config.Wait != nil
 	if !injectedWait {
@@ -647,7 +677,7 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 	}
 	return &EmbeddingWorker{
 		holds:           holds,
-		imageRejections: make(map[store.ImagePreparationRejectionKey]struct{}),
+		imageRejections: make(map[processingstore.ImagePreparationRejectionKey]struct{}),
 		catalog:         config.Catalog, authority: config.Authority, blobs: config.Blobs,
 		generationBlobs: config.GenerationBlobs, runtime: config.Runtime, gate: config.Gate,
 		owner: config.Owner, leaseDuration: config.LeaseDuration, idleDelay: config.IdleDelay,
@@ -760,14 +790,14 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				worker.reconcile = embeddingReconcileState{sweeping: true, revision: worker.catalog.WriteRevision()}
 				worker.beginHoldReconciliation()
 			}
-			var spaces map[string]store.EmbeddingVectorSpaceRecord
+			var spaces map[string]processingstore.EmbeddingVectorSpaceRecord
 			if runtime, ok := worker.runtime.(interface {
-				VectorSpaces() map[string]store.EmbeddingVectorSpaceRecord
+				VectorSpaces() map[string]processingstore.EmbeddingVectorSpaceRecord
 			}); ok {
 				spaces = runtime.VectorSpaces()
 			}
 			var automaticVideo map[string]struct{}
-			var imageProfiles []store.ProcessingProfileRecord
+			var imageProfiles []processingstore.ProcessingProfileRecord
 			if registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry); ok {
 				automaticVideo = registry.AutomaticVideoBindings()
 				registry.mu.RLock()
@@ -776,17 +806,17 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				}
 				registry.mu.RUnlock()
 			}
-			var prepareImage func(context.Context, store.ProcessingProfileRecord, document.EmbeddingBindingV1, string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error)
+			var prepareImage func(context.Context, processingstore.ProcessingProfileRecord, document.EmbeddingBindingV1, string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error)
 			if runtime, ok := worker.runtime.(interface {
-				ImageGeneration(ctx context.Context, profile store.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error)
+				ImageGeneration(ctx context.Context, profile processingstore.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error)
 			}); ok {
-				prepareImage = func(ctx context.Context, profile store.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (store.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
+				prepareImage = func(ctx context.Context, profile processingstore.ProcessingProfileRecord, binding document.EmbeddingBindingV1, versionID string) (processingstore.EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error) {
 					generation, descriptor, err := runtime.ImageGeneration(ctx, profile, binding, versionID)
 					worker.reconcile.inputError(err)
 					return generation, descriptor, err
 				}
 			}
-			result, err := worker.catalog.ReconcileEmbeddingJobs(ctx, store.EmbeddingReconcileRequest{
+			result, err := worker.catalog.ReconcileEmbeddingJobs(ctx, processingstore.EmbeddingReconcileRequest{
 				Mutate: worker.gate.MutateContext, ImageProfiles: imageProfiles, AutomaticVideoBindings: automaticVideo, ImageAfter: worker.imageAfter, PrepareImageGeneration: prepareImage,
 				After: worker.reconcileAfter, Limit: 100, At: worker.clock().UTC(),
 				SkipGenerations: worker.reconcileTextDone, SkipImages: worker.reconcileImageDone,
@@ -796,7 +826,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 				ObserveEligibleBinding: func(binding document.EmbeddingBindingV1) {
 					worker.reconcile.observe(worker.holds.credentialForBinding(binding))
 				},
-				HydrateGeneration: func(ctx context.Context, generation store.EmbeddingInputGenerationRecord) (store.EmbeddingInputGenerationRecord, error) {
+				HydrateGeneration: func(ctx context.Context, generation processingstore.EmbeddingInputGenerationRecord) (processingstore.EmbeddingInputGenerationRecord, error) {
 					hydrated, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, generation)
 					worker.reconcile.inputError(err)
 					return hydrated, err
@@ -814,7 +844,7 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 			worker.reconcileAfter = result.Next
 			worker.imageAfter = result.ImageNext
 			worker.reconcileTextDone = result.Next == ""
-			worker.reconcileImageDone = result.ImageNext == (store.ImageReconcilePosition{})
+			worker.reconcileImageDone = result.ImageNext == (processingstore.ImageReconcilePosition{})
 			if worker.reconcileTextDone && worker.reconcileImageDone {
 				worker.clearUnusedHolds(ctx)
 				worker.reconcileTextDone, worker.reconcileImageDone = false, false
@@ -982,18 +1012,29 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 			break
 		}
 	}
-	started := worker.clock().UTC()
 	receipt := EmbeddingAttemptReceipt{AttemptID: claim.AttemptID, ProviderFingerprint: work.Descriptor.Fingerprint,
 		ProfileFingerprint: work.ProcessingProfile.Fingerprint, BindingID: work.Binding.Name,
 		InputKind: work.Binding.InputKind, Rows: len(work.InputGeneration.Inputs), Dimensions: work.Descriptor.Dimension}
 	leaseCtx, stopLease := worker.keepEmbeddingLease(ctx, claim)
+	unlock, lockErr := worker.holds.lockBuild(leaseCtx, work)
+	if lockErr != nil {
+		leaseErr := stopLease()
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := worker.gate.MutateContext(releaseCtx, func() error { return worker.catalog.ReleaseEmbeddingWork(releaseCtx, claim, worker.clock().UTC()) }); err != nil {
+			return ErrEmbeddingPersistence
+		}
+		return errors.Join(lockErr, leaseErr)
+	}
+	defer unlock()
+	started := worker.clock().UTC()
 	attemptCtx, cancelAttempt := context.WithTimeout(leaseCtx, worker.attemptLifetime)
 	defer func() {
 		// The provider's time budget must not cancel the context needed to
 		// persist its outcome. Keep renewing the claim through that write.
 		if retErr != nil && ctx.Err() == nil &&
 			errors.Is(context.Cause(attemptCtx), context.DeadlineExceeded) {
-			retErr = worker.failClaim(leaseCtx, claim, work, store.EmbeddingFailureProviderUnavailable, &receipt, started)
+			retErr = worker.failClaim(leaseCtx, claim, work, processingstore.EmbeddingFailureProviderUnavailable, &receipt, started)
 		}
 		cancelAttempt()
 		retErr = errors.Join(retErr, stopLease())
@@ -1012,7 +1053,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		}
 	}()
 	if err := validateEmbeddingWork(work, worker.maxRows, worker.maxDimensions); err != nil || int64(len(work.InputGeneration.Inputs))*int64(work.Descriptor.Dimension)*4 > worker.maxVectorBlobBytes {
-		return worker.failClaim(attemptCtx, claim, work, store.EmbeddingFailureStaleAuthority, &receipt, started)
+		return worker.failClaim(attemptCtx, claim, work, processingstore.EmbeddingFailureStaleAuthority, &receipt, started)
 	}
 
 	if work.Automatic() {
@@ -1024,21 +1065,24 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 
 	materializedGeneration := work.InputGeneration
 	result, reused, err := worker.reuseVectors(attemptCtx, work, &materializedGeneration)
-	var authorization store.ProviderOperationAuthorization
-	var code store.EmbeddingFailureCode
+	var authorization processingstore.ProviderOperationAuthorization
+	var code processingstore.EmbeddingFailureCode
 	if errors.Is(err, ErrEmbeddingInputRejected) {
-		code = store.EmbeddingFailureInputRejected
+		code = processingstore.EmbeddingFailureInputRejected
 	} else if err == nil && reused {
-		var fence *store.ProviderEgressFence
+		var fence *processingstore.ProviderEgressFence
 		authorization, fence, err = worker.catalog.BeginEmbeddingProviderEgress(attemptCtx, claim, work, nil, worker.clock().UTC())
+		if err == nil {
+			receipt.ReusedRows = len(result.Vectors)
+		}
 		if fence != nil {
 			fence.Close()
 		}
 		if isEmbeddingConsentFailure(err) {
-			code = store.EmbeddingFailureAuthorization
+			code = processingstore.EmbeddingFailureAuthorization
 		}
 	} else if err == nil && worker.holds.held(worker.holds.credentialForBinding(work.Binding), worker.clock().UTC()) {
-		code, err = store.EmbeddingFailureAuthorization, errors.New("embedding provider key retry is delayed")
+		code, err = processingstore.EmbeddingFailureAuthorization, errors.New("embedding provider key retry is delayed")
 	} else if err == nil {
 		result, authorization, code, err = worker.executeBatches(attemptCtx, claim, work, &materializedGeneration, &receipt, started)
 	}
@@ -1052,7 +1096,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 		if code == "" {
 			return ErrEmbeddingPersistence
 		}
-		if code == store.EmbeddingFailureAuthorization {
+		if code == processingstore.EmbeddingFailureAuthorization {
 			if err := stopLease(); err != nil {
 				return err
 			}
@@ -1075,7 +1119,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 	}
 	if work.Binding.InputKind == document.EmbeddingInputFace && !slices.ContainsFunc(result.Vectors, func(v document.EmbeddingVector) bool { return v.Values != nil }) {
 		completer, ok := worker.catalog.(interface {
-			CompleteUnmatchedFaceWork(ctx context.Context, claim store.EmbeddingJobClaim, work store.EmbeddingJobWork, receipt store.EmbeddingAttemptReceipt, now time.Time) error
+			CompleteUnmatchedFaceWork(ctx context.Context, claim processingstore.EmbeddingJobClaim, work processingstore.EmbeddingJobWork, receipt processingstore.EmbeddingAttemptReceipt, now time.Time) error
 		})
 		if !ok {
 			return ErrEmbeddingPersistence
@@ -1098,7 +1142,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 	materializedWork.InputGeneration = materializedGeneration
 	record, payload, err := buildEmbeddingSet(materializedWork, result, worker.clock().UTC())
 	if err != nil || int64(len(payload)) > worker.maxVectorBlobBytes {
-		return worker.failClaim(attemptCtx, claim, work, store.EmbeddingFailureInvalidResponse, &receipt, started)
+		return worker.failClaim(attemptCtx, claim, work, processingstore.EmbeddingFailureInvalidResponse, &receipt, started)
 	}
 	err = worker.gate.MutateContext(attemptCtx, func() error {
 		return worker.persistEmbeddingSet(attemptCtx, claim, record, payload)
@@ -1111,11 +1155,11 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 			return fmt.Errorf("embedding persistence canceled: %w", context.Cause(attemptCtx))
 		}
 		if errors.Is(err, errEmbeddingReceiptMismatch) {
-			return worker.failClaim(attemptCtx, claim, work, store.EmbeddingFailureInvalidResponse, &receipt, started)
+			return worker.failClaim(attemptCtx, claim, work, processingstore.EmbeddingFailureInvalidResponse, &receipt, started)
 		}
 		return ErrEmbeddingPersistence
 	}
-	head := store.EmbeddingHeadRecord{Key: store.EmbeddingHeadKey{ContentVersionID: work.ContentVersionID,
+	head := processingstore.EmbeddingHeadRecord{Key: processingstore.EmbeddingHeadKey{ContentVersionID: work.ContentVersionID,
 		BindingID: work.Binding.Name, InputKind: work.Binding.InputKind}, SetID: record.ID,
 		VectorSpaceID: work.VectorSpaceID, ProcessingProfileFingerprint: work.ProcessingProfile.Fingerprint,
 		PublishedAt: metadataEmbeddingTime(worker.clock().UTC()), FencingToken: claim.Epoch}
@@ -1127,7 +1171,7 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 			return ErrEmbeddingWorkFenced
 		}
 		if isEmbeddingConsentFailure(err) {
-			return worker.failClaim(attemptCtx, claim, work, store.EmbeddingFailureAuthorization, &receipt, started)
+			return worker.failClaim(attemptCtx, claim, work, processingstore.EmbeddingFailureAuthorization, &receipt, started)
 		}
 		return ErrEmbeddingPersistence
 	}
@@ -1135,8 +1179,8 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 }
 
 func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
-	materializedGeneration *store.EmbeddingInputGenerationRecord, receipt *EmbeddingAttemptReceipt, started time.Time,
-) (document.EmbeddingResult, store.ProviderOperationAuthorization, store.EmbeddingFailureCode, error) {
+	materializedGeneration *processingstore.EmbeddingInputGenerationRecord, receipt *EmbeddingAttemptReceipt, started time.Time,
+) (document.EmbeddingResult, processingstore.ProviderOperationAuthorization, processingstore.EmbeddingFailureCode, error) {
 	key := worker.holds.credentialForBinding(work.Binding)
 	batchSize := min(work.Binding.MaxBatchItems, worker.maxRows)
 	if work.Binding.InputKind == document.EmbeddingInputFace {
@@ -1144,7 +1188,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 		batchSize = min(batchSize, 8)
 	}
 	result := document.EmbeddingResult{Vectors: make([]document.EmbeddingVector, 0, len(work.InputGeneration.Inputs))}
-	var prior store.ProviderOperationAuthorization
+	var prior processingstore.ProviderOperationAuthorization
 	var execution EmbeddingExecution
 	for offset := 0; offset < len(work.InputGeneration.Inputs); {
 		end := min(offset+batchSize, len(work.InputGeneration.Inputs))
@@ -1152,7 +1196,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 		transientAttempts := 0
 		for {
 			if worker.clock().UTC().Sub(started) > worker.attemptLifetime {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, errors.New("attempt expired")
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, errors.New("attempt expired")
 			}
 			if err := worker.catalog.ValidateEmbeddingWork(ctx, claim, work, worker.clock().UTC()); err != nil {
 				return document.EmbeddingResult{}, prior, "", err
@@ -1171,23 +1215,23 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 					case isEmbeddingWorkFence(err):
 						return document.EmbeddingResult{}, prior, "", err
 					case isEmbeddingConsentFailure(err):
-						return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
+						return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, err
 					case errors.Is(err, ErrEmbeddingInputRejected):
-						return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
+						return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInputRejected, err
 					case errors.Is(err, ErrEmbeddingRuntimeUnavailable):
-						return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, err
+						return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, err
 					default:
 						return document.EmbeddingResult{}, prior, "", err
 					}
 				}
 				if embeddingInterfaceNil(execution.Provider) {
 					closeEmbeddingInputs(execution.Inputs)
-					return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, ErrEmbeddingRuntimeUnavailable
+					return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, ErrEmbeddingRuntimeUnavailable
 				}
 				hydrated, err := validateEmbeddingExecution(preparedWork, execution)
 				if err != nil {
 					closeEmbeddingInputs(execution.Inputs)
-					return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
+					return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInvalidResponse, err
 				}
 				if work.Binding.InputKind != document.EmbeddingInputFace {
 					*materializedGeneration = hydrated
@@ -1196,11 +1240,11 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			inputEnd, err := boundedEmbeddingBatchEnd(execution.Provider, work, execution.Inputs, inputOffset, inputOffset+end-offset)
 			if err != nil {
 				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInputRejected, err
 			}
 			end = offset + inputEnd - inputOffset
 			batch := execution.Inputs[inputOffset:inputEnd]
-			priorPtr := (*store.ProviderOperationAuthorization)(nil)
+			priorPtr := (*processingstore.ProviderOperationAuthorization)(nil)
 			if prior.GrantID != "" {
 				priorPtr = &prior
 			}
@@ -1210,13 +1254,13 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				MaxResponseBytes: work.Binding.MaxResponseBytes}
 			if err := document.ValidateEmbeddingProviderRequest(execution.Provider, batch, authorization); err != nil {
 				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInputRejected, err
 			}
 			authorized, fence, err := worker.catalog.BeginEmbeddingProviderEgress(ctx, claim, work, priorPtr, worker.clock().UTC())
 			if err != nil {
 				closeEmbeddingInputs(execution.Inputs)
 				if isEmbeddingConsentFailure(err) {
-					return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
+					return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, err
 				}
 				return document.EmbeddingResult{}, prior, "", err
 			}
@@ -1225,12 +1269,13 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			if !admitted {
 				fence.Close()
 				closeEmbeddingInputs(execution.Inputs)
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, ErrEmbeddingAuthorizationHeld
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, ErrEmbeddingAuthorizationHeld
 			}
 			receipt.ProviderCalls++
+			providerCtx := fence.ProviderContext(ctx)
 			batchResult, err = func() (document.EmbeddingResult, error) {
 				defer fence.Close()
-				return document.ExecuteEmbedding(ctx, execution.Provider, batch, authorization)
+				return document.ExecuteEmbedding(providerCtx, execution.Provider, batch, authorization)
 			}()
 			closeEmbeddingInputs(execution.Inputs)
 			var classification EmbeddingProviderFailure
@@ -1243,23 +1288,26 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 			} else {
 				worker.holds.resolve(key, deadline, reserved, err == nil)
 			}
+			if errors.Is(context.Cause(providerCtx), processingstore.ErrProcessingConsentRevoked) {
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, processingstore.ErrProcessingConsentRevoked
+			}
 			if err == nil {
 				worker.holds.resolveOutage(work.Descriptor.Fingerprint)
 				batchResult = normalizeEmbeddingProviderResult(batch, batchResult)
 				break
 			}
 			if ctx.Err() != nil {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, ctx.Err()
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, ctx.Err()
 			}
 			if errors.Is(err, document.ErrEmbeddingInvalidResult) {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInvalidResponse, err
 			}
 			if classification == EmbeddingProviderInvalidResponse {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInvalidResponse, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInvalidResponse, err
 			}
 			if classification == EmbeddingProviderCapacity {
 				if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-					return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, errors.Join(errEmbeddingProviderWaiting, err)
+					return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, errors.Join(errEmbeddingProviderWaiting, err)
 				}
 				if len(batch) > 1 {
 					batchSize = max(1, len(batch)/2)
@@ -1267,17 +1315,17 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 					receipt.Retries++
 					continue
 				}
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInputRejected, err
 			}
 			if classification == EmbeddingProviderAuthorization {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureAuthorization, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureAuthorization, err
 			}
 			if classification != EmbeddingProviderTransient {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureInputRejected, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureInputRejected, err
 			}
 			transientAttempts++
 			if transientAttempts == worker.retryLimit {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, errors.Join(errEmbeddingProviderWaiting, err)
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, errors.Join(errEmbeddingProviderWaiting, err)
 			}
 			receipt.Retries++
 			delay := min(worker.retryBaseDelay*(1<<(transientAttempts-1)), worker.maxRetryDelay)
@@ -1285,7 +1333,7 @@ func (worker *EmbeddingWorker) executeBatches(ctx context.Context, claim Embeddi
 				delay = min(retryAfter, worker.maxRetryDelay)
 			}
 			if err := worker.wait(ctx, delay); err != nil {
-				return document.EmbeddingResult{}, prior, store.EmbeddingFailureProviderUnavailable, err
+				return document.EmbeddingResult{}, prior, processingstore.EmbeddingFailureProviderUnavailable, err
 			}
 		}
 		result.Vectors = append(result.Vectors, batchResult.Vectors...)
@@ -1342,7 +1390,7 @@ func normalizeEmbeddingProviderResult(inputs []document.EmbeddingInput, result d
 var errEmbeddingReceiptMismatch = errors.New("embedding blob receipt mismatch")
 
 func (worker *EmbeddingWorker) persistEmbeddingSet(ctx context.Context, claim EmbeddingWorkClaim,
-	record store.EmbeddingSetRecord, payload []byte,
+	record processingstore.EmbeddingSetRecord, payload []byte,
 ) error {
 	return worker.blobs.WithMutation(ctx, func() error {
 		receipt, writeErr := worker.blobs.WriteDetailedContext(ctx, bytes.NewReader(payload))
@@ -1356,7 +1404,7 @@ func (worker *EmbeddingWorker) persistEmbeddingSet(ctx context.Context, claim Em
 		if err != nil {
 			return err
 		}
-		physical := store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
+		physical := corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize,
 			PackEligible: receipt.PackEligible, Created: receipt.Created}
 		if err := worker.authority.RecordRenditionBlob(ctx, receipt.Hash, receipt.Size, physical); err != nil {
 			return err
@@ -1367,7 +1415,7 @@ func (worker *EmbeddingWorker) persistEmbeddingSet(ctx context.Context, claim Em
 }
 
 func (worker *EmbeddingWorker) failClaim(ctx context.Context, claim EmbeddingWorkClaim, work EmbeddingWork,
-	code store.EmbeddingFailureCode, receipt *EmbeddingAttemptReceipt, started time.Time,
+	code processingstore.EmbeddingFailureCode, receipt *EmbeddingAttemptReceipt, started time.Time,
 ) error {
 	receipt.FailureCode = string(code)
 	receipt.Elapsed = worker.clock().UTC().Sub(started)
@@ -1386,15 +1434,15 @@ func (worker *EmbeddingWorker) failClaim(ctx context.Context, claim EmbeddingWor
 }
 
 func isEmbeddingConsentFailure(err error) bool {
-	return errors.Is(err, store.ErrProcessingConsentRequired) ||
-		errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentExpired)
+	return errors.Is(err, processingstore.ErrProcessingConsentRequired) ||
+		errors.Is(err, processingstore.ErrProcessingConsentRevoked) || errors.Is(err, processingstore.ErrProcessingConsentExpired)
 }
 
 func isEmbeddingWorkFence(err error) bool {
 	return errors.Is(err, ErrEmbeddingWorkFenced) ||
-		errors.Is(err, store.ErrEmbeddingJobFenced) ||
-		errors.Is(err, store.ErrEmbeddingAuthorityStale) ||
-		errors.Is(err, store.ErrCurrentRenditionRootFenced)
+		errors.Is(err, processingstore.ErrEmbeddingJobFenced) ||
+		errors.Is(err, processingstore.ErrEmbeddingAuthorityStale) ||
+		errors.Is(err, processingstore.ErrCurrentRenditionRootFenced)
 }
 
 func (worker *EmbeddingWorker) keepEmbeddingLease(ctx context.Context, claim EmbeddingWorkClaim) (context.Context, func() error) {
@@ -1481,39 +1529,39 @@ func validateEmbeddingWork(work EmbeddingWork, maxRows, maxDimensions int) error
 	return nil
 }
 
-func validateEmbeddingExecution(work EmbeddingWork, execution EmbeddingExecution) (store.EmbeddingInputGenerationRecord, error) {
+func validateEmbeddingExecution(work EmbeddingWork, execution EmbeddingExecution) (processingstore.EmbeddingInputGenerationRecord, error) {
 	if len(execution.Inputs) != len(work.InputGeneration.Inputs) ||
 		!reflect.DeepEqual(execution.Provider.Descriptor(), work.Descriptor) || execution.Classify == nil {
-		return store.EmbeddingInputGenerationRecord{}, errors.New("embedding execution does not match work")
+		return processingstore.EmbeddingInputGenerationRecord{}, errors.New("embedding execution does not match work")
 	}
 	for index, input := range execution.Inputs {
 		reference := work.InputGeneration.Inputs[index]
 		if input.Key != reference.ID || input.Kind != work.Binding.InputKind || input.Role != document.EmbeddingRoleDocument {
-			return store.EmbeddingInputGenerationRecord{}, errors.New("embedding execution input order or role drifted")
+			return processingstore.EmbeddingInputGenerationRecord{}, errors.New("embedding execution input order or role drifted")
 		}
 		if input.Kind == document.EmbeddingInputRenditionChunk {
 			if workerHashString(work.Binding.ModelInput.EncodeDocument(input.Text)) != reference.RenderedChecksum {
-				return store.EmbeddingInputGenerationRecord{}, errors.New("embedding execution text checksum drifted")
+				return processingstore.EmbeddingInputGenerationRecord{}, errors.New("embedding execution text checksum drifted")
 			}
 		} else if input.Kind == document.EmbeddingInputFace {
-			if embeddingInterfaceNil(input.Source) || input.Box == nil || store.FaceEmbeddingChecksum(input.Source.Metadata().SHA256, store.PhotoFace{FaceID: input.Key, Box: *input.Box}) != reference.RenderedChecksum {
-				return store.EmbeddingInputGenerationRecord{}, errors.New("face embedding input drifted")
+			if embeddingInterfaceNil(input.Source) || input.Box == nil || processingstore.FaceEmbeddingChecksum(input.Source.Metadata().SHA256, processingstore.PhotoFace{FaceID: input.Key, Box: *input.Box}) != reference.RenderedChecksum {
+				return processingstore.EmbeddingInputGenerationRecord{}, errors.New("face embedding input drifted")
 			}
 		} else if embeddingInterfaceNil(input.Source) || input.Source.Metadata().SHA256 != reference.RenderedChecksum {
-			return store.EmbeddingInputGenerationRecord{}, errors.New("embedding execution original checksum drifted")
+			return processingstore.EmbeddingInputGenerationRecord{}, errors.New("embedding execution original checksum drifted")
 		}
 	}
 	if work.Binding.InputKind != document.EmbeddingInputRenditionChunk || work.InputGeneration.GenerationBlobHash == "" {
 		return work.InputGeneration, nil
 	}
-	hydrated, err := store.HydrateEmbeddingInputGeneration(work.InputGeneration, execution.InputGenerationJSON, execution.EvidenceJSON)
+	hydrated, err := processingstore.HydrateEmbeddingInputGeneration(work.InputGeneration, execution.InputGenerationJSON, execution.EvidenceJSON)
 	if err != nil {
-		return store.EmbeddingInputGenerationRecord{}, err
+		return processingstore.EmbeddingInputGenerationRecord{}, err
 	}
 	return hydrated, nil
 }
 
-func buildEmbeddingSet(work EmbeddingWork, result document.EmbeddingResult, now time.Time) (store.EmbeddingSetRecord, []byte, error) {
+func buildEmbeddingSet(work EmbeddingWork, result document.EmbeddingResult, now time.Time) (processingstore.EmbeddingSetRecord, []byte, error) {
 	keys := make([]string, 0, len(result.Vectors))
 	checksums := make([]string, 0, len(result.Vectors))
 	values := make([][]float64, 0, len(result.Vectors))
@@ -1533,32 +1581,32 @@ func buildEmbeddingSet(work EmbeddingWork, result document.EmbeddingResult, now 
 		Metric: work.Descriptor.Metric, Normalization: work.Descriptor.Normalization,
 		Dimension: work.Descriptor.Dimension, InputKeys: keys, InputChecksums: checksums, Values: values})
 	if err != nil {
-		return store.EmbeddingSetRecord{}, nil, err
+		return processingstore.EmbeddingSetRecord{}, nil, err
 	}
 	payload, checksum, err := document.EncodeVectorSetV1(set)
 	if err != nil {
-		return store.EmbeddingSetRecord{}, nil, err
+		return processingstore.EmbeddingSetRecord{}, nil, err
 	}
-	space := store.EmbeddingVectorSpaceRecord{ID: work.VectorSpaceID,
-		ContractVersion: store.EmbeddingVectorSpaceContractV1, Descriptor: work.Descriptor}
+	space := processingstore.EmbeddingVectorSpaceRecord{ID: work.VectorSpaceID,
+		ContractVersion: processingstore.EmbeddingVectorSpaceContractV1, Descriptor: work.Descriptor}
 	var profile document.ProcessingProfileV1
 	if err := json.Unmarshal(work.ProcessingProfile.CanonicalProfile, &profile); err != nil {
-		return store.EmbeddingSetRecord{}, nil, err
+		return processingstore.EmbeddingSetRecord{}, nil, err
 	}
 	_, fingerprints, err := document.CanonicalProfile(profile)
 	if err != nil {
-		return store.EmbeddingSetRecord{}, nil, err
+		return processingstore.EmbeddingSetRecord{}, nil, err
 	}
 	if work.VectorSpaceID != fingerprints.VectorSpace[work.Binding.Name] {
-		space.ContractVersion = store.EmbeddingVectorSpaceContractV2
+		space.ContractVersion = processingstore.EmbeddingVectorSpaceContractV2
 	}
-	vectorSet := store.EmbeddingVectorSetRecord{ID: checksum, ContractVersion: store.EmbeddingVectorSetContractV1,
+	vectorSet := processingstore.EmbeddingVectorSetRecord{ID: checksum, ContractVersion: processingstore.EmbeddingVectorSetContractV1,
 		VectorSpaceID: work.VectorSpaceID, PayloadBlobHash: workerHashBytes(payload), PayloadSize: int64(len(payload)),
 		PayloadChecksum: checksum, Payload: payload}
 	setID := workerHashString("embedding-set/v1\x00" + work.VaultID + "\x00" + work.ContentVersionID + "\x00" +
 		work.ProcessingProfile.Fingerprint + "\x00" + work.Binding.Name + "\x00" + string(work.Binding.InputKind) + "\x00" +
 		work.InputGeneration.ID + "\x00" + checksum)
-	record := store.EmbeddingSetRecord{ID: setID, VaultID: work.VaultID, BindingID: work.Binding.Name,
+	record := processingstore.EmbeddingSetRecord{ID: setID, VaultID: work.VaultID, BindingID: work.Binding.Name,
 		InputKind: work.Binding.InputKind, ContentVersionID: work.ContentVersionID,
 		ProcessingProfileFingerprint: work.ProcessingProfile.Fingerprint,
 		EmbeddingInputFingerprint:    work.EmbeddingInputFingerprint,
@@ -1597,10 +1645,10 @@ func embeddingInterfaceNil(value any) bool {
 	return reflected.Kind() == reflect.Pointer && reflected.IsNil()
 }
 
-func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingWork, generation *store.EmbeddingInputGenerationRecord) (document.EmbeddingResult, bool, error) {
+func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingWork, generation *processingstore.EmbeddingInputGenerationRecord) (document.EmbeddingResult, bool, error) {
 	for after, semanticID := "", worker.semanticVectorIdentity(work.Descriptor); ; {
-		retained, err := worker.catalog.FindReusableEmbeddingSet(ctx, work, after, semanticID)
-		if errors.Is(err, store.ErrNotFound) {
+		retained, err := worker.catalog.FindReusableEmbeddingSet(ctx, work, after, semanticID, !worker.providerSeesOnlyRenderedInput(work.Descriptor))
+		if errors.Is(err, corestore.ErrNotFound) {
 			return document.EmbeddingResult{}, false, nil
 		}
 		if err != nil {
@@ -1614,7 +1662,7 @@ func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingW
 		if err != nil {
 			continue
 		}
-		decoded, err := store.ValidateReusableEmbeddingPayload(retained, payload)
+		decoded, err := processingstore.ValidateReusableEmbeddingPayload(retained, payload)
 		if err != nil || len(decoded.InputKeys) > worker.maxRows || decoded.Dimension > worker.maxDimensions {
 			continue
 		}
@@ -1622,6 +1670,19 @@ func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingW
 			*generation, err = hydrateEmbeddingGeneration(ctx, worker.generationBlobs, work.InputGeneration)
 			if err != nil {
 				return document.EmbeddingResult{}, false, err
+			}
+			if !worker.providerSeesOnlyRenderedInput(work.Descriptor) {
+				currentInputs, err := embeddingGenerationInputs(*generation, work.Descriptor.ModelInput)
+				if err != nil {
+					return document.EmbeddingResult{}, false, err
+				}
+				retainedGeneration, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, retained.InputGeneration)
+				if err != nil {
+					continue
+				}
+				if retainedInputs, err := embeddingGenerationInputs(retainedGeneration, work.Descriptor.ModelInput); err != nil || !sameEmbeddingInputMetadata(currentInputs, retainedInputs) {
+					continue
+				}
 			}
 		}
 		result := document.EmbeddingResult{Vectors: make([]document.EmbeddingVector, len(decoded.InputKeys))}
@@ -1642,17 +1703,48 @@ func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingW
 	}
 }
 
-func (worker *EmbeddingWorker) semanticVectorIdentity(descriptor document.EmbeddingDescriptor) string {
+func sameEmbeddingInputMetadata(a, b []document.EmbeddingInput) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !slices.Equal(a[i].HeadingPath, b[i].HeadingPath) || !slices.Equal(a[i].SourceSpans, b[i].SourceSpans) {
+			return false
+		}
+	}
+	return true
+}
+
+// These adapters keep keys local and send rendered input without them.
+func (worker *EmbeddingWorker) providerSeesOnlyRenderedInput(descriptor document.EmbeddingDescriptor) bool {
+	runtime := worker.providerRuntime(descriptor)
+	if runtime == nil {
+		return false
+	}
+	switch runtime.provider.(type) {
+	case *openaicompat.Client, *openai.Client, *document.LocalPhotoProvider, *cohere.Client, *gemini.Client:
+		return true
+	default:
+		return false
+	}
+}
+
+func (worker *EmbeddingWorker) providerRuntime(descriptor document.EmbeddingDescriptor) *ProviderEmbeddingRuntime {
 	runtime, ok := worker.runtime.(*ProviderEmbeddingRuntime)
 	if !ok {
 		registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
 		if !ok {
-			return ""
+			return nil
 		}
 		registry.mu.RLock()
 		runtime, _ = registry.runtimes[descriptor.Fingerprint].(*ProviderEmbeddingRuntime)
 		registry.mu.RUnlock()
 	}
+	return runtime
+}
+
+func (worker *EmbeddingWorker) semanticVectorIdentity(descriptor document.EmbeddingDescriptor) string {
+	runtime := worker.providerRuntime(descriptor)
 	if runtime == nil || !reflect.DeepEqual(runtime.provider.Descriptor(), descriptor) {
 		return ""
 	}

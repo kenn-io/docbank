@@ -11,6 +11,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -23,7 +26,16 @@ type photoImportStartOutput struct {
 func NewPhotoImportRunner(d Deps) ingest.PhotoImportRunner {
 	runner := ingest.PhotoImportRunner{
 		Ingester: &ingest.Ingester{Store: d.Store, Blobs: d.Blobs},
-		Options:  ingest.PhotoImportOptions{SettleInterval: ingest.DefaultPhotoImportSettleInterval},
+		Options: ingest.PhotoImportOptions{
+			SettleInterval: ingest.DefaultPhotoImportSettleInterval,
+			CaptureIdentity: ingest.PhotoCaptureIdentityExtractor{
+				Fingerprint: processing.SourceMetadataExtractorFingerprint,
+				FromReader:  processing.PhotoCaptureIdentityFromReader,
+				FromBlob: func(ctx context.Context, target photostore.SourceMetadataTarget) (photostore.PhotoCaptureIdentity, error) {
+					return processing.PhotoCaptureIdentityFromBlob(ctx, d.Blobs, target)
+				},
+			},
+		},
 	}
 	if d.Gate != nil {
 		runner.Options.Mutate = d.Gate.MutateContext
@@ -55,7 +67,7 @@ func registerPhotoImportRoutes(api huma.API, d Deps, g *gate) {
 				Import *store.BrowserPhotoImport `json:"import,omitempty"`
 			}
 		}{}
-		if found {
+		if found && (in.SourceID != "" || d.photoImportUnfinished(item.IngestID)) {
 			out.Body.Import = &item
 		}
 		return out, nil
@@ -80,11 +92,11 @@ func registerPhotoImportRoutes(api huma.API, d Deps, g *gate) {
 		if d.Jobs == nil {
 			return nil, NewError(http.StatusServiceUnavailable, "photo_import_unavailable", "background job supervisor is unavailable")
 		}
-		request, err := json.Marshal(store.PhotoImportRequest{SourceRoot: in.Body.SourceRoot, Destination: in.Body.Destination})
+		request, err := json.Marshal(photostore.PhotoImportRequest{SourceRoot: in.Body.SourceRoot, Destination: in.Body.Destination})
 		if err != nil {
 			return nil, err
 		}
-		operation, err := d.Store.CreateLocalOperation(ctx, store.StorageOperationKindPhotoImport, string(request))
+		operation, err := d.Store.CreateLocalOperation(ctx, processingstore.StorageOperationKindPhotoImport, string(request))
 		if err != nil {
 			return nil, FromStoreError(err)
 		}

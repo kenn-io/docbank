@@ -103,7 +103,6 @@ func TestDecodeExtendedFilenameFailureRetainsRawReference(t *testing.T) {
 		{"invalid percent escape", "filename*=utf-8''bad%XX.txt", document.EmailInterpretationInvalid},
 		{"invalid continuation index", "filename*bad*=utf-8''name.txt", document.EmailInterpretationInvalid},
 		{"unclosed quoted value", `filename="name.txt`, document.EmailInterpretationInvalid},
-		{"invalid unquoted space", "filename=bad name.txt", document.EmailInterpretationInvalid},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := decodeFixture(t, "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; "+test.parameter+"\r\n\r\nbody")

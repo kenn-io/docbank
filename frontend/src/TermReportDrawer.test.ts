@@ -5,6 +5,7 @@ import { drawerPage } from "./drawerNavigation.js";
 import { problem } from "./test-response.js";
 import { formatDate } from "./format.js";
 import { readFileSync } from "node:fs";
+import { settle } from "./test-settle.js";
 
 beforeEach(() => {
   localStorage.clear();
@@ -327,8 +328,17 @@ it("merges continued date evidence into one document card and retains its choice
     "value",
     "Checked the first source date",
   );
-  expect(screen.getByRole("radio", { name: /2026-03-17/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Load more dates" })).toBeNull();
+
+  await fireEvent.click(screen.getByRole("radio", { name: /2026-03-17/ }));
+  await fireEvent.click(screen.getByRole("button", { name: "Review dates" }));
+  await waitFor(() => expect(screen.queryByText("Document 2")).toBeNull());
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Create report with these date choices" }),
+  );
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Give a reason for document 2. Select Load more dates to show it.",
+  );
 });
 
 it.each([false, true])(
@@ -345,7 +355,7 @@ it.each([false, true])(
     const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
     const candidate = {
       id: "date-1",
-      document,
+      document: { node_id: 2, version_id: "v2", sha256: "b".repeat(64) },
       role: "document_date",
       raw: rendition ? String.raw`01\/02\/2026` : "01/02/2026",
       source_class: "content",
@@ -407,7 +417,7 @@ it.each([false, true])(
     );
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
-      "Enter a reviewed date and source timezone for each interpreted date.",
+      "Enter a reviewed date and source timezone for document 1.",
     );
     expect(revisions).toHaveLength(0);
     expect(screen.getByRole("radio", { name: /2026-02-31/ }).hasAttribute("disabled")).toBe(true);
@@ -422,6 +432,7 @@ it.each([false, true])(
     );
     await waitFor(() => expect(revisions).toHaveLength(1));
     expect(revisions[0].choices[0]).toMatchObject({
+      document: candidate.document,
       action: "interpret",
       reviewed_date: "2026-01-02",
       reviewed_timezone: "UTC",
@@ -449,7 +460,10 @@ it.each([false, true])(
       screen.getByRole("button", { name: "Create report with these date choices" }),
     );
     await waitFor(() => expect(revisions).toHaveLength(2));
-    expect(revisions[1].choices[0]).toMatchObject({ action: "select" });
+    expect(revisions[1].choices[0]).toMatchObject({
+      action: "select",
+      document: candidate.document,
+    });
     expect(revisions[1].choices[0]).not.toHaveProperty("reviewed_role");
   },
 );
@@ -543,7 +557,10 @@ it("loads a prior request, changes its source, and sends a fresh run without old
     onauthfailure: vi.fn(),
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
+  const attachmentNote = "Email attachments aren't included.";
+  expect(screen.queryByText(attachmentNote)).toBeNull();
   await fireEvent.click(screen.getByRole("radio", { name: "Selected imports" }));
+  expect(screen.getByText(attachmentNote)).toBeTruthy();
   await fireEvent.click(await screen.findByRole("checkbox", { name: /New source/ }));
   await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
   await waitFor(() => expect(submitted).toHaveLength(1));
@@ -1004,7 +1021,7 @@ it("restores typed report terms after reopening and clears them once the report 
   expect(screen.queryByRole("textbox", { name: "Expression for term 2" })).toBeNull();
 });
 
-it("restores typed report terms when Run report opens the form, and Cancel clears them", async () => {
+it("restores typed report terms when Run report opens the form, and only Discard clears them", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
   openReport("", true);
   await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
@@ -1012,6 +1029,12 @@ it("restores typed report terms when Run report opens the form, and Cancel clear
     target: { value: "typed" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "typed",
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
   expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
     "value",
@@ -1093,8 +1116,7 @@ it("keeps terms typed after an earlier report started", async () => {
   first.unmount();
   openReport("alpha");
   await fireEvent.input(term2(), { target: { value: "gamma" } });
-  finish();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle(finish);
   cleanup();
   openReport("alpha");
   expect(term2()).toHaveProperty("value", "gamma");
@@ -1176,4 +1198,70 @@ it("keeps a search's report draft when an unchanged report from another search r
   cleanup();
   openReport("alpha");
   expect(term2()).toHaveProperty("value", "beta");
+});
+
+it("restores typed report options after Escape closes the drawer", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  const option = (name: string) => screen.getByRole("textbox", { name });
+  openReport("alpha");
+  await fireEvent.click(screen.getByText("Options"));
+  await fireEvent.input(option("Processing profile"), { target: { value: "scans" } });
+  await fireEvent.input(option("Report timezone"), { target: { value: "Europe/Madrid" } });
+  await fireEvent.input(option("Fallback source timezone"), { target: { value: "Asia/Tokyo" } });
+  cleanup();
+  openReport("alpha");
+  await fireEvent.click(screen.getByText("Options"));
+  expect(option("Processing profile")).toHaveProperty("value", "scans");
+  expect(option("Report timezone")).toHaveProperty("value", "Europe/Madrid");
+  expect(option("Fallback source timezone")).toHaveProperty("value", "Asia/Tokyo");
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(option("Report timezone")).toHaveProperty("value", "UTC");
+});
+
+it("asks before Escape drops a typed date reason", async () => {
+  const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
+  const candidate = {
+    id: "date-1",
+    document,
+    role: "document_date",
+    raw: "2026-01-15",
+    source_class: "content",
+    locator: { evidence_sha256: "b".repeat(64), start_byte: 0, end_byte: 10 },
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url).includes("/dates"))
+      return json({
+        members: [{ document, selection: {}, candidates_complete: true, candidates: [candidate] }],
+      });
+    if (init?.method === "POST")
+      return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
+    return json({ items: [], total: 0 });
+  });
+  const onclose = vi.fn();
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "alpha",
+    onclose,
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  const review = await screen.findByRole("button", { name: "Review dates" });
+  await waitFor(() => expect(review).toHaveProperty("disabled", false));
+  await fireEvent.click(review);
+  await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
+    target: { value: "Checked the source" },
+  });
+  const escape = () => fireEvent.keyDown(window.document.body, { key: "Escape" });
+  await escape();
+  const question = await screen.findByRole("dialog", { name: "Discard date choices?" });
+  expect(onclose).not.toHaveBeenCalled();
+  await fireEvent.click(within(question).getByRole("button", { name: "Keep reviewing" }));
+  expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
+    "value",
+    "Checked the source",
+  );
+  await escape();
+  await fireEvent.click(await screen.findByRole("button", { name: "Discard choices" }));
+  await waitFor(() => expect(onclose).toHaveBeenCalledOnce());
 });

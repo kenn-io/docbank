@@ -19,7 +19,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/redactiontest"
 )
 
@@ -33,8 +33,7 @@ func TestTaskBResolvedPaddingIsBurnedExactlyOnce(t *testing.T) {
 				ID: "11111111-1111-4111-8111-111111111111", MemberID: "22222222-2222-4222-8222-222222222222", Action: "redact",
 				Selector: redaction.Selector{Kind: "text", MapSHA256: textMap.SHA256, Span: &redaction.Span{Start: 4, End: 5}},
 			}
-			plan, err := redaction.Resolve(textMap, "redact_selected", []redaction.Decision{decision}, recipe)
-			require.NoError(t, err)
+			plan := mustResolve(t, textMap, []redaction.Decision{decision}, recipe)
 			require.Len(t, plan.RedactBoxes, 1)
 			got, err := PlanPixels(textMap.Pages[0], plan.RedactBoxes, recipe)
 			require.NoError(t, err)
@@ -45,8 +44,7 @@ func TestTaskBResolvedPaddingIsBurnedExactlyOnce(t *testing.T) {
 
 			pixels := image.NewNRGBA(image.Rect(0, 0, dpi, dpi))
 			draw.Draw(pixels, pixels.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-			burned, err := Burn(Raster{Pixels: pixels, Page: textMap.Pages[0], DPI: dpi}, plan.RedactBoxes, recipe)
-			require.NoError(t, err)
+			burned := mustBurn(t, Raster{Pixels: pixels, Page: textMap.Pages[0], DPI: dpi}, plan.RedactBoxes, recipe)
 			require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(want.Min.X, want.Min.Y))
 			require.Equal(t, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, burned.Pixels.NRGBAAt(want.Max.X, want.Min.Y), "a third renderer-side padding pixel would destroy retained content")
 		})
@@ -58,24 +56,27 @@ func TestTaskBRotatedCroppedHiddenObjectsProduceFreshOutput(t *testing.T) {
 	writeTaskBEvidence(t, "rotated-cropped-source.pdf", source)
 	recipe := qualificationRecipe()
 	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("rotated cropped output frame")), Width: 100000, Height: 75000, Span: redaction.Span{End: 13}}
-	engine, err := NewPDFium(recipe)
-	require.NoError(t, err)
+	engine := mustPDFium(t, recipe)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(source), Size: int64(len(source)), SHA256: digest(source), StagingDirectory: t.TempDir()}, page, recipe)
-	require.NoError(t, err)
+	raster := mustRender(t, engine, Source{Reader: bytes.NewReader(source), Size: int64(len(source)), SHA256: digest(source), StagingDirectory: t.TempDir()}, page, recipe)
 	require.NoError(t, engine.Close())
 
 	mask := redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X1: 50000, Y1: page.Height}
-	burned, err := Burn(raster, []redaction.Box{mask}, recipe)
-	require.NoError(t, err)
+	burned := mustBurn(t, raster, []redaction.Box{mask}, recipe)
 	maskPixels, err := PlanPixels(page, []redaction.Box{mask}, recipe)
 	require.NoError(t, err)
 	boundary := maskPixels[0].Max.X
 	require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(boundary-1, 100))
 	require.Equal(t, raster.Pixels.NRGBAAt(boundary, 100), burned.Pixels.NRGBAAt(boundary, 100), "the first retained pixel adjacent to the mask must survive")
 
-	runBox := redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X0: 60000, Y0: 10000, X1: 95000, Y1: 16000}
-	plan, artifact := taskBFreshArtifact(t, page, burned.Pixels, []redaction.Box{mask}, []redaction.Run{{Kind: "text", Text: "𠮷 retained", Page: 1, SourceSpan: &redaction.Span{End: 13}, Boxes: []redaction.Box{runBox}, FontSizeMilliPoints: 11000}}, recipe)
+	first := redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X0: 60000, Y0: 10000, X1: 67000, Y1: 16000}
+	second := first
+	second.X0, second.X1 = first.X1, 95000
+	runs := []redaction.Run{
+		{Kind: "text", Text: "𠮷 ", Page: 1, SourceSpan: &redaction.Span{End: 5}, Boxes: []redaction.Box{first}, FontSizeMilliPoints: 11000},
+		{Kind: "text", Text: "retained", Page: 1, Anchor: 5, SourceSpan: &redaction.Span{Start: 5, End: 13}, Boxes: []redaction.Box{second}, FontSizeMilliPoints: 11000},
+	}
+	plan, artifact := taskBFreshArtifact(t, page, burned.Pixels, []redaction.Box{mask}, runs, recipe)
 	var output bytes.Buffer
 	require.NoError(t, WriteFresh(t.Context(), &output, &artifactSequence{pages: []PageArtifact{artifact}}, plan, PDFWriteOptions{Recipe: recipe, StagingDirectory: t.TempDir(), MaxBytes: recipe.MaxStagingBytes}))
 	require.NoError(t, VerifyFreshWithRecipe(t.Context(), bytes.NewReader(output.Bytes()), int64(output.Len()), verificationFor(t, []PageArtifact{artifact}), recipe))
@@ -93,8 +94,7 @@ func TestTaskBImageOnlyPartialOverlappingMasks(t *testing.T) {
 		{Page: 1, FrameSHA256: page.FrameSHA256, X1: 7000, Y1: 7000},
 		{Page: 1, FrameSHA256: page.FrameSHA256, X0: 3000, Y0: 3000, X1: 10000, Y1: 10000},
 	}
-	burned, err := Burn(raster, masks, recipe)
-	require.NoError(t, err)
+	burned := mustBurn(t, raster, masks, recipe)
 	require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(30, 30), "first-mask-only pixels must be black")
 	require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(150, 150), "overlap pixels must be black")
 	require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(270, 270), "second-mask-only pixels must be black")
@@ -105,8 +105,7 @@ func TestTaskBImageOnlyPartialOverlappingMasks(t *testing.T) {
 func TestTaskBImageOnlyFullPageMaskFreshOutput(t *testing.T) {
 	recipe, page, raster := taskBImageOnlyRaster(t)
 	mask := redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X1: 10000, Y1: 10000}
-	burned, err := Burn(raster, []redaction.Box{mask}, recipe)
-	require.NoError(t, err)
+	burned := mustBurn(t, raster, []redaction.Box{mask}, recipe)
 	for y := range 300 {
 		for x := range 300 {
 			require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(x, y))
@@ -126,11 +125,9 @@ func taskBImageOnlyRaster(t *testing.T) (redaction.Recipe, redaction.Page, Raste
 	recipe := qualificationRecipe()
 	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("image-only output frame")), Width: 10000, Height: 10000}
 	source := taskBImageOnlySource(t)
-	engine, err := NewPDFium(recipe)
-	require.NoError(t, err)
+	engine := mustPDFium(t, recipe)
 	defer func() { require.NoError(t, engine.Close()) }()
-	raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(source), Size: int64(len(source)), SHA256: digest(source), StagingDirectory: t.TempDir()}, page, recipe)
-	require.NoError(t, err)
+	raster := mustRender(t, engine, Source{Reader: bytes.NewReader(source), Size: int64(len(source)), SHA256: digest(source), StagingDirectory: t.TempDir()}, page, recipe)
 	return recipe, page, raster
 }
 
@@ -169,8 +166,7 @@ func TestTaskBQualifiedLimitsAndSinglePageBuffering(t *testing.T) {
 
 func taskBFreshArtifact(t *testing.T, page redaction.Page, pixels image.Image, masks []redaction.Box, runs []redaction.Run, recipe redaction.Recipe) (redaction.Resolved, PageArtifact) {
 	t.Helper()
-	recipeBytes, err := canonical.Marshal(recipe)
-	require.NoError(t, err)
+	recipeBytes := mustCanonical(t, recipe)
 	plan := redaction.Resolved{Contract: "redaction-plan/v1", MapSHA256: digest([]byte("task B synthetic map")), RecipeSHA256: digest(recipeBytes), PageCount: 1, Pages: []redaction.Page{page}, Gaps: []redaction.Gap{}, RedactBoxes: masks, Removed: []redaction.Span{}, Runs: runs, UncertainDecisionIDs: []string{}, Regions: []redaction.RedactionRegion{}}
 	sealPlan(t, &plan)
 	layout := redaction.PageLayout{Source: page, Output: page}

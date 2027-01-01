@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,9 +13,28 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
+
+//nolint:paralleltest // Replaces the process-wide default logger.
+func TestDocumentEventRestoreCancellationDoesNotWarnAboutRetries(t *testing.T) {
+	catalog := openDocumentEventTestStore(t)
+	var logged strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, drainRestoreEvents(ctx, catalog), context.Canceled)
+	require.NotContains(t, logged.String(), "retrying pending timeline entries individually")
+}
 
 func TestDocumentEventRestoreDrainPublishesAnEmptyVault(t *testing.T) {
 	t.Parallel()
@@ -124,12 +144,12 @@ func TestDocumentEventEmailActorsMatchPersonIdentity(t *testing.T) {
 
 				person, err := catalog.CreatePerson(ctx, "Synthetic sender", "operator")
 				require.NoError(t, err)
-				_, err = catalog.AddPersonIdentity(ctx, person.PersonID, person.Revision, store.PersonIdentity{
+				_, err = catalog.AddPersonIdentity(ctx, person.PersonID, person.Revision, peoplestore.PersonIdentity{
 					Kind: "email", ValueDisplay: address, Origin: "operator", EvidenceKind: "operator_assertion",
 					EvidenceID: "sender-claim", Confidence: "operator_asserted",
 				})
 				require.NoError(t, err)
-				keys, err := catalog.ActorKeysForPerson(ctx, store.PersonActorKeysRequest{PersonID: person.PersonID})
+				keys, err := catalog.ActorKeysForPerson(ctx, peoplestore.PersonActorKeysRequest{PersonID: person.PersonID})
 				require.NoError(t, err)
 				require.Equal(t, []string{event.Actors[0].ActorKey}, keys.Items)
 			})
@@ -214,14 +234,14 @@ func TestDocumentEventRebuildDoesNotRecreatePurgedRendition(t *testing.T) {
 		assertSourceDate()
 
 		purge, err := fixture.catalog.PurgeDerivatives(
-			t.Context(), store.PurgeRequest{ContentVersionIDs: []string{fixture.versionID}},
+			t.Context(), processingstore.PurgeRequest{ContentVersionIDs: []string{fixture.versionID}},
 		)
 		require.NoError(t, err)
 		require.Equal(t, 1, purge.RemovedHeads)
 		_, err = fixture.catalog.ActiveRendition(
 			t.Context(), fixture.versionID, fixture.profile.Fingerprint,
 		)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		assertSourceDate()
 
 		require.NoError(t, RebuildDocumentEvents(t.Context(), fixture.catalog))
@@ -229,7 +249,7 @@ func TestDocumentEventRebuildDoesNotRecreatePurgedRendition(t *testing.T) {
 		_, err = fixture.catalog.ActiveRendition(
 			t.Context(), fixture.versionID, fixture.profile.Fingerprint,
 		)
-		require.ErrorIs(t, err, store.ErrNotFound,
+		require.ErrorIs(t, err, corestore.ErrNotFound,
 			"the timeline worker must not recreate a purged rendition")
 	})
 }
@@ -259,7 +279,7 @@ func TestDocumentEventRestoreDrainRecordsUnavailableUntilANewEpoch(t *testing.T)
 		require.Zero(t, coverage.Pending)
 
 		_, err = catalog.DocumentEventsForVersion(t.Context(), created.CurrentVersionID)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		targets, err := catalog.MissingDocumentEventTargetsAfter(
 			t.Context(), DocumentEventsDeriverFingerprint, "", 25,
 		)
@@ -325,7 +345,7 @@ func TestDocumentEventRestoreDrainRecordsAggregateOutputAsUnavailable(t *testing
 		require.Zero(t, coverage.Pending)
 		require.Zero(t, coverage.Failed)
 		_, err = catalog.DocumentEventsForVersion(t.Context(), created.CurrentVersionID)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 	})
 }
 
@@ -333,12 +353,12 @@ func TestDocumentEventRestoreCompletionRejectsPendingAndFailed(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name     string
-		coverage store.DocumentEventCoverage
+		coverage peoplestore.DocumentEventCoverage
 		want     bool
 	}{
-		{name: "pending", coverage: store.DocumentEventCoverage{Pending: 1}, want: true},
-		{name: "failed", coverage: store.DocumentEventCoverage{Failed: 1}, want: true},
-		{name: "unavailable", coverage: store.DocumentEventCoverage{Unavailable: 1}},
+		{name: "pending", coverage: peoplestore.DocumentEventCoverage{Pending: 1}, want: true},
+		{name: "failed", coverage: peoplestore.DocumentEventCoverage{Failed: 1}, want: true},
+		{name: "unavailable", coverage: peoplestore.DocumentEventCoverage{Unavailable: 1}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			require.Equal(t, testCase.want, documentEventRestoreIncomplete(testCase.coverage))
@@ -379,7 +399,7 @@ func TestDocumentEventBackfillRestartDoesNotCompleteAStaleBuild(t *testing.T) {
 		first.DrainOnce = true
 		err = first.Run(ctx)
 		require.ErrorIs(t, err, context.Canceled)
-		require.ErrorIs(t, staleCatalog.publishErr, store.ErrDocumentEventInputsChanged)
+		require.ErrorIs(t, staleCatalog.publishErr, peoplestore.ErrDocumentEventInputsChanged)
 
 		require.NoError(t, catalog.RefreshDocumentEventBuilds(t.Context()))
 		build, err = catalog.DocumentEventBuild(t.Context(), build.OperationID)
@@ -444,16 +464,16 @@ func TestDocumentEventBackfillReportsProgressBeforeTheScanDrains(t *testing.T) {
 func TestDocumentEventBackfillGatesEachMutationOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		target := store.DocumentEventTarget{
+		target := peoplestore.DocumentEventTarget{
 			ContentVersionID: "91000000-0000-4000-8000-000000000009",
 			NodeID:           1, BlobHash: testDigest("gated"), Size: 1, MIMEType: "text/plain",
 			RecordedAt: "2026-09-12T01:02:03Z", InputEpoch: 1,
 		}
 		catalog := &gatedDocumentEventCatalog{
 			target: target,
-			snapshot: store.DocumentEventEvidenceSnapshot{
+			snapshot: peoplestore.DocumentEventEvidenceSnapshot{
 				VaultUID: "91000000-0000-4000-8000-000000000010",
-				Target:   target, Bindings: []store.BoundProvenanceEventInput{},
+				Target:   target, Bindings: []peoplestore.BoundProvenanceEventInput{},
 				InputsSHA256: testDigest("gated-inputs"),
 			},
 			pending: true,
@@ -480,16 +500,16 @@ func TestDocumentEventBackfillGatesEachMutationOnce(t *testing.T) {
 
 func TestDocumentEventBackfillClassifiesOnlyCapturedTerminalEvidence(t *testing.T) {
 	t.Parallel()
-	target := store.DocumentEventTarget{ContentVersionID: "92000000-0000-4000-8000-000000000009"}
+	target := peoplestore.DocumentEventTarget{ContentVersionID: "92000000-0000-4000-8000-000000000009"}
 	t.Run("corruption wins over exhaustion", func(t *testing.T) {
 		catalog := &documentEventFailureCatalog{
-			snapshot: store.DocumentEventEvidenceSnapshot{InputsSHA256: testDigest("captured")},
+			snapshot: peoplestore.DocumentEventEvidenceSnapshot{InputsSHA256: testDigest("captured")},
 			loadErr: errors.Join(
-				store.ErrDocumentEventEvidenceUnavailable, store.ErrSourceMetadataCorrupt,
+				peoplestore.ErrDocumentEventEvidenceUnavailable, photostore.ErrSourceMetadataCorrupt,
 			),
 		}
 		completed, err := BackfillDocumentEventTargets(
-			t.Context(), catalog, []store.DocumentEventTarget{target},
+			t.Context(), catalog, []peoplestore.DocumentEventTarget{target},
 		)
 		require.NoError(t, err)
 		require.Equal(t, 1, completed)
@@ -497,19 +517,19 @@ func TestDocumentEventBackfillClassifiesOnlyCapturedTerminalEvidence(t *testing.
 		require.Equal(t, 1, catalog.attempts)
 	})
 	t.Run("missing digest remains transient", func(t *testing.T) {
-		catalog := &documentEventFailureCatalog{loadErr: store.ErrSourceMetadataCorrupt}
+		catalog := &documentEventFailureCatalog{loadErr: photostore.ErrSourceMetadataCorrupt}
 		completed, err := BackfillDocumentEventTargets(
-			t.Context(), catalog, []store.DocumentEventTarget{target},
+			t.Context(), catalog, []peoplestore.DocumentEventTarget{target},
 		)
-		require.ErrorIs(t, err, store.ErrSourceMetadataCorrupt)
+		require.ErrorIs(t, err, photostore.ErrSourceMetadataCorrupt)
 		require.Zero(t, completed)
 		require.Zero(t, catalog.attempts)
 	})
 }
 
 type gatedDocumentEventCatalog struct {
-	target       store.DocumentEventTarget
-	snapshot     store.DocumentEventEvidenceSnapshot
+	target       peoplestore.DocumentEventTarget
+	snapshot     peoplestore.DocumentEventEvidenceSnapshot
 	pending      bool
 	gateDepth    int
 	gateCalls    int
@@ -535,38 +555,38 @@ func (catalog *gatedDocumentEventCatalog) EnsureDocumentEventRecipe(context.Cont
 
 func (catalog *gatedDocumentEventCatalog) MissingDocumentEventTargetsAfter(
 	_ context.Context, _ string, after string, _ int,
-) ([]store.DocumentEventTarget, error) {
+) ([]peoplestore.DocumentEventTarget, error) {
 	if catalog.gateDepth != 0 {
 		return nil, errors.New("document event scan ran inside its mutation gate")
 	}
 	if catalog.pending && after == "" {
-		return []store.DocumentEventTarget{catalog.target}, nil
+		return []peoplestore.DocumentEventTarget{catalog.target}, nil
 	}
-	return []store.DocumentEventTarget{}, nil
+	return []peoplestore.DocumentEventTarget{}, nil
 }
 
 func (catalog *gatedDocumentEventCatalog) LoadDocumentEventEvidence(
-	context.Context, store.DocumentEventTarget,
-) (store.DocumentEventEvidenceSnapshot, error) {
+	context.Context, peoplestore.DocumentEventTarget,
+) (peoplestore.DocumentEventEvidenceSnapshot, error) {
 	if err := catalog.requireGate(); err != nil {
-		return store.DocumentEventEvidenceSnapshot{}, err
+		return peoplestore.DocumentEventEvidenceSnapshot{}, err
 	}
 	return catalog.snapshot, nil
 }
 
 func (catalog *gatedDocumentEventCatalog) PublishDocumentEvents(
-	context.Context, store.DocumentEventTarget, string, string, []byte,
-) (store.DocumentEventGeneration, error) {
+	context.Context, peoplestore.DocumentEventTarget, string, string, []byte,
+) (peoplestore.DocumentEventGeneration, error) {
 	if err := catalog.requireGate(); err != nil {
-		return store.DocumentEventGeneration{}, err
+		return peoplestore.DocumentEventGeneration{}, err
 	}
 	catalog.publishCalls++
 	catalog.pending = false
-	return store.DocumentEventGeneration{}, nil
+	return peoplestore.DocumentEventGeneration{}, nil
 }
 
 func (catalog *gatedDocumentEventCatalog) RecordDocumentEventAttempt(
-	context.Context, store.DocumentEventTarget, string, string, []byte,
+	context.Context, peoplestore.DocumentEventTarget, string, string, []byte,
 ) error {
 	return errors.New("unexpected terminal document event attempt")
 }
@@ -582,20 +602,20 @@ func (catalog *gatedDocumentEventCatalog) RefreshDocumentEventBuilds(context.Con
 type documentEventFailureCatalog struct {
 	DocumentEventCatalog
 
-	snapshot      store.DocumentEventEvidenceSnapshot
+	snapshot      peoplestore.DocumentEventEvidenceSnapshot
 	loadErr       error
 	recordedState string
 	attempts      int
 }
 
 func (catalog *documentEventFailureCatalog) LoadDocumentEventEvidence(
-	context.Context, store.DocumentEventTarget,
-) (store.DocumentEventEvidenceSnapshot, error) {
+	context.Context, peoplestore.DocumentEventTarget,
+) (peoplestore.DocumentEventEvidenceSnapshot, error) {
 	return catalog.snapshot, catalog.loadErr
 }
 
 func (catalog *documentEventFailureCatalog) RecordDocumentEventAttempt(
-	_ context.Context, _ store.DocumentEventTarget, _ string, state string, _ []byte,
+	_ context.Context, _ peoplestore.DocumentEventTarget, _ string, state string, _ []byte,
 ) error {
 	catalog.recordedState = state
 	catalog.attempts++
@@ -613,11 +633,11 @@ type documentEventStaleOnceCatalog struct {
 
 func (catalog *documentEventStaleOnceCatalog) PublishDocumentEvents(
 	ctx context.Context,
-	target store.DocumentEventTarget,
+	target peoplestore.DocumentEventTarget,
 	fingerprint string,
 	inputsSHA256 string,
 	canonical []byte,
-) (store.DocumentEventGeneration, error) {
+) (peoplestore.DocumentEventGeneration, error) {
 	catalog.once.Do(catalog.mutate)
 	generation, err := catalog.Store.PublishDocumentEvents(
 		ctx, target, fingerprint, inputsSHA256, canonical,
@@ -683,7 +703,7 @@ func TestCalendarExtractorPublishedQueryPairing(t *testing.T) {
 			require.NoError(t, RebuildDocumentEvents(ctx, catalog))
 			value, err := query.Parse([]byte(`{"syntax":"advanced","text":"date:2026-03-10 date_kind:started"}`))
 			require.NoError(t, err)
-			page, err := catalog.MaterializeQuerySnapshot(ctx, store.SnapshotRequest{Query: value, PageSize: 50})
+			page, err := catalog.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, PageSize: 50})
 			require.NoError(t, err)
 			require.Equal(t, tc.want, len(page.Rows) == 1)
 		})
@@ -708,12 +728,62 @@ func TestWideEmailOffsetSearchUsesWrittenDate(t *testing.T) {
 	for _, date := range []string{"2026-03-09", "2026-03-10"} {
 		value, err := query.Parse([]byte(`{"syntax":"advanced","text":"date_kind:sent date:` + date + `"}`))
 		require.NoError(t, err)
-		page, err := catalog.MaterializeQuerySnapshot(ctx, store.SnapshotRequest{Query: value, PageSize: 50})
+		page, err := catalog.MaterializeQuerySnapshot(ctx, querystore.SnapshotRequest{Query: value, PageSize: 50})
 		require.NoError(t, err)
 		if date == "2026-03-10" {
 			require.Len(t, page.Rows, 1, date)
 		} else {
 			require.Empty(t, page.Rows, date)
 		}
+	}
+}
+
+type restoreFailureCatalog struct {
+	*store.Store
+
+	failList bool
+	pages    int
+}
+
+func (c *restoreFailureCatalog) MissingDocumentEventTargetsAfter(ctx context.Context, fingerprint, after string, limit int) ([]peoplestore.DocumentEventTarget, error) {
+	if c.failList {
+		c.failList = false
+		return nil, errors.New("temporary listing failure")
+	}
+	return c.Store.MissingDocumentEventTargetsAfter(ctx, fingerprint, after, limit)
+}
+
+func (c *restoreFailureCatalog) PublishDocumentEventPage(ctx context.Context, fingerprint string, page []peoplestore.DocumentEventPublication) error {
+	c.pages++
+	if c.pages == 1 {
+		return errors.New("temporary page failure")
+	}
+	return c.Store.PublishDocumentEventPage(ctx, fingerprint, page)
+}
+
+func TestDocumentEventRestoreRetries(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"listing", "page"} {
+		t.Run(name, func(t *testing.T) {
+			c := &restoreFailureCatalog{Store: openDocumentEventTestStore(t), failList: name == "listing"}
+			if c.failList {
+				node, err := c.CreateFile(t.Context(), c.RootID(), "pending.txt", testDigest("pending"), 1, "text/plain")
+				require.NoError(t, err)
+				publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, "pending", nil)
+				require.NoError(t, RebuildDocumentEvents(t.Context(), c))
+				view, err := c.DocumentEventsForVersion(t.Context(), node.CurrentVersionID)
+				require.NoError(t, err)
+				requireEventKind(t, view.Events.Events, "vault_recorded")
+				return
+			}
+			for i := range 26 {
+				file := string(rune('a'+i)) + ".txt"
+				node, err := c.CreateFile(t.Context(), c.RootID(), file, testDigest(file), 1, "text/plain")
+				require.NoError(t, err)
+				publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, file, nil)
+			}
+			require.NoError(t, RebuildDocumentEvents(t.Context(), c))
+			require.Equal(t, 2, c.pages)
+		})
 	}
 }

@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -23,15 +25,11 @@ type evidenceWindowFixture struct {
 func newEvidenceWindowFixture(t *testing.T) evidenceWindowFixture {
 	t.Helper()
 	f := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(f.catalog, f.blobs)
-	require.NoError(t, err)
-	published, err := publisher.PublishRendition(t.Context(), f.stage(t,
+	publisher := mustPublisher(t, f.catalog, f.blobs)
+	published := mustPublishRendition(t, publisher, f.stage(t,
 		publicationIDs{"evidence-build", "evidence-attachment"}, "aé界🙂z", "Synthetic evidence"))
-	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
-	require.NoError(t, err)
-	version, err := f.catalog.ContentVersionByID(t.Context(), f.versionID)
-	require.NoError(t, err)
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
+	version := mustVersion(t, f.catalog, f.versionID)
 	window, err := service.RenditionTextWindow(t.Context(), RenditionWindowRequest{VaultUID: f.catalog.VaultID(), NodeID: version.NodeID, ContentVersionID: f.versionID, AttachmentID: published.AttachmentID})
 	require.NoError(t, err)
 	return evidenceWindowFixture{publicationFixture: f, service: service, text: window.Text, request: EvidenceWindowRequest{
@@ -72,8 +70,8 @@ func TestEvidenceWindowAuthority(t *testing.T) {
 	for _, kind := range []string{"rename", "content replacement", "rendition replacement", "trash", "retirement", "pruning"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newEvidenceWindowFixture(t)
-			node, err := f.catalog.NodeByID(t.Context(), f.request.NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, f.catalog, f.request.NodeID)
+			var err error
 			switch kind {
 			case "rename":
 				_, _, err = f.catalog.Move(t.Context(), node.ID, f.catalog.RootID(), "renamed.pdf", node.Revision)
@@ -84,13 +82,13 @@ func TestEvidenceWindowAuthority(t *testing.T) {
 				require.NoError(t, e)
 				_, err = publisher.PublishRendition(t.Context(), f.stage(t, publicationIDs{"replacement-build", "replacement-attachment"}, "new text", "Replacement evidence"))
 			case "retirement":
-				_, err = f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{f.request.RenditionAttachmentID}})
+				_, err = f.catalog.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{AttachmentIDs: []string{f.request.RenditionAttachmentID}})
 			case "trash":
-				_, _, err = f.catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
+				_, _, err = f.catalog.Trash(t.Context(), node.ID, corestore.UnconditionalRev)
 			}
 			require.NoError(t, err)
 			if kind == "pruning" {
-				_, err = f.catalog.PruneContentVersions(t.Context(), node.ID, store.UnconditionalRev, store.VersionPruneSelector{VersionIDs: []string{f.request.ContentVersionID}}, true)
+				_, err = f.catalog.PruneContentVersions(t.Context(), node.ID, corestore.UnconditionalRev, store.VersionPruneSelector{VersionIDs: []string{f.request.ContentVersionID}}, true)
 				require.NoError(t, err)
 			}
 			got, err := f.service.ReadEvidenceWindow(t.Context(), f.request)

@@ -43,6 +43,10 @@ type HTTPServiceOptions struct {
 	// the decision could not be made, and the client receives 503 with code
 	// upload_undecided so that it retries. In both cases the upload's bytes
 	// are removed.
+	//
+	// Uploads to a vault that keeps its content in an object store overlap, and
+	// commit then includes sending the content there. Use a lock that uploads
+	// can share, or they wait for each other.
 	CommitUpload func(ctx context.Context, commit func() error) error
 
 	// Logger receives request failures. Nil uses slog.Default.
@@ -78,14 +82,7 @@ func (v *Vault) NewHTTPService(opts HTTPServiceOptions) (*HTTPService, error) {
 		Store: v.metadata, Blobs: v.blobs, Logger: opts.Logger,
 		Capabilities: capabilities, CommitUpload: opts.CommitUpload,
 		RemoveUncommittedUpload: v.removeUnrecordedLoose,
-		// Uploads wait their turn with every other writer to this vault.
-		Mutate: func(ctx context.Context, fn func() error) error {
-			if err := v.mutation.Lock(ctx); err != nil {
-				return err
-			}
-			defer v.mutation.Unlock()
-			return fn()
-		},
+		Mutate:                  embeddedMutationGate{vault: v}.MutateContext,
 	})
 	if err != nil {
 		return nil, err
@@ -109,7 +106,7 @@ func (s *HTTPService) Routes() []HTTPRoute {
 func (s *HTTPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.vault.begin(r.Context()); err != nil {
 		status := http.StatusServiceUnavailable
-		if !errors.Is(err, ErrClosed) {
+		if !errors.Is(err, ErrClosed) && !errors.Is(err, ErrOwnershipLost) {
 			status = http.StatusRequestTimeout
 		}
 		http.Error(w, http.StatusText(status), status)

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
 )
 
 func TestNodeProvenanceEndpointReturnsOriginAuthority(t *testing.T) {
@@ -26,10 +26,7 @@ func TestNodeProvenanceEndpointReturnsOriginAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, added)
 
-	resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", node.ID), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.ProvenancePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", node.ID))
 	assert.Equal(t, node.ID, page.Node.ID)
 	assert.Equal(t, "/session.jsonl", page.Node.Path)
 	assert.Equal(t, 1, page.Total)
@@ -63,7 +60,7 @@ func TestNodeProvenanceEndpointMapsInvalidTargets(t *testing.T) {
 	assert.Contains(t, body, `"code":"validation"`)
 
 	_, err := s.NodeProvenance(t.Context(), s.RootID(), 10, 0)
-	require.ErrorIs(t, err, store.ErrNotFile)
+	require.ErrorIs(t, err, corestore.ErrNotFile)
 }
 
 func TestAppendNodeProvenanceEndpointFencesAndReturnsReceipt(t *testing.T) {

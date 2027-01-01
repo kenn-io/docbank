@@ -16,155 +16,272 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 const (
-	v090BackupSuffix = ".v0.9.0.bak"
-	v2BackupSuffix   = ".schema-v2.bak"
-	v3BackupSuffix   = ".schema-v3.bak"
-	v28BackupSuffix  = ".schema-v28.bak"
+	V090BackupSuffix = ".v0.9.0.bak"
+	V2BackupSuffix   = ".schema-v2.bak"
+	V3BackupSuffix   = ".schema-v3.bak"
+	V28BackupSuffix  = ".schema-v28.bak"
 )
 
-// releasedStorageSchemaVersions lists the storage schema of every public
-// release. Each version older than the current schema needs a cutover adapter.
-// Add a release's version here when it ships. TestReleaseTagSchemas, run by
-// scripts/check-released-schemas.sh, fails CI when a release version is missing.
-var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50}
+// ReleasedStorageSchemaVersions lists supported public release and nightly
+// schemas. Each version older than the current schema needs a cutover adapter.
+// Add the current version in the change that bumps past it. A release needs no
+// entry of its own: until the bump, the schema contract freezes the layout.
+var ReleasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54}
 
 // Metadata JSONL does not carry unfinished storage work. Cutovers copy these
 // tables verbatim so queued imports, placements, evacuations, and pending
 // deletions survive an upgrade. Schema v3 has only the operation tables.
 var (
-	releasedStorageOperationTables = []string{
+	ReleasedStorageOperationTables = []string{
 		"storage_operations", "storage_operation_stores", "storage_operation_cleanup",
 	}
-	releasedPendingDeletionTables = []string{
+	ReleasedPendingDeletionTables = []string{
 		"gc_loose_retirements", "derivative_blob_purge_pending", "derivative_pack_purge_pending",
 	}
 )
 
-// releasedExportTables lists the export state in foreign-key order. Metadata
+// ReleasedExportTables lists the export state in foreign-key order. Metadata
 // import keeps only sealed sources and fingerprinted plans, without owners, so
 // a restored vault cannot resume another vault's exports. An upgrade replaces
 // that partial state with the source rows so existing export handles,
 // interrupted exports, and completed archives stay valid.
-var releasedExportTables = []string{
+var ReleasedExportTables = []string{
 	"export_sources", "export_chunks", "export_members", "export_plans",
 	"export_documents", "export_role_roots", "export_jobs",
 }
 
-type databaseSchema struct {
-	version int
+type DatabaseSchema struct {
+	Version int
 	fresh   bool
 	current bool
-	source  *releasedStorageSchema
+	Source  *releasedStorageSchema
 }
 
 type releasedStorageSchema struct {
-	version        int
+	Version        int
 	release        string
-	backupSuffix   string
+	BackupSuffix   string
 	validate       func(context.Context, *sql.DB, []string, []string) error
 	exportMetadata func(context.Context, *sql.Tx, io.Writer) error
 	// restoreSourceState copies source state that metadata JSONL does not
 	// carry, such as the physical blob catalog, after the import.
-	restoreSourceState func(context.Context, metadataQuerier, *Store) error
+	RestoreSourceState func(context.Context, corestore.MetadataQuerier, *Store) error
 	// keepsProcessingIncarnation makes the target adopt the source's current
 	// processing incarnation, so existing consent and backup repository
 	// ownership stay valid.
 	keepsProcessingIncarnation bool
+	// inPlace prepares a copy for the next layout. Nil requires a rebuild;
+	// an empty slice needs only the final ApplySchema.
+	InPlace []string
 }
 
-var releasedStorageSchemas = []releasedStorageSchema{
+// foldSearchIndexes upgrades schema 53 to 54. FTS5's rebuild command would
+// index the original text instead of folding it as the new triggers do.
+var foldSearchIndexes = []string{
+	"DROP TRIGGER IF EXISTS photo_metadata_fts_insert",
+	"DROP TRIGGER IF EXISTS photo_metadata_fts_delete",
+	"DROP TRIGGER IF EXISTS rendition_lexical_index_insert",
+	"DROP TRIGGER IF EXISTS rendition_lexical_index_delete",
+	"DROP TRIGGER IF EXISTS nodes_fts_insert",
+	"DROP TRIGGER IF EXISTS nodes_fts_delete",
+	"DROP TRIGGER IF EXISTS nodes_fts_update",
+	"DROP TRIGGER IF EXISTS photo_authored_fts_insert",
+	"DROP TRIGGER IF EXISTS photo_authored_fts_update",
+	"DROP TRIGGER IF EXISTS photo_authored_fts_delete",
+	"DROP TRIGGER IF EXISTS photo_suggestion_fts_insert",
+	"DROP TRIGGER IF EXISTS photo_suggestion_fts_update",
+	"DROP TRIGGER IF EXISTS photo_suggestion_fts_delete",
+	"DROP TRIGGER IF EXISTS tag_fts_insert",
+	"DROP TRIGGER IF EXISTS tag_fts_update",
+	"DROP TRIGGER IF EXISTS tag_fts_delete",
+
+	// Conversion clears content_fts but retains extracted_text. Copying from
+	// extracted_text would queue every converted file for conversion again.
+	`CREATE TABLE content_index (row_id INTEGER PRIMARY KEY, blob_hash TEXT NOT NULL, extractor TEXT NOT NULL, text TEXT NOT NULL)`,
+	`INSERT INTO content_index(row_id, blob_hash, extractor, text) SELECT rowid, blob_hash, extractor, text FROM content_fts`,
+	`DROP TABLE content_fts`,
+	`CREATE VIRTUAL TABLE content_fts USING fts5(blob_hash UNINDEXED, extractor UNINDEXED, text, content='content_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO content_fts(rowid, blob_hash, extractor, text)
+	 SELECT row_id, blob_hash, extractor, docbank_match_text_v1(text) FROM content_index`,
+
+	`DROP TABLE nodes_fts`,
+	`CREATE VIRTUAL TABLE nodes_fts USING fts5(name, content='nodes', content_rowid='id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO nodes_fts(rowid, name)
+	 SELECT id, docbank_match_text_v1(name) FROM nodes`,
+
+	`DROP TABLE rendition_lexical_fts`,
+	`CREATE VIRTUAL TABLE rendition_lexical_fts USING fts5(build_id UNINDEXED, segment_id UNINDEXED, text, content='rendition_lexical_index', content_rowid='row_id', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO rendition_lexical_fts(rowid, build_id, segment_id, text)
+	 SELECT row_id, build_id, segment_id, docbank_match_text_v1(text) FROM rendition_lexical_index`,
+
+	`ALTER TABLE photo_metadata_fts RENAME TO old_photo_metadata_fts`,
+	`CREATE VIRTUAL TABLE photo_metadata_fts USING fts5(generation_id, text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO photo_metadata_fts(rowid, generation_id, text)
+	 SELECT rowid, generation_id, docbank_match_text_v1(text) FROM old_photo_metadata_fts`,
+	`DROP TABLE old_photo_metadata_fts`,
+
+	`ALTER TABLE photo_authored_fts RENAME TO old_photo_authored_fts`,
+	`CREATE VIRTUAL TABLE photo_authored_fts USING fts5(caption, creator, copyright, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO photo_authored_fts(rowid, caption, creator, copyright)
+	 SELECT rowid, docbank_match_text_v1(caption), docbank_match_text_v1(creator), docbank_match_text_v1(copyright) FROM old_photo_authored_fts`,
+	`DROP TABLE old_photo_authored_fts`,
+
+	`ALTER TABLE photo_suggestion_fts RENAME TO old_photo_suggestion_fts`,
+	`CREATE VIRTUAL TABLE photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO photo_suggestion_fts(rowid, caption, tags, visible_text)
+	 SELECT rowid, docbank_match_text_v1(caption), docbank_match_text_v1(tags), docbank_match_text_v1(visible_text) FROM old_photo_suggestion_fts`,
+	`DROP TABLE old_photo_suggestion_fts`,
+
+	`ALTER TABLE tag_fts RENAME TO old_tag_fts`,
+	`CREATE VIRTUAL TABLE tag_fts USING fts5(name, tag_id UNINDEXED, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'")`,
+	`INSERT INTO tag_fts(rowid, name, tag_id)
+	 SELECT rowid, docbank_match_text_v1(name), tag_id FROM old_tag_fts`,
+	`DROP TABLE old_tag_fts`,
+}
+
+var ReleasedStorageSchemas = []releasedStorageSchema{
 	{
-		version: 1, release: "v0.9.0", backupSuffix: v090BackupSuffix,
+		Version: 1, release: "v0.9.0", BackupSuffix: V090BackupSuffix,
 		validate: validateV090Schema,
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 1)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 1)
 		},
-		restoreSourceState: restoreV090PhysicalCatalog,
+		RestoreSourceState: restoreV090PhysicalCatalog,
 	},
 	{
-		version: 2, release: "schema v2 (v0.10.0–v0.11.0)", backupSuffix: v2BackupSuffix,
+		Version: 2, release: "schema v2 (v0.10.0–v0.11.0)", BackupSuffix: V2BackupSuffix,
 		validate: validateV2Schema,
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 2)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 2)
 		},
-		restoreSourceState: restoreV2PhysicalCatalog,
+		RestoreSourceState: restoreV2PhysicalCatalog,
 	},
 	{
-		version: 3, release: "schema v3 (v0.12.0–v0.14.0)", backupSuffix: v3BackupSuffix,
+		Version: 3, release: "schema v3 (v0.12.0–v0.14.0)", BackupSuffix: V3BackupSuffix,
 		validate: validateV3Schema,
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 3)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 3)
 		},
-		restoreSourceState: restoreV3SourceState,
+		RestoreSourceState: restoreV3SourceState,
 	},
 	{
-		version: 28, release: "v0.15.0", backupSuffix: v28BackupSuffix,
+		Version: 28, release: "v0.15.0", BackupSuffix: V28BackupSuffix,
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.15.0", schemaV28Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 28)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 28)
 		},
-		restoreSourceState:         restoreV28SourceState,
+		RestoreSourceState:         restoreV28SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 29, release: "v0.15.1", backupSuffix: ".schema-v29.bak",
+		Version: 29, release: "v0.15.1", BackupSuffix: ".schema-v29.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.15.1", schemaV29Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 29)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 29)
 		},
-		restoreSourceState:         restoreV28SourceState,
+		RestoreSourceState:         restoreV28SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 41, release: "v0.16.0", backupSuffix: ".schema-v41.bak",
+		Version: 41, release: "v0.16.0", BackupSuffix: ".schema-v41.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.16.0", schemaV41Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 41)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 41)
 		},
-		restoreSourceState:         restoreV41SourceState,
+		RestoreSourceState:         restoreV41SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 48, release: "schema v48 (v0.17.0–v0.19.0)", backupSuffix: ".schema-v48.bak",
+		Version: 48, release: "schema v48 (v0.17.0–v0.19.0)", BackupSuffix: ".schema-v48.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "schema v48 (v0.17.0–v0.19.0)", schemaV48Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 48)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 48)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 	{
-		version: 50, release: "v0.20.0", backupSuffix: ".schema-v50.bak",
+		Version: 50, release: "v0.20.0", BackupSuffix: ".schema-v50.bak",
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "v0.20.0", schemaV50Layout)
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
-			return exportReleasedMetadataSnapshot(ctx, source, dst, 50)
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 50)
 		},
-		restoreSourceState:         restoreV48SourceState,
+		RestoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		Version: 51, release: "nightly schema v51", BackupSuffix: ".schema-v51.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v51", schemaV51Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 51)
+		},
+		RestoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		Version: 52, release: "v0.22.0", BackupSuffix: ".schema-v52.bak",
+		InPlace: []string{"ALTER TABLE watch_sources ADD COLUMN pending_version_id TEXT"},
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "v0.22.0", schemaV52Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 52)
+		},
+		RestoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		Version: 53, release: "nightly schema v53", BackupSuffix: ".schema-v53.bak",
+		InPlace: foldSearchIndexes,
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v53", schemaV53Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 53)
+		},
+		RestoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		Version: 54, release: "nightly schema v54", BackupSuffix: ".schema-v54.bak",
+		InPlace: []string{"DROP TRIGGER IF EXISTS photo_timeline_refresh"},
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v54", schemaV54Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return ExportReleasedMetadataSnapshot(ctx, source, dst, 54)
+		},
+		RestoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
 }
 
 var (
-	renameUpgradeFile         = atomicfile.Replace
-	removeInvalidUpgradeStage = removeUpgradeFileSet
+	RenameUpgradeFile         = atomicfile.Replace
+	RemoveInvalidUpgradeStage = removeUpgradeFileSet
 )
 
-// currentSchemaTables selects a subset of schema tables for column validation.
-var currentSchemaTables = [...]string{
+// CurrentSchemaTables selects a subset of schema tables for column validation.
+var CurrentSchemaTables = [...]string{
 	"blobs", "blob_packs", "vault_metadata",
 	"mailbox_containers", "mailbox_chunks",
 	"mailbox_archives", "mailbox_transfer_receipts",
@@ -172,7 +289,7 @@ var currentSchemaTables = [...]string{
 	"email_document_publications", "email_document_relations",
 	"photo_hidden_credentials", "photo_hidden_failures", "photo_hidden_lockout",
 	"photo_suggestions", "photo_quality_signals", "photo_assets", "photo_files", "photo_library_settings", "photo_sets", "photo_set_members", "photo_change_receipts",
-	"photo_technical_metadata", "photo_technical_metadata_state", "photo_timeline", "photo_source_claims",
+	"photo_technical_metadata", "photo_technical_metadata_state", "photo_timeline", "photo_source_claims", "photo_sidecar_dates",
 	"photo_xmp_inputs", "photo_xmp_unsettled", "photo_xmp_unsettled_pending",
 	"photo_checkouts", "photo_checkout_entries",
 	"email_generations", "email_part_artifacts", "email_attachments", "email_heads", "email_body_results",
@@ -220,18 +337,18 @@ func InspectReleasedSchemaUpgrade(
 	if len(drivers) > 1 {
 		return ReleasedSchemaUpgradeStatus{}, errors.New("inspecting database schema: at most one sqlite driver may be supplied")
 	}
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	if len(drivers) == 1 && drivers[0] != nil {
 		driver = drivers[0]
 	}
 	if err := docsqlite.Validate(driver); err != nil {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database schema: %w", err)
 	}
-	if err := validateReleasedStorageSchemas(); err != nil {
+	if err := ValidateReleasedStorageSchemas(); err != nil {
 		return ReleasedSchemaUpgradeStatus{}, err
 	}
 	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if missingUpgradeDatabase(info, err) {
 		interrupted, interruptedErr := inspectInterruptedUpgrade(path)
 		if interruptedErr != nil {
 			return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("recovering interrupted database upgrade: %w", interruptedErr)
@@ -247,9 +364,6 @@ func InspectReleasedSchemaUpgrade(
 	if !info.Mode().IsRegular() {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("opening database: %s is not a regular file", path)
 	}
-	if info.Size() == 0 {
-		return ReleasedSchemaUpgradeStatus{}, nil
-	}
 
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
@@ -257,40 +371,57 @@ func InspectReleasedSchemaUpgrade(
 	if err != nil {
 		return ReleasedSchemaUpgradeStatus{}, fmt.Errorf("inspecting database schema with %s: %w", driver.Name(), err)
 	}
-	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, classifyErr := ClassifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
-	classifyErr = withDevelopmentSchemaRecovery(path, classifyErr)
+	classifyErr = WithDevelopmentSchemaRecovery(path, classifyErr)
 	if classifyErr != nil || closeErr != nil {
 		return ReleasedSchemaUpgradeStatus{}, errors.Join(classifyErr, closeErr)
 	}
 	switch {
 	case kind.fresh, kind.current:
 		return ReleasedSchemaUpgradeStatus{}, nil
-	case kind.source != nil:
+	case kind.Source != nil:
 		return ReleasedSchemaUpgradeStatus{
 			Needed:        true,
-			SourceVersion: kind.source.version,
-			SourceRelease: kind.source.release,
+			SourceVersion: kind.Source.Version,
+			SourceRelease: kind.Source.release,
 		}, nil
 	default:
 		return ReleasedSchemaUpgradeStatus{}, errors.New("opening database: unsupported schema")
 	}
 }
 
-func withDevelopmentSchemaRecovery(path string, err error) error {
-	if errors.Is(err, ErrUnsupportedDevelopmentSchema) {
-		return fmt.Errorf("%w; move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", err, filepath.Dir(path))
+func WithDevelopmentSchemaRecovery(path string, err error) error {
+	if errors.Is(err, corestore.ErrUnsupportedDevelopmentSchema) {
+		return fmt.Errorf("%w; %s", err, newVaultSteps(path))
 	}
 	return err
+}
+
+// Blobs belong to one database, so a new vault cannot start beside old blobs.
+func newVaultSteps(path string) string {
+	return fmt.Sprintf("move the contents of the vault folder \"%s\" aside and keep the moved files, including config.toml. A new vault will be empty and use default settings. Start Docbank again", filepath.Dir(path))
+}
+
+func missingDatabaseError(path, backupPath string) error {
+	return fmt.Errorf(
+		"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging; put the missing database back at \"%s\", replacing any empty file there, with its -wal file if it had one. Start Docbank again. To create a new vault instead, %s",
+		backupPath, path, newVaultSteps(path),
+	)
+}
+
+// Vault setup can create an empty placeholder before recovery runs.
+func missingUpgradeDatabase(info os.FileInfo, err error) bool {
+	return errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode().IsRegular() && info.Size() == 0)
 }
 
 func inspectInterruptedUpgrade(path string) (bool, error) {
 	foundStage := false
 	newestBackupVersion := 0
 	newestBackupPath := ""
-	for _, source := range releasedStorageSchemas {
-		backupPath := path + source.backupSuffix
-		stagePath := upgradeStagePath(path, source.version)
+	for _, source := range ReleasedStorageSchemas {
+		backupPath := path + source.BackupSuffix
+		stagePath := UpgradeStagePath(path, source.Version)
 		_, backupErr := os.Stat(backupPath)
 		_, stageErr := os.Stat(stagePath)
 		if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
@@ -299,8 +430,8 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 		if stageErr != nil && !errors.Is(stageErr, os.ErrNotExist) {
 			return false, stageErr
 		}
-		if backupErr == nil && source.version > newestBackupVersion {
-			newestBackupVersion = source.version
+		if backupErr == nil && source.Version > newestBackupVersion {
+			newestBackupVersion = source.Version
 			newestBackupPath = backupPath
 		}
 		if stageErr == nil {
@@ -317,10 +448,7 @@ func inspectInterruptedUpgrade(path string) (bool, error) {
 		return true, nil
 	}
 	if newestBackupPath != "" {
-		return false, fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return false, missingDatabaseError(path, newestBackupPath)
 	}
 	return false, nil
 }
@@ -333,24 +461,25 @@ func PrepareReleasedSchemaUpgrade(
 	if len(drivers) > 1 {
 		return errors.New("upgrading database: at most one sqlite driver may be supplied")
 	}
-	driver := DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	if len(drivers) == 1 && drivers[0] != nil {
 		driver = drivers[0]
 	}
 	if err := docsqlite.Validate(driver); err != nil {
 		return fmt.Errorf("upgrading database: %w", err)
 	}
-	return prepareReleasedSchemaUpgrade(ctx, path, driver)
+	return PrepareReleasedSchemaUpgradeWith(ctx, path, driver)
 }
 
-// prepareReleasedSchemaUpgrade recognizes only storage layouts that shipped in
-// a public release. Older layouts rebuild through the same deterministic JSONL
-// authority used by backup and restore; released schemas are never mutated in
-// place. v0.9.0 is the sole unversioned released layout. Every later layout
+// PrepareReleasedSchemaUpgradeWith recognizes supported released and nightly storage
+// layouts. Docbank applies additions and rebuilds search indexes on a copy
+// when every step supports it. Otherwise it rebuilds from metadata JSONL.
+// Both paths keep the original database for recovery.
+// v0.9.0 is the sole unversioned released layout. Every later layout
 // carries an explicit schema version and adds a source adapter here only when
 // its physical or logical shape differs from the current schema.
-func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
-	if err := validateReleasedStorageSchemas(); err != nil {
+func PrepareReleasedSchemaUpgradeWith(ctx context.Context, path string, driver docsqlite.Driver) error {
+	if err := ValidateReleasedStorageSchemas(); err != nil {
 		return err
 	}
 	if err := recoverInterruptedUpgrade(ctx, path, driver); err != nil {
@@ -376,7 +505,7 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 	if err != nil {
 		return fmt.Errorf("inspecting database schema with %s: %w", driver.Name(), err)
 	}
-	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, classifyErr := ClassifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
 	if classifyErr != nil || closeErr != nil {
 		return errors.Join(classifyErr, closeErr)
@@ -384,35 +513,35 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 	switch {
 	case kind.fresh, kind.current:
 		return cleanupStaleUpgradeFiles(path)
-	case kind.source != nil:
-		return cutoverReleasedDatabase(ctx, path, driver, *kind.source)
+	case kind.Source != nil:
+		return CutoverReleasedDatabase(ctx, path, driver, *kind.Source)
 	default:
 		return errors.New("opening database: unsupported schema")
 	}
 }
 
-func validateReleasedStorageSchemas() error {
-	versions := make(map[int]bool, len(releasedStorageSchemas))
-	suffixes := make(map[string]bool, len(releasedStorageSchemas))
-	for _, source := range releasedStorageSchemas {
-		if source.version < 1 || source.version >= currentStorageSchemaVersion {
-			return fmt.Errorf("invalid released storage schema version %d", source.version)
+func ValidateReleasedStorageSchemas() error {
+	versions := make(map[int]bool, len(ReleasedStorageSchemas))
+	suffixes := make(map[string]bool, len(ReleasedStorageSchemas))
+	for _, source := range ReleasedStorageSchemas {
+		if source.Version < 1 || source.Version >= vaultrecord.CurrentStorageSchemaVersion {
+			return fmt.Errorf("invalid released storage schema version %d", source.Version)
 		}
-		if versions[source.version] {
-			return fmt.Errorf("duplicate released storage schema version %d", source.version)
+		if versions[source.Version] {
+			return fmt.Errorf("duplicate released storage schema version %d", source.Version)
 		}
-		if source.release == "" || source.backupSuffix == "" ||
-			source.validate == nil || source.exportMetadata == nil || source.restoreSourceState == nil {
-			return fmt.Errorf("released storage schema version %d is incomplete", source.version)
+		if source.release == "" || source.BackupSuffix == "" ||
+			source.validate == nil || source.exportMetadata == nil || source.RestoreSourceState == nil {
+			return fmt.Errorf("released storage schema version %d is incomplete", source.Version)
 		}
-		if suffixes[source.backupSuffix] {
-			return fmt.Errorf("duplicate released storage backup suffix %q", source.backupSuffix)
+		if suffixes[source.BackupSuffix] {
+			return fmt.Errorf("duplicate released storage backup suffix %q", source.BackupSuffix)
 		}
-		versions[source.version] = true
-		suffixes[source.backupSuffix] = true
+		versions[source.Version] = true
+		suffixes[source.BackupSuffix] = true
 	}
-	for _, version := range releasedStorageSchemaVersions {
-		if version < currentStorageSchemaVersion && !versions[version] {
+	for _, version := range ReleasedStorageSchemaVersions {
+		if version < vaultrecord.CurrentStorageSchemaVersion && !versions[version] {
 			return fmt.Errorf("released storage schema version %d adapter is missing", version)
 		}
 		delete(versions, version)
@@ -424,21 +553,21 @@ func validateReleasedStorageSchemas() error {
 	return nil
 }
 
-func classifyDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, scratchDir string) (databaseSchema, error) {
-	blobs, err := queryTableColumns(ctx, db, "blobs")
+func ClassifyDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, scratchDir string) (DatabaseSchema, error) {
+	blobs, err := QueryTableColumns(ctx, db, "blobs")
 	if err != nil {
-		return databaseSchema{}, err
+		return DatabaseSchema{}, err
 	}
 	if len(blobs) == 0 {
-		return databaseSchema{fresh: true}, nil
+		return DatabaseSchema{fresh: true}, nil
 	}
-	packs, err := queryTableColumns(ctx, db, "blob_packs")
+	packs, err := QueryTableColumns(ctx, db, "blob_packs")
 	if err != nil {
-		return databaseSchema{}, err
+		return DatabaseSchema{}, err
 	}
-	vaultMetadata, err := queryTableColumns(ctx, db, "vault_metadata")
+	vaultMetadata, err := QueryTableColumns(ctx, db, "vault_metadata")
 	if err != nil {
-		return databaseSchema{}, err
+		return DatabaseSchema{}, err
 	}
 	if slices.Contains(vaultMetadata, "schema_version") {
 		return classifyVersionedDatabaseSchema(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir)
@@ -446,23 +575,23 @@ func classifyDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sq
 
 	// v0.9.0 predates the explicit version marker. Match its complete released
 	// fingerprint once; future released layouts must never rely on inference.
-	for i := range releasedStorageSchemas {
-		source := &releasedStorageSchemas[i]
-		if source.version != 1 {
+	for i := range ReleasedStorageSchemas {
+		source := &ReleasedStorageSchemas[i]
+		if source.Version != 1 {
 			continue
 		}
 		if err := source.validate(ctx, db, blobs, packs); err == nil {
-			return databaseSchema{version: source.version, source: source}, nil
+			return DatabaseSchema{Version: source.Version, Source: source}, nil
 		}
 	}
-	return databaseSchema{}, fmt.Errorf(
+	return DatabaseSchema{}, fmt.Errorf(
 		"opening database: unsupported schema: unversioned layout (blobs=%s blob_packs=%s)",
 		strings.Join(blobs, ","), strings.Join(packs, ","),
 	)
 }
 
 // classifyVersionedDatabaseSchema accepts only current or supported released layouts.
-func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, blobs, packs, vaultMetadata []string, scratchDir string) (databaseSchema, error) {
+func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Driver, db *sql.DB, blobs, packs, vaultMetadata []string, scratchDir string) (DatabaseSchema, error) {
 	var version int
 	err := db.QueryRowContext(ctx, `
 		SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version)
@@ -471,38 +600,38 @@ func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Drive
 		// then records its identity and version. Another opener may create
 		// the file and not have bootstrapped it yet.
 		if err := validateCurrentSchemaColumns(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir); err != nil {
-			return databaseSchema{}, err
+			return DatabaseSchema{}, err
 		}
-		return databaseSchema{fresh: true}, nil
+		return DatabaseSchema{fresh: true}, nil
 	}
 	if err != nil {
-		return databaseSchema{}, fmt.Errorf("reading storage schema version: %w", err)
+		return DatabaseSchema{}, fmt.Errorf("reading storage schema version: %w", err)
 	}
-	if version > currentStorageSchemaVersion {
-		return databaseSchema{}, fmt.Errorf(
+	if version > vaultrecord.CurrentStorageSchemaVersion {
+		return DatabaseSchema{}, fmt.Errorf(
 			"opening database: schema version %d is newer than binary schema %d; use a newer docbank binary",
-			version, currentStorageSchemaVersion,
+			version, vaultrecord.CurrentStorageSchemaVersion,
 		)
 	}
-	if version == currentStorageSchemaVersion {
+	if version == vaultrecord.CurrentStorageSchemaVersion {
 		if err := validateCurrentSchemaColumns(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir); err != nil {
-			return databaseSchema{}, err
+			return DatabaseSchema{}, err
 		}
-		return databaseSchema{version: version, current: true}, nil
+		return DatabaseSchema{Version: version, current: true}, nil
 	}
-	for i := range releasedStorageSchemas {
-		source := &releasedStorageSchemas[i]
-		if source.version != version {
+	for i := range ReleasedStorageSchemas {
+		source := &ReleasedStorageSchemas[i]
+		if source.Version != version {
 			continue
 		}
 		if err := source.validate(ctx, db, blobs, packs); err != nil {
-			return databaseSchema{}, err
+			return DatabaseSchema{}, err
 		}
-		return databaseSchema{version: version, source: source}, nil
+		return DatabaseSchema{Version: version, Source: source}, nil
 	}
-	return databaseSchema{}, fmt.Errorf(
+	return DatabaseSchema{}, fmt.Errorf(
 		"opening database: development schema version %d %w",
-		version, ErrUnsupportedDevelopmentSchema,
+		version, corestore.ErrUnsupportedDevelopmentSchema,
 	)
 }
 
@@ -511,7 +640,7 @@ func validateCurrentSchemaColumns(
 	driver docsqlite.Driver, db *sql.DB,
 	blobs, packs, vaultMetadata []string, scratchDir string,
 ) error {
-	wantTables, err := canonicalCurrentSchemaColumns(ctx, driver, scratchDir)
+	wantTables, err := CanonicalCurrentSchemaColumns(ctx, driver, scratchDir)
 	if err != nil {
 		return fmt.Errorf("deriving current schema columns: %w", err)
 	}
@@ -519,27 +648,27 @@ func validateCurrentSchemaColumns(
 		!slices.Equal(vaultMetadata, wantTables["vault_metadata"]) {
 		return fmt.Errorf(
 			"opening database: schema version %d has an unexpected layout (blobs=%s blob_packs=%s vault_metadata=%s)",
-			currentStorageSchemaVersion,
+			vaultrecord.CurrentStorageSchemaVersion,
 			strings.Join(blobs, ","), strings.Join(packs, ","), strings.Join(vaultMetadata, ","),
 		)
 	}
-	for _, table := range currentSchemaTables[3:] {
-		got, err := queryTableColumns(ctx, db, table)
+	for _, table := range CurrentSchemaTables[3:] {
+		got, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
 		if !slices.Equal(got, wantTables[table]) {
 			return fmt.Errorf(
 				"opening database: schema version %d has an unexpected %s layout (%s)",
-				currentStorageSchemaVersion, table, strings.Join(got, ","),
+				vaultrecord.CurrentStorageSchemaVersion, table, strings.Join(got, ","),
 			)
 		}
 	}
-	return validateEmbeddingCatalogSchema(ctx, db)
+	return processingstore.ValidateEmbeddingCatalogSchema(ctx, db)
 }
 
-func canonicalCurrentSchemaColumns(ctx context.Context, driver docsqlite.Driver, scratchDir string) (map[string][]string, error) {
-	if driver == DefaultSQLiteDriver() {
+func CanonicalCurrentSchemaColumns(ctx context.Context, driver docsqlite.Driver, scratchDir string) (map[string][]string, error) {
+	if driver == corestore.DefaultSQLiteDriver() {
 		template, err := defaultSchemaTemplate(ctx, scratchDir)
 		if err != nil {
 			return nil, err
@@ -594,7 +723,7 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 	if err != nil {
 		return builtSchema{}, fmt.Errorf("beginning temporary schema transaction: %w", err)
 	}
-	if err := applySchema(ctx, tx); err != nil {
+	if err := ApplySchema(ctx, tx); err != nil {
 		return builtSchema{}, errors.Join(
 			fmt.Errorf("applying current schema to temporary database: %w", err), tx.Rollback(),
 		)
@@ -602,9 +731,9 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 	if err := tx.Commit(); err != nil {
 		return builtSchema{}, fmt.Errorf("committing temporary schema transaction: %w", err)
 	}
-	built.columns = make(map[string][]string, len(currentSchemaTables))
-	for _, table := range &currentSchemaTables {
-		built.columns[table], err = queryTableColumns(ctx, db, table)
+	built.columns = make(map[string][]string, len(CurrentSchemaTables))
+	for _, table := range &CurrentSchemaTables {
+		built.columns[table], err = QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return builtSchema{}, err
 		}
@@ -635,23 +764,23 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 
 func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
 	v2BlobColumns := []string{
-		metadataCreatedAtField, "hash", "loose_encoding", "loose_stored_size",
-		"pack_eligible", metadataSizeField,
+		vaultrecord.MetadataCreatedAtField, "hash", "loose_encoding", "loose_stored_size",
+		"pack_eligible", vaultrecord.MetadataSizeField,
 	}
 	v2PackColumns := []string{
-		metadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
+		vaultrecord.MetadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
 		"live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id",
 		"scan_hash", "stored_bytes",
 	}
 	if !slices.Equal(blobs, v2BlobColumns) || !slices.Equal(packs, v2PackColumns) {
 		return errors.New("not a released schema-v2 database")
 	}
-	index, err := queryTableColumns(ctx, db, "blob_pack_index")
+	index, err := QueryTableColumns(ctx, db, "blob_pack_index")
 	if err != nil {
 		return err
 	}
 	wantIndex := []string{
-		columnBlobHash, "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "stored_len",
+		vaultrecord.ColumnBlobHash, "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "stored_len",
 	}
 	if !slices.Equal(index, wantIndex) {
 		return errors.New("not a released schema-v2 database")
@@ -660,9 +789,9 @@ func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 }
 
 func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
-	v3BlobColumns := []string{metadataCreatedAtField, "hash", metadataSizeField}
+	v3BlobColumns := []string{vaultrecord.MetadataCreatedAtField, "hash", vaultrecord.MetadataSizeField}
 	v3PackColumns := []string{
-		metadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
+		vaultrecord.MetadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
 		"live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id",
 		"scan_hash", "store_id", "stored_bytes",
 	}
@@ -677,7 +806,7 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 		"text_extraction_queue", "text_searchable_versions", "vault_metadata", "watch_sources",
 	}
 	for _, table := range required {
-		columns, err := queryTableColumns(ctx, db, table)
+		columns, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -686,7 +815,7 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 		}
 	}
 	for _, table := range []string{"processing_profiles", "rendition_builds", "rendition_attachments"} {
-		columns, err := queryTableColumns(ctx, db, table)
+		columns, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -698,8 +827,8 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 }
 
 func validateV090Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
-	v090BlobColumns := []string{metadataCreatedAtField, "hash", metadataSizeField}
-	v090PackColumns := []string{metadataCreatedAtField, "entry_count", "pack_id", "stored_bytes"}
+	v090BlobColumns := []string{vaultrecord.MetadataCreatedAtField, "hash", vaultrecord.MetadataSizeField}
+	v090PackColumns := []string{vaultrecord.MetadataCreatedAtField, "entry_count", "pack_id", "stored_bytes"}
 	if !slices.Equal(blobs, v090BlobColumns) || !slices.Equal(packs, v090PackColumns) {
 		return errors.New("not the released v0.9.0 schema")
 	}
@@ -726,13 +855,13 @@ func requireV090Tables(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func cutoverReleasedDatabase(
+func CutoverReleasedDatabase(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, sourceSchema releasedStorageSchema,
 ) (err error) {
-	backupPath := path + sourceSchema.backupSuffix
-	stagePath := upgradeStagePath(path, sourceSchema.version)
-	jsonlPath := upgradeJSONLPath(path, sourceSchema.version)
+	backupPath := path + sourceSchema.BackupSuffix
+	stagePath := UpgradeStagePath(path, sourceSchema.Version)
+	jsonlPath := UpgradeJSONLPath(path, sourceSchema.Version)
 	if _, statErr := os.Stat(backupPath); statErr == nil {
 		return fmt.Errorf(
 			"upgrading %s database: recovery copy already exists at %s",
@@ -754,10 +883,106 @@ func cutoverReleasedDatabase(
 		}
 	}()
 
-	source, err := openReleasedSource(ctx, path, driver, sourceSchema)
+	source, err := OpenReleasedSource(ctx, path, driver, sourceSchema)
 	if err != nil {
 		return err
 	}
+	if statements := sourceSchema.InPlaceStatements(); statements != nil {
+		// Close SQLite before copying: closing a separate file descriptor
+		// would release SQLite's process-wide locks on POSIX.
+		if err := source.Close(); err != nil {
+			return fmt.Errorf("closing %s source database: %w", sourceSchema.release, err)
+		}
+		if err := upgradeDatabaseCopy(ctx, path, stagePath, driver, statements); err != nil {
+			return fmt.Errorf("upgrading %s database copy: %w", sourceSchema.release, err)
+		}
+	} else if err := rebuildReleasedDatabase(ctx, source, stagePath, jsonlPath, driver, sourceSchema); err != nil {
+		return err
+	}
+	if err := syncRegularFile(stagePath); err != nil {
+		return err
+	}
+	if err := removeUpgradeFileSetSidecars(stagePath); err != nil {
+		return err
+	}
+	if err := removeIfExists(jsonlPath); err != nil {
+		return err
+	}
+	if err := syncUpgradeDirectory(path); err != nil {
+		return fmt.Errorf("syncing %s upgrade staging: %w", sourceSchema.release, err)
+	}
+	if err := publishReleasedUpgrade(path, stagePath, backupPath); err != nil {
+		return err
+	}
+	published = true
+	return nil
+}
+
+func (source releasedStorageSchema) InPlaceStatements() []string {
+	statements := slices.Clone(source.InPlace)
+	for _, next := range ReleasedStorageSchemas {
+		if next.Version <= source.Version {
+			continue
+		}
+		if statements == nil || next.InPlace == nil {
+			return nil
+		}
+		statements = append(statements, next.InPlace...)
+	}
+	return statements
+}
+
+func upgradeDatabaseCopy(ctx context.Context, path, stagePath string, driver docsqlite.Driver, statements []string) (err error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, src.Close()) }()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	// Use the exact staging name so the next open removes a partial copy.
+	stage, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(stage, src)
+	if err := errors.Join(copyErr, stage.Close()); err != nil {
+		return err
+	}
+
+	db, err := driver.Open(stagePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	target := New(&corestore.Core{DB: db, WriteDB: db, Driver: driver})
+	if err := target.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("applying %q: %w", statement, err)
+			}
+		}
+		if err := ApplySchema(ctx, tx); err != nil {
+			return fmt.Errorf("applying current schema: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE vault_metadata SET schema_version = ? WHERE singleton = 1", vaultrecord.CurrentStorageSchemaVersion)
+		return err
+	}); err != nil {
+		return err
+	}
+	kind, err := ClassifyDatabaseSchema(ctx, driver, db, "")
+	if err != nil {
+		return err
+	}
+	if !kind.current {
+		return errors.New("upgraded database does not use the current schema")
+	}
+	return target.Checkpoint(ctx)
+}
+
+func rebuildReleasedDatabase(ctx context.Context, source *sql.DB, stagePath, jsonlPath string, driver docsqlite.Driver, sourceSchema releasedStorageSchema) error {
 	snapshot, err := source.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		_ = source.Close()
@@ -767,13 +992,13 @@ func cutoverReleasedDatabase(
 		return errors.Join(snapshot.Rollback(), source.Close())
 	}
 
-	if err := writeUpgradeJSONL(ctx, snapshot, jsonlPath, sourceSchema); err != nil {
+	if err := WriteUpgradeJSONL(ctx, snapshot, jsonlPath, sourceSchema); err != nil {
 		_ = closeSource()
 		return err
 	}
-	var incarnation *metadataProcessingIncarnation
+	var incarnation *processingstore.MetadataProcessingIncarnation
 	if sourceSchema.keepsProcessingIncarnation {
-		incarnation = &metadataProcessingIncarnation{Type: metadataProcessingIncarnationType}
+		incarnation = &processingstore.MetadataProcessingIncarnation{Type: processingstore.MetadataProcessingIncarnationType}
 		if err := snapshot.QueryRowContext(ctx, `SELECT i.incarnation_id,i.created_at FROM processing_incarnations i
 			JOIN current_processing_incarnation c ON c.incarnation_id=i.incarnation_id WHERE c.singleton=1`,
 		).Scan(&incarnation.ID, &incarnation.CreatedAt); err != nil {
@@ -781,17 +1006,17 @@ func cutoverReleasedDatabase(
 			return fmt.Errorf("reading %s processing incarnation: %w", sourceSchema.release, err)
 		}
 	}
-	target, err := openCurrentStore(ctx, stagePath, driver, incarnation)
+	target, err := OpenCurrentStore(ctx, stagePath, driver, incarnation)
 	if err != nil {
 		_ = closeSource()
 		return fmt.Errorf("creating current database for %s upgrade: %w", sourceSchema.release, err)
 	}
-	if err := importUpgradeJSONL(ctx, target, jsonlPath, sourceSchema); err != nil {
+	if err := ImportUpgradeJSONL(ctx, target, jsonlPath, sourceSchema); err != nil {
 		_ = target.Close()
 		_ = closeSource()
 		return err
 	}
-	if err := sourceSchema.restoreSourceState(ctx, snapshot, target); err != nil {
+	if err := sourceSchema.RestoreSourceState(ctx, snapshot, target); err != nil {
 		_ = target.Close()
 		_ = closeSource()
 		return err
@@ -818,26 +1043,10 @@ func cutoverReleasedDatabase(
 	if err := closeSource(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 		return fmt.Errorf("closing %s source database: %w", sourceSchema.release, err)
 	}
-	if err := syncRegularFile(stagePath); err != nil {
-		return err
-	}
-	if err := removeUpgradeFileSetSidecars(stagePath); err != nil {
-		return err
-	}
-	if err := removeIfExists(jsonlPath); err != nil {
-		return err
-	}
-	if err := syncUpgradeDirectory(path); err != nil {
-		return fmt.Errorf("syncing %s upgrade staging: %w", sourceSchema.release, err)
-	}
-	if err := publishReleasedUpgrade(path, stagePath, backupPath); err != nil {
-		return err
-	}
-	published = true
 	return nil
 }
 
-func openReleasedSource(
+func OpenReleasedSource(
 	ctx context.Context,
 	path string, driver docsqlite.Driver, sourceSchema releasedStorageSchema,
 ) (*sql.DB, error) {
@@ -863,7 +1072,7 @@ func openReleasedSource(
 	return db, nil
 }
 
-func writeUpgradeJSONL(
+func WriteUpgradeJSONL(
 	ctx context.Context,
 	snapshot *sql.Tx, path string, sourceSchema releasedStorageSchema,
 ) (err error) {
@@ -881,7 +1090,7 @@ func writeUpgradeJSONL(
 	return nil
 }
 
-func importUpgradeJSONL(ctx context.Context, target *Store, path string, sourceSchema releasedStorageSchema) error {
+func ImportUpgradeJSONL(ctx context.Context, target *Store, path string, sourceSchema releasedStorageSchema) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening %s upgrade metadata: %w", sourceSchema.release, err)
@@ -896,30 +1105,30 @@ func importUpgradeJSONL(ctx context.Context, target *Store, path string, sourceS
 	return nil
 }
 
-func restoreV090PhysicalCatalog(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV090PhysicalCatalog(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := resetImportedPhysicalCatalog(ctx, tx); err != nil {
 			return err
 		}
 		if err := restoreV090LooseLocations(
-			ctx, source, tx, target.primaryStoreID,
+			ctx, source, tx, target.PrimaryStoreID,
 		); err != nil {
 			return err
 		}
 		packIDs, err := restoreReleasedPackRecords(
-			ctx, source, tx, target.primaryStoreID, "v0.9.0",
+			ctx, source, tx, target.PrimaryStoreID, "v0.9.0",
 		)
 		if err != nil {
 			return err
 		}
 		if err := restoreReleasedPackMappings(
-			ctx, source, tx, target.primaryStoreID, "v0.9.0",
+			ctx, source, tx, target.PrimaryStoreID, "v0.9.0",
 		); err != nil {
 			return err
 		}
 		for _, packID := range packIDs {
 			if err := finalizePackScanHash(
-				ctx, tx, target.primaryStoreID, packID,
+				ctx, tx, target.PrimaryStoreID, packID,
 			); err != nil {
 				return err
 			}
@@ -928,30 +1137,30 @@ func restoreV090PhysicalCatalog(ctx context.Context, source metadataQuerier, tar
 	})
 }
 
-func restoreV2PhysicalCatalog(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV2PhysicalCatalog(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := resetImportedPhysicalCatalog(ctx, tx); err != nil {
 			return err
 		}
 		if err := restoreV2LooseLocations(
-			ctx, source, tx, target.primaryStoreID,
+			ctx, source, tx, target.PrimaryStoreID,
 		); err != nil {
 			return err
 		}
 		packIDs, err := restoreReleasedPackRecords(
-			ctx, source, tx, target.primaryStoreID, "schema-v2",
+			ctx, source, tx, target.PrimaryStoreID, "schema-v2",
 		)
 		if err != nil {
 			return err
 		}
 		if err := restoreReleasedPackMappings(
-			ctx, source, tx, target.primaryStoreID, "schema-v2",
+			ctx, source, tx, target.PrimaryStoreID, "schema-v2",
 		); err != nil {
 			return err
 		}
 		for _, packID := range packIDs {
 			if err := finalizePackScanHash(
-				ctx, tx, target.primaryStoreID, packID,
+				ctx, tx, target.PrimaryStoreID, packID,
 			); err != nil {
 				return err
 			}
@@ -962,12 +1171,12 @@ func restoreV2PhysicalCatalog(ctx context.Context, source metadataQuerier, targe
 
 // restoreV3SourceState restores the blob catalog and copies unfinished storage
 // operations.
-func restoreV3SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV3SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := restoreV3PhysicalCatalogTx(ctx, source, tx, target); err != nil {
 			return err
 		}
-		return copyReleasedTables(ctx, source, tx, releasedStorageOperationTables)
+		return copyReleasedTables(ctx, source, tx, ReleasedStorageOperationTables)
 	})
 }
 
@@ -975,18 +1184,18 @@ func restoreV3SourceState(ctx context.Context, source metadataQuerier, target *S
 // unfinished storage work. It also puts back the export state, sessions,
 // embedding jobs, rebuild receipts, and processing authority that metadata
 // import drops for a restore.
-func restoreV28SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+func restoreV28SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := restoreV3PhysicalCatalogTx(ctx, source, tx, target); err != nil {
 			return err
 		}
-		if err := copyReleasedTables(ctx, source, tx, releasedStorageOperationTables); err != nil {
+		if err := copyReleasedTables(ctx, source, tx, ReleasedStorageOperationTables); err != nil {
 			return err
 		}
-		if err := copyReleasedTables(ctx, source, tx, releasedPendingDeletionTables); err != nil {
+		if err := copyReleasedTables(ctx, source, tx, ReleasedPendingDeletionTables); err != nil {
 			return err
 		}
-		if err := replaceImportedTables(ctx, source, tx, releasedExportTables); err != nil {
+		if err := replaceImportedTables(ctx, source, tx, ReleasedExportTables); err != nil {
 			return err
 		}
 		if err := restoreReleasedSessions(ctx, source, tx); err != nil {
@@ -1011,11 +1220,11 @@ func restoreV28SourceState(ctx context.Context, source metadataQuerier, target *
 
 // restoreV41SourceState also keeps machine-local checkout bindings and file
 // observations, which metadata import clears for a restore.
-func restoreV41SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
+func restoreV41SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
 	if err := restoreV28SourceState(ctx, source, target); err != nil {
 		return err
 	}
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		return replaceImportedTables(ctx, source, tx, []string{"photo_checkouts", "photo_checkout_entries"})
 	})
 }
@@ -1035,18 +1244,18 @@ func restoreV41SourceState(ctx context.Context, source metadataQuerier, target *
 //     fresh budget and forget an explicit start.
 //   - The change feed head and retained changes. Node IDs and revisions carry
 //     over unchanged, so a client's cursor stays valid and needs no rescan.
-func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *Store) error {
+func restoreV48SourceState(ctx context.Context, source corestore.MetadataQuerier, target *Store) error {
 	if err := restoreV41SourceState(ctx, source, target); err != nil {
 		return err
 	}
-	return target.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return target.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := copyReleasedTables(ctx, source, tx, []string{"watch_source_absences", "photo_face_scans"}); err != nil {
 			return err
 		}
 		if err := replaceImportedTables(ctx, source, tx, []string{"photo_suggestions"}); err != nil {
 			return err
 		}
-		derivedUploadJobs := `NOT ` + backedUpRenditionJobs(metadataJSONDialect{})
+		derivedUploadJobs := `NOT ` + processingstore.BackedUpRenditionJobs(corestore.MetadataJSONDialect{})
 		if err := copyReleasedRows(ctx, source, tx, "rendition_jobs", derivedUploadJobs); err != nil {
 			return err
 		}
@@ -1065,7 +1274,7 @@ func restoreV48SourceState(ctx context.Context, source metadataQuerier, target *
 // out and starts the epochs over, so an upgrade would otherwise lose replay by
 // operation ID and leave running rebuilds unable to finish. Import writes a
 // placeholder people state row, which the source row replaces.
-func restoreRebuildReceipts(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreRebuildReceipts(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	if err := copyReleasedTables(ctx, source, tx,
 		[]string{"document_event_state", "document_event_builds", "document_people_builds"}); err != nil {
 		return err
@@ -1077,7 +1286,7 @@ func restoreRebuildReceipts(ctx context.Context, source metadataQuerier, tx *sql
 // out: unexpired package preflights, and mailbox uploads with the chunks they
 // have accepted. An upgrade keeps them so the user can continue within the
 // session's lifetime instead of starting again.
-func restoreReleasedSessions(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreReleasedSessions(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	if err := copyReleasedTable(ctx, source, tx, "package_preflights"); err != nil {
 		return err
 	}
@@ -1090,7 +1299,7 @@ func restoreReleasedSessions(ctx context.Context, source metadataQuerier, tx *sq
 
 // replaceImportedTables deletes what metadata import wrote to tables, in
 // reverse foreign-key order, and copies the source rows unchanged.
-func replaceImportedTables(ctx context.Context, source metadataQuerier, tx *sql.Tx, tables []string) error {
+func replaceImportedTables(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, tables []string) error {
 	for _, table := range slices.Backward(tables) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return fmt.Errorf("clearing imported %s: %w", table, err)
@@ -1103,7 +1312,7 @@ func replaceImportedTables(ctx context.Context, source metadataQuerier, tx *sql.
 // fails an admitted request that has no rendition job yet, because a restore
 // grants no provider authority. An upgrade keeps that authority, so the
 // request must stay queued for the startup continuation to finish.
-func restoreMediaReceipts(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreMediaReceipts(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT operation_id,receipt_json FROM media_operations ORDER BY operation_id`)
 	if err != nil {
 		return fmt.Errorf("reading released media receipts: %w", err)
@@ -1128,10 +1337,10 @@ func restoreMediaReceipts(ctx context.Context, source metadataQuerier, tx *sql.T
 // restoreRenditionJobAuthorization puts back the authorization that metadata
 // import clears from unfinished rendition jobs. A restore needs fresh consent,
 // but an upgrade keeps the processing incarnation that authorized these jobs.
-func restoreRenditionJobAuthorization(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreRenditionJobAuthorization(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT job_id,selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence FROM rendition_jobs
-		WHERE state IN (?,?,?) ORDER BY job_id`, RenditionJobQueued, RenditionJobRunning, RenditionJobRetryWait)
+		WHERE state IN (?,?,?) ORDER BY job_id`, processingstore.RenditionJobQueued, processingstore.RenditionJobRunning, processingstore.RenditionJobRetryWait)
 	if err != nil {
 		return fmt.Errorf("reading released rendition job authorization: %w", err)
 	}
@@ -1155,7 +1364,7 @@ func restoreRenditionJobAuthorization(ctx context.Context, source metadataQuerie
 	return rows.Close()
 }
 
-func copyReleasedTables(ctx context.Context, source metadataQuerier, tx *sql.Tx, tables []string) error {
+func copyReleasedTables(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, tables []string) error {
 	for _, table := range tables {
 		if err := copyReleasedTable(ctx, source, tx, table); err != nil {
 			return err
@@ -1164,18 +1373,18 @@ func copyReleasedTables(ctx context.Context, source metadataQuerier, tx *sql.Tx,
 	return nil
 }
 
-func copyReleasedTable(ctx context.Context, source metadataQuerier, tx *sql.Tx, table string) error {
+func copyReleasedTable(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, table string) error {
 	return copyReleasedRows(ctx, source, tx, table, "")
 }
 
 // copyReleasedRows copies the source rows of table that match filter, a SQL
 // WHERE clause or "" for every row, after checking that the columns match.
-func copyReleasedRows(ctx context.Context, source metadataQuerier, tx *sql.Tx, table, filter string) error {
-	sourceColumns, err := queryTableColumns(ctx, source, table)
+func copyReleasedRows(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, table, filter string) error {
+	sourceColumns, err := QueryTableColumns(ctx, source, table)
 	if err != nil {
 		return err
 	}
-	targetColumns, err := queryTableColumns(ctx, tx, table)
+	targetColumns, err := QueryTableColumns(ctx, tx, table)
 	if err != nil {
 		return err
 	}
@@ -1221,7 +1430,7 @@ func copyReleasedRows(ctx context.Context, source metadataQuerier, tx *sql.Tx, t
 	return rows.Close()
 }
 
-func queryTableColumns(ctx context.Context, q metadataQuerier, table string) ([]string, error) {
+func QueryTableColumns(ctx context.Context, q corestore.MetadataQuerier, table string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT name FROM pragma_table_info(?) ORDER BY name`, table)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s schema: %w", table, err)
@@ -1247,7 +1456,7 @@ func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout str
 		return fmt.Errorf("reading released %s columns: %w", release, err)
 	}
 	for table, want := range columns {
-		got, err := queryTableColumns(ctx, db, table)
+		got, err := QueryTableColumns(ctx, db, table)
 		if err != nil {
 			return err
 		}
@@ -1259,7 +1468,7 @@ func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout str
 	return nil
 }
 
-func restoreV3PhysicalCatalogTx(ctx context.Context, source metadataQuerier, tx *sql.Tx, target *Store) error {
+func restoreV3PhysicalCatalogTx(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx, target *Store) error {
 	if err := resetImportedPhysicalCatalog(ctx, tx); err != nil {
 		return err
 	}
@@ -1279,11 +1488,11 @@ func restoreV3PhysicalCatalogTx(ctx context.Context, source metadataQuerier, tx 
 	if err := restoreV3BlobPackEntries(ctx, source, tx); err != nil {
 		return err
 	}
-	target.primaryStoreID = primaryStoreID
+	target.PrimaryStoreID = primaryStoreID
 	return nil
 }
 
-func restoreV3BlobStores(ctx context.Context, source metadataQuerier, tx *sql.Tx) (string, error) {
+func restoreV3BlobStores(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) (string, error) {
 	rows, err := source.QueryContext(ctx, `
 		SELECT store_id,name,kind,role,lifecycle,binding,ownership_epoch,created_at
 		FROM blob_stores ORDER BY store_id`)
@@ -1304,7 +1513,7 @@ func restoreV3BlobStores(ctx context.Context, source metadataQuerier, tx *sql.Tx
 			binding, ownershipEpoch, createdAt); err != nil {
 			return "", fmt.Errorf("restoring schema-v3 blob store %s: %w", storeID, err)
 		}
-		if role == blobStoreRolePrimary {
+		if role == corestore.BlobStoreRolePrimary {
 			primaryStoreID = storeID
 		}
 	}
@@ -1317,7 +1526,7 @@ func restoreV3BlobStores(ctx context.Context, source metadataQuerier, tx *sql.Tx
 	return primaryStoreID, nil
 }
 
-func restoreV3BlobLocations(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreV3BlobLocations(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `
 		SELECT blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		FROM blob_locations ORDER BY blob_hash,store_id`)
@@ -1344,7 +1553,7 @@ func restoreV3BlobLocations(ctx context.Context, source metadataQuerier, tx *sql
 	return rows.Err()
 }
 
-func restoreV3BlobPacks(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreV3BlobPacks(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT
 		store_id,pack_id,entry_count,stored_bytes,created_at,scan_hash,
 		live_entries,live_stored_bytes,live_raw_bytes,max_live_stored_len,max_live_raw_len
@@ -1373,7 +1582,7 @@ func restoreV3BlobPacks(ctx context.Context, source metadataQuerier, tx *sql.Tx)
 	return rows.Err()
 }
 
-func restoreV3BlobPackEntries(ctx context.Context, source metadataQuerier, tx *sql.Tx) error {
+func restoreV3BlobPackEntries(ctx context.Context, source corestore.MetadataQuerier, tx *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `SELECT
 		blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		FROM blob_pack_entries ORDER BY blob_hash,store_id`)
@@ -1409,7 +1618,7 @@ func resetImportedPhysicalCatalog(ctx context.Context, tx *sql.Tx) error {
 
 func restoreV090LooseLocations(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 ) error {
@@ -1430,9 +1639,9 @@ func restoreV090LooseLocations(
 		if err := rows.Scan(&hash, &size); err != nil {
 			return fmt.Errorf("scanning v0.9.0 loose authority: %w", err)
 		}
-		if err := writeLooseLocationTx(ctx, tx, storeID, hash, BlobPhysical{
-			Encoding: looseEncodingRaw, StoredBytes: size,
-			PackEligible: size <= maxPackEligibleBytes,
+		if err := corestore.WriteLooseLocationTx(ctx, tx, storeID, hash, corestore.BlobPhysical{
+			Encoding: corestore.LooseEncodingRaw, StoredBytes: size,
+			PackEligible: size <= corestore.MaxPackEligibleBytes,
 		}); err != nil {
 			return err
 		}
@@ -1442,7 +1651,7 @@ func restoreV090LooseLocations(
 
 func restoreV2LooseLocations(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 ) error {
@@ -1460,7 +1669,7 @@ func restoreV2LooseLocations(
 		if err := rows.Scan(&hash, &size, &encoding, &stored, &eligible); err != nil {
 			return fmt.Errorf("scanning schema-v2 loose authority: %w", err)
 		}
-		if err := writeLooseLocationTx(ctx, tx, storeID, hash, BlobPhysical{
+		if err := corestore.WriteLooseLocationTx(ctx, tx, storeID, hash, corestore.BlobPhysical{
 			Encoding: encoding, StoredBytes: stored, PackEligible: eligible,
 		}); err != nil {
 			return err
@@ -1471,7 +1680,7 @@ func restoreV2LooseLocations(
 
 func restoreReleasedPackRecords(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 	release string,
@@ -1493,7 +1702,7 @@ func restoreReleasedPackRecords(
 			INSERT INTO blob_packs(store_id, pack_id, entry_count, stored_bytes, created_at)
 			VALUES(?, ?, ?, ?, ?)`,
 			storeID, record.PackID, record.EntryCount, record.StoredBytes,
-			record.CreatedAt.UTC().Format(timestampLayout)); err != nil {
+			record.CreatedAt.UTC().Format(corestore.TimestampLayout)); err != nil {
 			return nil, fmt.Errorf("restoring %s pack %s: %w", release, record.PackID, err)
 		}
 		packIDs = append(packIDs, record.PackID)
@@ -1506,7 +1715,7 @@ func restoreReleasedPackRecords(
 
 func restoreReleasedPackMappings(
 	ctx context.Context,
-	source metadataQuerier,
+	source corestore.MetadataQuerier,
 	tx *sql.Tx,
 	storeID string,
 	release string,
@@ -1557,15 +1766,15 @@ func publishReleasedUpgrade(path, stagePath, backupPath string) error {
 	if err := syncRegularFile(path); err != nil {
 		return err
 	}
-	if err := renameUpgradeFile(path, backupPath); err != nil {
+	if err := RenameUpgradeFile(path, backupPath); err != nil {
 		return fmt.Errorf("retaining released source recovery database: %w", err)
 	}
 	if err := syncUpgradeDirectory(path); err != nil {
-		_ = renameUpgradeFile(backupPath, path)
+		_ = RenameUpgradeFile(backupPath, path)
 		return fmt.Errorf("syncing released source recovery database: %w", err)
 	}
-	if err := renameUpgradeFile(stagePath, path); err != nil {
-		rollbackErr := renameUpgradeFile(backupPath, path)
+	if err := RenameUpgradeFile(stagePath, path); err != nil {
+		rollbackErr := RenameUpgradeFile(backupPath, path)
 		return errors.Join(fmt.Errorf("publishing upgraded database: %w", err), rollbackErr)
 	}
 	if err := syncUpgradeDirectory(path); err != nil {
@@ -1575,11 +1784,8 @@ func publishReleasedUpgrade(path, stagePath, backupPath string) error {
 }
 
 func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
-	_, pathErr := os.Stat(path)
-	if pathErr == nil {
-		return nil
-	}
-	if !errors.Is(pathErr, os.ErrNotExist) {
+	info, pathErr := os.Stat(path)
+	if !missingUpgradeDatabase(info, pathErr) {
 		return pathErr
 	}
 	type interruptedUpgrade struct {
@@ -1589,9 +1795,9 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 	var interrupted *interruptedUpgrade
 	newestBackupVersion := 0
 	newestBackupPath := ""
-	for _, source := range releasedStorageSchemas {
-		backupPath := path + source.backupSuffix
-		stagePath := upgradeStagePath(path, source.version)
+	for _, source := range ReleasedStorageSchemas {
+		backupPath := path + source.BackupSuffix
+		stagePath := UpgradeStagePath(path, source.Version)
 		_, backupErr := os.Stat(backupPath)
 		_, stageErr := os.Stat(stagePath)
 		if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
@@ -1600,8 +1806,8 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 		if stageErr != nil && !errors.Is(stageErr, os.ErrNotExist) {
 			return stageErr
 		}
-		if backupErr == nil && source.version > newestBackupVersion {
-			newestBackupVersion = source.version
+		if backupErr == nil && source.Version > newestBackupVersion {
+			newestBackupVersion = source.Version
 			newestBackupPath = backupPath
 		}
 		if stageErr == nil {
@@ -1617,37 +1823,37 @@ func recoverInterruptedUpgrade(ctx context.Context, path string, driver docsqlit
 	if interrupted != nil {
 		backupPath := interrupted.backup
 		stagePath := interrupted.stage
-		if err := validateUpgradeStage(ctx, stagePath, driver); err != nil {
-			if renameErr := renameUpgradeFile(backupPath, path); renameErr != nil {
+		if err := ValidateUpgradeStage(ctx, stagePath, driver); err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(ctx.Err(), err)
+			}
+			if renameErr := RenameUpgradeFile(backupPath, path); renameErr != nil {
 				return errors.Join(err, renameErr)
 			}
 			if syncErr := syncUpgradeDirectory(path); syncErr != nil {
 				return errors.Join(err, syncErr)
 			}
-			if cleanupErr := removeInvalidUpgradeStage(stagePath); cleanupErr != nil {
+			if cleanupErr := RemoveInvalidUpgradeStage(stagePath); cleanupErr != nil {
 				return errors.Join(err, cleanupErr)
 			}
 			return syncUpgradeDirectory(path)
 		}
-		if err := renameUpgradeFile(stagePath, path); err != nil {
+		if err := RenameUpgradeFile(stagePath, path); err != nil {
 			return err
 		}
 		return syncUpgradeDirectory(path)
 	}
 	if newestBackupPath != "" {
-		return fmt.Errorf(
-			"database is missing while released recovery copy %s remains; refusing to resurrect an old vault without upgrade staging",
-			newestBackupPath,
-		)
+		return missingDatabaseError(path, newestBackupPath)
 	}
 	return nil
 }
 
-func upgradeStagePath(path string, version int) string {
+func UpgradeStagePath(path string, version int) string {
 	return fmt.Sprintf("%s.upgrade-v%d-staging", path, version)
 }
 
-func upgradeJSONLPath(path string, version int) string {
+func UpgradeJSONLPath(path string, version int) string {
 	return fmt.Sprintf("%s.upgrade-v%d-metadata.jsonl", path, version)
 }
 
@@ -1658,14 +1864,14 @@ func syncUpgradeDirectory(path string) error {
 	return nil
 }
 
-func validateUpgradeStage(ctx context.Context, path string, driver docsqlite.Driver) error {
+func ValidateUpgradeStage(ctx context.Context, path string, driver docsqlite.Driver) error {
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred,
 	})
 	if err != nil {
 		return fmt.Errorf("opening interrupted upgrade staging database: %w", err)
 	}
-	kind, classifyErr := classifyDatabaseSchema(ctx, driver, db, "")
+	kind, classifyErr := ClassifyDatabaseSchema(ctx, driver, db, "")
 	closeErr := db.Close()
 	if classifyErr != nil || closeErr != nil {
 		return errors.Join(classifyErr, closeErr)
@@ -1673,7 +1879,7 @@ func validateUpgradeStage(ctx context.Context, path string, driver docsqlite.Dri
 	if !kind.current {
 		return errors.New("interrupted upgrade staging database does not use the current schema")
 	}
-	store, err := openCurrentStore(ctx, path, driver, nil)
+	store, err := OpenCurrentStore(ctx, path, driver, nil)
 	if err != nil {
 		return fmt.Errorf("opening interrupted upgrade staging store: %w", err)
 	}
@@ -1693,11 +1899,11 @@ func validateUpgradeStage(ctx context.Context, path string, driver docsqlite.Dri
 
 func cleanupStaleUpgradeFiles(path string) error {
 	var cleanupErr error
-	for _, source := range releasedStorageSchemas {
+	for _, source := range ReleasedStorageSchemas {
 		cleanupErr = errors.Join(
 			cleanupErr,
-			removeUpgradeFileSet(upgradeStagePath(path, source.version)),
-			removeIfExists(upgradeJSONLPath(path, source.version)),
+			removeUpgradeFileSet(UpgradeStagePath(path, source.Version)),
+			removeIfExists(UpgradeJSONLPath(path, source.Version)),
 		)
 	}
 	return cleanupErr
@@ -2422,3 +2628,383 @@ const schemaV50Layout = `{
   "watch_source_absences": ["absent_since", "source_ref", "watch_name"],
   "watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]
 }`
+
+// schemaV51Layout freezes the schema used by nightlies after schema 50.
+const schemaV51Layout = `{
+  "audit_authority": ["allocation_entry_count", "allocation_genesis_digest", "allocation_head", "lineage_id", "operation_sequence_high_water", "singleton"],
+  "audit_baselines": ["digest", "operation_id", "scope_id", "target_node_id"],
+  "audit_memberships": ["baseline_digest", "node_id", "scope_id"],
+  "audit_records": ["digest", "entry_count", "event_id", "event_ordinal", "kind", "node_id", "operation_id", "operation_sequence", "record_json", "scope_id"],
+  "audit_scopes": ["chain_head", "enable_operation_id", "entry_count", "scope_id", "target_node_id"],
+  "batch_tag_receipts": ["operation_id", "receipt_json", "request_digest"],
+  "bates_allocations": ["allocation_id", "committed_at", "created_at", "end_sequence", "namespace_id", "operation_id", "recipe_sha256", "request_sha256", "snapshot_id", "start_sequence", "state"],
+  "bates_artifact_pages": ["artifact_id", "label", "occurrence_id", "ordinal", "output_page", "source_blob_sha256", "source_page"],
+  "bates_artifacts": ["allocation_id", "artifact_id", "blob_hash", "created_at", "manifest_sha256", "media_type", "page_count", "recipe_json", "size", "state"],
+  "bates_namespace_cursors": ["namespace_id", "next_sequence"],
+  "bates_namespaces": ["created_at", "namespace_id", "padding", "prefix", "suffix"],
+  "bates_page_labels": ["allocation_id", "label", "namespace_id", "occurrence_id", "ordinal", "output_page", "sequence", "source_page"],
+  "blob_checksums": ["blob_sha256", "md5"],
+  "blob_locations": ["blob_hash", "encoding", "generation", "kind", "pack_eligible", "store_id", "stored_size"],
+  "blob_pack_entries": ["blob_hash", "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "store_id", "stored_len"],
+  "blob_packs": ["created_at", "entry_count", "live_entries", "live_raw_bytes", "live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id", "scan_hash", "store_id", "stored_bytes"],
+  "blob_stores": ["binding", "created_at", "kind", "lifecycle", "name", "ownership_epoch", "role", "store_id"],
+  "blobs": ["created_at", "hash", "size"],
+  "collection_labels": ["ingest_id", "label", "revision", "updated_at"],
+  "collection_snapshot_members": ["blob_sha256", "canonical_json", "checksum", "content_version_id", "display_name", "document_kind", "family_id", "family_order", "frozen_fields_json", "node_id", "occurrence_id", "ordinal", "parent_occurrence_id", "selected_pdf_sha256", "selected_source_pages_json", "size", "snapshot_id", "source_page_count"],
+  "collection_snapshot_representations": ["blob_sha256", "canonical_json", "checksum", "content_version_id", "lexical_generation_id", "media_type", "occurrence_id", "ordinal", "page_number", "recipe_sha256", "rendition_build_id", "role", "size", "snapshot_id", "status", "text_authority", "verified_page_count"],
+  "collection_snapshots": ["canonical_json", "checksum", "manifest_sha256", "member_count", "member_hash", "page_count", "predecessor_id", "sealed_at", "snapshot_id", "source_collection_ids_json", "vault_uid"],
+  "content_versions": ["blob_hash", "introduced_operation_id", "mime_type", "node_id", "node_revision", "recorded_at", "size", "source_version_id", "transition_kind", "version_id"],
+  "current_processing_incarnation": ["incarnation_id", "singleton"],
+  "current_rendition_roots": ["active", "expires_at", "fencing_token", "recorded_at", "released_at", "root_id", "root_kind", "target_id", "target_kind"],
+  "custodian_assignments": ["assignment_id", "basis", "content_version_id", "ingest_id", "node_id", "package_id", "package_record_id", "person_id", "rank", "raw_label", "raw_label_folded", "recorded_at", "retired_at", "revision", "scope_kind", "source_ref"],
+  "derivative_blob_purge_pending": ["blob_hash"],
+  "derivative_pack_purge_pending": ["pack_id", "store_id"],
+  "derivative_purge_suppressions": ["active", "build_id", "profile_fingerprint", "purged_at", "source_sha256", "superseded_at", "superseding_build_id"],
+  "document_event_actors": ["actor_key", "address", "claim_json", "display_name", "event_id", "evidence_id", "evidence_kind", "generation_id", "ordinal", "role", "sensitive"],
+  "document_event_attempts": ["attempted_at", "content_version_id", "diagnostic_json", "input_epoch", "input_revision", "inputs_sha256", "state"],
+  "document_event_builds": ["deriver_fingerprint", "failed", "finished_at", "operation_id", "published", "request_sha256", "scanned", "started_at", "state", "target_epoch", "unavailable", "updated_at"],
+  "document_event_dirty": ["content_version_id", "reason", "revision"],
+  "document_event_generations": ["canonical_json", "checksum", "content_version_id", "contract_version", "created_at", "deriver_fingerprint", "document_kind", "event_count", "generation_id", "inputs_sha256"],
+  "document_event_heads": ["content_version_id", "generation_id", "input_epoch", "published_at"],
+  "document_event_primaries": ["disclosure", "event_id", "generation_id", "reason", "rule_id", "scope_class"],
+  "document_event_state": ["contract_version", "deriver_fingerprint", "input_epoch", "publication_epoch", "singleton", "updated_at"],
+  "document_events": ["axis_key", "claim_basis", "date_kind", "date_value", "event_id", "evidence_id", "evidence_kind", "evidence_locator", "evidence_sha256", "fraction_digits", "generation_id", "offset_seconds", "parse_confidence", "precision", "raw_value", "sensitive", "source_key", "source_kind_raw", "timezone_kind", "utc_key", "zone_text"],
+  "document_people": ["actor_key", "basis", "claim_count", "confidence", "content_version_id", "evidence_id", "evidence_kind", "first_axis_key", "generation_id", "last_axis_key", "node_id", "person_id", "raw_label", "role", "sensitive"],
+  "document_people_builds": ["failed", "finished_at", "operation_id", "published", "request_sha256", "resolver_fingerprint", "scanned", "started_at", "state", "target_epoch", "updated_at"],
+  "document_people_generations": ["canonical_json", "checksum", "content_version_id", "created_at", "generation_id", "inputs_sha256", "resolver_fingerprint"],
+  "document_people_heads": ["binding_epoch", "candidate_overflow", "content_version_id", "edge_count", "event_generation_id", "failure_reason", "generation_id", "inputs_sha256", "node_revision", "published_at", "resolver_fingerprint", "state", "suppressed_actors", "unresolved_actors"],
+  "document_people_state": ["binding_epoch", "publication_epoch", "resolver_fingerprint", "singleton", "updated_at"],
+  "email_attachments": ["attached_at", "attachment_id", "content_version_id", "generation_id"],
+  "email_body_results": ["body_recipe_fingerprint", "email_attachment_id", "part_path", "reason", "rendition_attachment_id", "state"],
+  "email_document_publications": ["email_attachment_id", "operation_id", "parent_version_id", "receipt_json", "request_digest", "request_json"],
+  "email_document_relations": ["child_version_id", "occurrence_order", "operation_id"],
+  "email_generations": ["canonical_json", "checksum", "created_at", "generation_id", "recipe_fingerprint", "source_sha256", "source_size"],
+  "email_heads": ["attachment_id", "content_version_id", "published_at"],
+  "email_part_artifacts": ["blob_hash", "generation_id", "part_path", "role", "size"],
+  "embedding_explicit_requests": ["binding_id", "generation_id"],
+  "embedding_failures": ["attachment_id", "binding_id", "content_version_id", "failed_at", "failure_code", "fencing_token", "input_kind", "profile_fingerprint"],
+  "embedding_generation_inputs": ["generation_id", "input_id", "input_order", "rendered_checksum"],
+  "embedding_heads": ["binding_id", "content_version_id", "embedding_set_id", "fencing_token", "input_kind", "profile_fingerprint", "published_at", "vector_space_id"],
+  "embedding_input_generations": ["admission_origin", "attachment_context_fingerprint", "attachment_id", "chunk_policy_fingerprint", "created_at", "evidence_fingerprint", "formatter_fingerprint", "generation_blob_hash", "generation_checksum", "generation_encoded_size", "generation_id", "input_count", "profile_fingerprint", "source_version_id", "tokenizer_fingerprint"],
+  "embedding_jobs": ["authorization_grant_id", "authorization_incarnation_id", "authorization_revocation_fence", "available_at", "binding_id", "claim_count", "claim_epoch", "claim_owner", "content_version_id", "created_at", "failure_code", "generation_id", "input_kind", "job_id", "lease_expires_at", "principal", "profile_fingerprint", "receipt_json", "scope", "state", "updated_at", "vault_uid", "vector_space_id"],
+  "embedding_sets": ["binding_id", "content_version_id", "created_at", "embedding_input_fingerprint", "embedding_set_id", "input_generation_id", "input_kind", "profile_fingerprint", "vault_uid", "vector_set_id", "vector_space_id"],
+  "embedding_vector_rows": ["checksum", "dimensions", "input_id", "row_id", "row_order", "vector_set_id"],
+  "embedding_vector_sets": ["contract_version", "dimensions", "manifest_checksum", "payload_blob_hash", "payload_checksum", "payload_size", "row_count", "vector_set_id", "vector_space_id"],
+  "embedding_vector_spaces": ["compatibility_id", "contract_version", "descriptor_fingerprint", "descriptor_json", "dimensions", "document_formatter", "metric", "model_input_fingerprint", "normalization", "provider_descriptor", "provider_revision", "query_formatter", "scalar_encoding", "vector_space_id"],
+  "export_chunks": ["canonical_json", "chunk_index", "source_id"],
+  "export_documents": ["canonical_json", "ordinal", "plan_id"],
+  "export_jobs": ["archive_name", "canonical_json", "epoch", "expires_at", "id", "owner", "plan_id", "request_sha256", "state", "token"],
+  "export_members": ["blob_hash", "canonical_json", "node_id", "source_id", "version_id"],
+  "export_plans": ["canonical_json", "expires_at", "id", "owner", "request_sha256", "source_id"],
+  "export_role_roots": ["blob_hash", "plan_id"],
+  "export_sources": ["canonical_json", "expires_at", "id", "owner", "request_json", "request_sha256", "state"],
+  "extracted_text": ["attempts", "blob_hash", "error", "extracted_at", "extractor", "extractor_version", "id", "status", "text"],
+  "gc_loose_retirements": ["blob_hash", "loose_encoding", "store_id"],
+  "ingests": ["id", "source_desc", "source_kind", "started_at"],
+  "mailbox_archives": ["description", "id", "owner"],
+  "mailbox_chunks": ["blob_hash", "chunk_index", "container_id", "size"],
+  "mailbox_containers": ["created_at", "format", "id", "manifest_sha256", "owner", "sha256", "size", "state"],
+  "mailbox_jobs": ["claim", "container_id", "id", "job_json", "owner", "state"],
+  "mailbox_occurrences": ["job_id", "occurrence_json", "ordinal", "receipt_id"],
+  "mailbox_transfer_receipts": ["archive_id", "document_publication_id", "id", "receipt_json", "source_ref", "target_version_id"],
+  "media_input_artifacts": ["content_version_id", "created_at", "input_id", "input_sha256", "kind", "language", "occurrence_id", "origin", "provider", "source_id", "source_version_id"],
+  "media_occurrences": ["caller_filename", "caller_occurrence_ref", "caller_person_ref", "caller_principal", "caller_revision", "first_seen_at", "message_json", "occurrence_id", "revoked_at", "source_id", "source_version_id", "speaker_label", "visible"],
+  "media_operations": ["created_at", "operation_id", "principal", "receipt_json", "request_sha256", "source_id", "updated_at", "verb"],
+  "media_source_versions": ["capture_json", "content_version_id", "created_at", "revision", "source_id", "source_version_id"],
+  "media_sources": ["created_at", "identity_sha256", "kind", "origin_scope", "provider", "source_id"],
+  "node_effective_windows": ["effective_from", "effective_to", "node_id"],
+  "node_supersessions": ["note", "predecessor_node_id", "recorded_at", "successor_node_id"],
+  "node_tags": ["node_id", "tag_id"],
+  "nodes": ["created_at", "current_version_id", "id", "kind", "modified_at", "name", "parent_id", "revision", "trash_name", "trash_parent", "trashed_at"],
+  "package_import_jobs": ["claim_owner", "created_at", "epoch", "id", "job_json", "lease_expires_at", "operation_id", "owner", "package_id", "preflight_id", "request_sha256", "state", "token", "updated_at"],
+  "package_import_receipts": ["content_version_id", "occurrence_id", "package_id", "receipt_id", "receipt_json", "record_key", "recorded_at", "state"],
+  "package_labels": ["artifact_id", "content_version_id", "endpoint", "label", "label_set", "occurrence_id", "package_id", "page_number", "page_state", "provenance"],
+  "package_preflights": ["blocking", "canonical_json", "created_at", "diagnostics_blob_sha256", "diagnostics_json", "expires_at", "manifest_blob_sha256", "manifest_sha256", "mapping_json", "mapping_sha256", "owner", "preflight_id", "profile_json", "profile_sha256", "source_kind", "source_locator", "source_ref"],
+  "package_records": ["load_file", "occurrence_id", "package_id", "raw_json", "raw_sha256", "row_id", "row_ordinal", "sensitive"],
+  "package_volumes": ["declared_root", "mapped_root", "ordinal", "package_id", "resolved_root_sha256", "volume_name"],
+  "packages": ["completed_at", "created_at", "direction", "export_plan_id", "ingest_id", "manifest_blob_sha256", "manifest_sha256", "mapping_json", "mapping_sha256", "package_id", "package_name", "party_label", "predecessor_package_id", "produced_on", "profile_json", "profile_sha256", "relation", "snapshot_id", "state"],
+  "page_documents": ["canonical_json", "checksum", "version_id"],
+  "page_frames": ["canonical_json", "checksum", "page", "version_id"],
+  "page_images": ["blob_hash", "canonical_json", "checksum", "page", "recipe_sha256", "version_id"],
+  "page_recipes": ["canonical_json", "checksum"],
+  "page_render_jobs": ["created_at", "epoch", "failure_code", "id", "node_id", "request_json", "request_sha256", "results_json", "state", "token", "updated_at", "version_id"],
+  "person_aliases": ["reason", "retired_at", "retired_person_id", "surviving_person_id"],
+  "person_candidate_faces": ["candidate_id", "content_version_id", "face_id"],
+  "person_document_assertions": ["action", "assertion_id", "content_version_id", "note", "person_id", "photo_mark", "recorded_at", "revision", "role"],
+  "person_external_identities": ["archive_id", "display_name_snapshot", "last_seen_revision", "linked_at", "person_id", "system", "uid", "uid_kind", "uid_state", "updated_at"],
+  "person_external_uid_aliases": ["archive_id", "observed_at", "retired_uid", "surviving_uid", "system"],
+  "person_identities": ["confidence", "evidence_id", "evidence_kind", "identity_id", "kind", "normalization", "origin", "person_id", "recorded_at", "scope_kind", "scope_value", "value_display", "value_normalized"],
+  "person_match_candidates": ["actor_key", "candidate_id", "created_at", "decided_at", "decided_person_id", "display_name", "evidence_json", "evidence_sha256", "occurrence_count", "reason", "revision", "state", "suggested_person_id"],
+  "person_merges": ["absorbed_display_name", "absorbed_person_id", "created_at", "merge_id", "moved_json", "operation_id", "request_sha256", "survivor_person_id", "survivor_revision_after", "survivor_revision_before"],
+  "person_splits": ["created_at", "operation_id", "receipt_json", "request_sha256"],
+  "persons": ["created_at", "display_name", "display_name_folded", "key_face_id", "origin", "person_id", "revision", "state", "updated_at"],
+  "photo_assets": ["asset_id", "created_at", "display_file_id", "display_override_file_id", "excluded_at", "hidden_at", "kind", "representative_rank", "revision", "updated_at"],
+  "photo_change_receipts": ["after_json", "after_revision", "asset_id", "before_json", "before_revision", "created_at", "operation", "receipt_id", "set_id", "settings_key"],
+  "photo_checkout_entries": ["asset_id", "base_held", "blob_hash", "checkout_id", "file_id", "observed_hash", "observed_identity", "observed_mtime", "observed_since", "observed_size", "published", "relative_path", "sidecar_of_file_id", "size", "version_id", "working_state"],
+  "photo_checkouts": ["byte_limit", "checkout_id", "created_at", "destination", "destination_identity", "destination_reserved", "error", "last_operation_id", "operation_id", "retention_released", "retired_at", "retirement_requested", "selection_json", "skipped_photo_count", "skipped_photos_json", "state"],
+  "photo_description_explicit_waiters": ["waiter_id"],
+  "photo_face_scans": ["content_version_id", "detector_fingerprint"],
+  "photo_faces": ["assertion_id", "content_version_id", "created_at", "detector_fingerprint", "eyes_open", "face_id", "facing", "height", "revision", "roll", "smile", "width", "x", "y"],
+  "photo_files": ["asset_id", "caption", "confirmed_fields", "copyright", "created_at", "creator", "file_id", "flag", "flag_owner", "label", "node_id", "rating", "revision", "role", "rotation", "sidecar_of_file_id", "source_provenance_identity"],
+  "photo_hidden_credentials": ["passcode_hash", "singleton"],
+  "photo_hidden_failures": ["failure_id", "occurred_at"],
+  "photo_hidden_lockout": ["locked_until", "singleton"],
+  "photo_library_settings": ["backup_interval_seconds", "backup_keep_last", "burst_gap_seconds", "hidden_unlock_lifetime_seconds", "preference", "representative_sequence", "revision", "singleton", "updated_at"],
+  "photo_quality_signals": ["aesthetics", "blur", "brightness", "color_blue", "color_green", "color_red", "content_version_id", "evaluator_fingerprint", "face_inputs", "face_reports_json", "focus", "framing", "state"],
+  "photo_set_members": ["added_at", "asset_id", "set_id"],
+  "photo_sets": ["cover_asset_id", "created_at", "deleted_at", "name", "revision", "set_id", "starred", "updated_at"],
+  "photo_source_claims": ["file_id", "folder_key", "original_mtime", "original_path"],
+  "photo_suggestions": ["awaiting", "caption", "caption_resolved", "content_version_id", "created_at", "dismissed", "id", "producer_fingerprint", "resolved_tags_json", "rotation", "suggestion_id", "tags_json", "text_settled", "visible_text"],
+  "photo_technical_metadata": ["body_serial_number", "camera_make", "camera_make_folded", "camera_model", "camera_model_folded", "capture_date", "capture_sort_key", "capture_time", "capture_time_offset", "capture_time_precision", "capture_time_raw", "capture_time_timezone", "exposure_bias_ev", "exposure_time_seconds", "f_number", "focal_length_mm", "generation_id", "height_px", "iso", "latitude", "lens_make", "lens_make_folded", "lens_model", "lens_model_folded", "location_label", "longitude", "orientation", "width_px"],
+  "photo_technical_metadata_state": ["projection_recipe", "singleton"],
+  "photo_timeline": ["day", "file_id", "folder_key", "modified_time", "sort_key"],
+  "photo_timeline_pending": ["node_id"],
+  "photo_xmp_unsettled": ["asset_id"],
+  "photo_xmp_unsettled_pending": ["asset_id"],
+  "processing_consent_grants": ["consent_set_id", "disclosure_fingerprint", "expires_at", "grant_id", "incarnation_id", "input_classes_json", "issued_at", "principal", "profile_fingerprint", "retained_classes_json", "revocation_fence", "scope", "vault_uid"],
+  "processing_consent_revocations": ["fence", "incarnation_id", "principal", "revocation_id", "revoked_at", "scope", "vault_uid"],
+  "processing_incarnations": ["created_at", "incarnation_id"],
+  "processing_profiles": ["attachment_policy_fingerprint", "canonical_profile", "consent_fingerprint", "evidence_lexical_fingerprint", "profile_fingerprint", "rendition_disclosure_fingerprint", "rendition_request_fingerprint", "retention_disclosure_fingerprint", "trust_boundary"],
+  "provenance": ["identity", "ingest_id", "node_id", "original_mtime", "original_path", "supersedes"],
+  "provenance_version_bindings": ["basis_ref", "content_version_id", "observed_at", "provenance_identity"],
+  "push_sources": ["accepted_at", "blob_hash", "node_id", "provenance_identity", "push_name", "size", "source_ref"],
+  "rendition_artifacts": ["artifact_id", "blob_hash", "build_id", "checksum", "role", "size"],
+  "rendition_attachments": ["attached_at", "attachment_id", "attachment_policy_fingerprint", "build_id", "consent_fingerprint", "content_version_id", "profile_fingerprint", "rendition_disclosure_fingerprint", "retention_disclosure_fingerprint", "trust_boundary", "vault_uid"],
+  "rendition_blob_staging": ["blob_hash"],
+  "rendition_builds": ["authorization_checksum", "build_id", "captured_artifact_policy_fingerprint", "captured_artifact_policy_json", "completed_at", "completeness", "declared_artifact_count", "evidence_checksum", "evidence_lexical_fingerprint", "lexical_segment_count", "markdown_checksum", "partial_success", "provider_operation_id", "provider_receipt_json", "rendition_checksum", "rendition_request_fingerprint", "source_sha256", "truncated", "unit_count", "vault_uid", "warnings_json"],
+  "rendition_heads": ["attachment_id", "content_version_id", "profile_fingerprint", "published_at"],
+  "rendition_job_waiters": ["attachment_id", "authorization_grant_id", "authorization_incarnation_id", "authorization_revocation_fence", "content_version_id", "created_at", "disclosure_fingerprint", "failure_code", "input_classes_json", "job_id", "principal", "profile_fingerprint", "retained_classes_json", "scope", "state", "updated_at", "waiter_id"],
+  "rendition_jobs": ["authorization_grant_id", "authorization_incarnation_id", "authorization_revocation_fence", "available_at", "captured_artifact_policy_fingerprint", "captured_artifact_policy_json", "claim_epoch", "claim_owner", "created_at", "evidence_lexical_fingerprint", "execution_identity_fingerprint", "execution_identity_json", "execution_snapshot_json", "failure_code", "job_id", "lease_expires_at", "lexical_generation_id", "phase", "provider_attempts", "provider_resume_handle", "provider_started", "rendition_request_fingerprint", "selected_waiter_id", "source_sha256", "state", "updated_at", "vault_uid"],
+  "rendition_lexical_generation_manifests": ["generation_id", "manifest_digest"],
+  "rendition_lexical_generations": ["build_count", "built_at", "generation_id", "segment_count", "stream_id"],
+  "rendition_lexical_heads": ["generation_id", "singleton"],
+  "rendition_lexical_index": ["build_id", "row_id", "segment_id", "text"],
+  "rendition_lexical_segments": ["build_id", "char_end", "char_start", "checksum", "segment_id", "segment_order", "text", "unit_id"],
+  "rendition_lexical_stream_builds": ["build_id", "ordinal", "stream_id"],
+  "rendition_lexical_superseded": ["generation_id"],
+  "rendition_units": ["build_id", "checksum", "evidence_unit_id", "heading_path_json", "locator_json", "unit_id", "unit_order"],
+  "saved_queries": ["created_at", "description", "fingerprint", "id", "kind", "name", "payload", "revision", "updated_at"],
+  "saved_query_runs": ["expires_at", "member_hash", "photos", "previous_member_hash", "previous_query_fingerprint", "previous_run_id", "previous_total", "query_fingerprint", "ran_at", "run_id", "saved_query_id", "saved_query_revision", "snapshot_id", "total", "total_bytes"],
+  "source_metadata_generations": ["canonical_json", "checksum", "contract_version", "created_at", "extractor_fingerprint", "generation_id", "source_sha256"],
+  "source_metadata_heads": ["generation_id", "published_at", "source_sha256"],
+  "storage_operation_cleanup": ["loose_encoding", "loose_hash", "operation_id", "pack_id", "store_id"],
+  "storage_operation_stores": ["operation_id", "role", "store_id"],
+  "storage_operations": ["cancel_requested", "completed_objects", "copied_bytes", "copied_objects", "created_at", "cursor", "error", "finished_at", "kind", "operation_id", "plan_json", "receipt_json", "request_digest", "request_json", "request_version", "retention_until", "source_store_id", "state", "total_objects", "updated_at"],
+  "tags": ["assignment_count", "id", "name", "revision"],
+  "term_report_history": ["id", "observed_at", "parent_id", "request_json", "summary_json"],
+  "text_extraction_queue": ["blob_hash", "next_attempt_at"],
+  "text_searchable_versions": ["version_id"],
+  "vault_change_head": ["epoch", "singleton"],
+  "vault_changes": ["kind", "node_id", "node_revision", "seq"],
+  "vault_metadata": ["schema_version", "singleton", "vault_uid"],
+  "vector_index_build_jobs": ["fencing_token", "lease_expires_at", "owner", "source_manifest_checksum", "vector_space_id"],
+  "vector_index_generations": ["created_at", "generation_id", "reclaiming", "revision", "vector_space_id"],
+  "vector_index_heads": ["generation_id", "row_count", "source_manifest_checksum", "vector_space_id"],
+  "vector_index_reader_leases": ["fencing_token", "generation_id", "lease_expires_at", "lease_id", "owner"],
+  "vector_index_sets": ["content", "embed_gen", "generation_id", "revision", "set_key", "vector_set_id", "vector_space_id"],
+  "vector_index_unavailable_coverage": ["embedding_set_id", "external_reembedding_required", "payload_blob_hash", "source_manifest_checksum", "vector_set_id", "vector_space_id"],
+  "vector_index_unsupported_spaces": ["reason", "recorded_at", "source_manifest_checksum", "vector_space_id"],
+  "vector_membership_epochs": ["revision", "vector_space_id"],
+  "vector_store_chunks": ["chunk_index", "doc_key", "ordinal", "vec_rowid"],
+  "vector_store_generations": ["dimension", "fingerprint", "gen_key", "metric", "ordinal", "state"],
+  "vector_store_stamps": ["doc_key", "ordinal", "revision"],
+  "visual_preview_generations": ["canonical_result", "checksum", "content_version_id", "contract_version", "created_at", "failure_code", "failure_detail", "generation_id", "output_blob_hash", "output_height", "output_media_type", "output_size", "output_width", "recipe_fingerprint", "source_sha256", "state", "vault_uid"],
+  "visual_preview_heads": ["content_version_id", "generation_id", "published_at"],
+  "watch_source_absences": ["absent_since", "source_ref", "watch_name"],
+  "watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]
+}`
+
+const schemaV52Layout = `{
+  "audit_authority": ["allocation_entry_count", "allocation_genesis_digest", "allocation_head", "lineage_id", "operation_sequence_high_water", "singleton"],
+  "audit_baselines": ["digest", "operation_id", "scope_id", "target_node_id"],
+  "audit_memberships": ["baseline_digest", "node_id", "scope_id"],
+  "audit_records": ["digest", "entry_count", "event_id", "event_ordinal", "kind", "node_id", "operation_id", "operation_sequence", "record_json", "scope_id"],
+  "audit_scopes": ["chain_head", "enable_operation_id", "entry_count", "scope_id", "target_node_id"],
+  "batch_tag_receipts": ["operation_id", "receipt_json", "request_digest"],
+  "bates_allocations": ["allocation_id", "committed_at", "created_at", "end_sequence", "namespace_id", "operation_id", "recipe_sha256", "request_sha256", "snapshot_id", "start_sequence", "state"],
+  "bates_artifact_pages": ["artifact_id", "label", "occurrence_id", "ordinal", "output_page", "source_blob_sha256", "source_page"],
+  "bates_artifacts": ["allocation_id", "artifact_id", "blob_hash", "created_at", "manifest_sha256", "media_type", "page_count", "recipe_json", "size", "state"],
+  "bates_namespace_cursors": ["namespace_id", "next_sequence"],
+  "bates_namespaces": ["created_at", "namespace_id", "padding", "prefix", "suffix"],
+  "bates_page_labels": ["allocation_id", "label", "namespace_id", "occurrence_id", "ordinal", "output_page", "sequence", "source_page"],
+  "blob_checksums": ["blob_sha256", "md5"],
+  "blob_locations": ["blob_hash", "encoding", "generation", "kind", "pack_eligible", "store_id", "stored_size"],
+  "blob_pack_entries": ["blob_hash", "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "store_id", "stored_len"],
+  "blob_packs": ["created_at", "entry_count", "live_entries", "live_raw_bytes", "live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id", "scan_hash", "store_id", "stored_bytes"],
+  "blob_stores": ["binding", "created_at", "kind", "lifecycle", "name", "ownership_epoch", "role", "store_id"],
+  "blobs": ["created_at", "hash", "size"],
+  "collection_labels": ["ingest_id", "label", "revision", "updated_at"],
+  "collection_snapshot_members": ["blob_sha256", "canonical_json", "checksum", "content_version_id", "display_name", "document_kind", "family_id", "family_order", "frozen_fields_json", "node_id", "occurrence_id", "ordinal", "parent_occurrence_id", "selected_pdf_sha256", "selected_source_pages_json", "size", "snapshot_id", "source_page_count"],
+  "collection_snapshot_representations": ["blob_sha256", "canonical_json", "checksum", "content_version_id", "lexical_generation_id", "media_type", "occurrence_id", "ordinal", "page_number", "recipe_sha256", "rendition_build_id", "role", "size", "snapshot_id", "status", "text_authority", "verified_page_count"],
+  "collection_snapshots": ["canonical_json", "checksum", "manifest_sha256", "member_count", "member_hash", "page_count", "predecessor_id", "sealed_at", "snapshot_id", "source_collection_ids_json", "vault_uid"],
+  "content_versions": ["blob_hash", "introduced_operation_id", "mime_type", "node_id", "node_revision", "recorded_at", "size", "source_version_id", "transition_kind", "version_id"],
+  "current_processing_incarnation": ["incarnation_id", "singleton"],
+  "current_rendition_roots": ["active", "expires_at", "fencing_token", "recorded_at", "released_at", "root_id", "root_kind", "target_id", "target_kind"],
+  "custodian_assignments": ["assignment_id", "basis", "content_version_id", "ingest_id", "node_id", "package_id", "package_record_id", "person_id", "rank", "raw_label", "raw_label_folded", "recorded_at", "retired_at", "revision", "scope_kind", "source_ref"],
+  "derivative_blob_purge_pending": ["blob_hash"],
+  "derivative_pack_purge_pending": ["pack_id", "store_id"],
+  "derivative_purge_suppressions": ["active", "build_id", "profile_fingerprint", "purged_at", "source_sha256", "superseded_at", "superseding_build_id"],
+  "document_event_actors": ["actor_key", "address", "claim_json", "display_name", "event_id", "evidence_id", "evidence_kind", "generation_id", "ordinal", "role", "sensitive"],
+  "document_event_attempts": ["attempted_at", "content_version_id", "diagnostic_json", "input_epoch", "input_revision", "inputs_sha256", "state"],
+  "document_event_builds": ["deriver_fingerprint", "failed", "finished_at", "operation_id", "published", "request_sha256", "scanned", "started_at", "state", "target_epoch", "unavailable", "updated_at"],
+  "document_event_dirty": ["content_version_id", "reason", "revision"],
+  "document_event_generations": ["canonical_json", "checksum", "content_version_id", "contract_version", "created_at", "deriver_fingerprint", "document_kind", "event_count", "generation_id", "inputs_sha256"],
+  "document_event_heads": ["content_version_id", "generation_id", "input_epoch", "published_at"],
+  "document_event_primaries": ["disclosure", "event_id", "generation_id", "reason", "rule_id", "scope_class"],
+  "document_event_state": ["contract_version", "deriver_fingerprint", "input_epoch", "publication_epoch", "singleton", "updated_at"],
+  "document_events": ["axis_key", "claim_basis", "date_kind", "date_value", "event_id", "evidence_id", "evidence_kind", "evidence_locator", "evidence_sha256", "fraction_digits", "generation_id", "offset_seconds", "parse_confidence", "precision", "raw_value", "sensitive", "source_key", "source_kind_raw", "timezone_kind", "utc_key", "zone_text"],
+  "document_people": ["actor_key", "basis", "claim_count", "confidence", "content_version_id", "evidence_id", "evidence_kind", "first_axis_key", "generation_id", "last_axis_key", "node_id", "person_id", "raw_label", "role", "sensitive"],
+  "document_people_builds": ["failed", "finished_at", "operation_id", "published", "request_sha256", "resolver_fingerprint", "scanned", "started_at", "state", "target_epoch", "updated_at"],
+  "document_people_generations": ["canonical_json", "checksum", "content_version_id", "created_at", "generation_id", "inputs_sha256", "resolver_fingerprint"],
+  "document_people_heads": ["binding_epoch", "candidate_overflow", "content_version_id", "edge_count", "event_generation_id", "failure_reason", "generation_id", "inputs_sha256", "node_revision", "published_at", "resolver_fingerprint", "state", "suppressed_actors", "unresolved_actors"],
+  "document_people_state": ["binding_epoch", "publication_epoch", "resolver_fingerprint", "singleton", "updated_at"],
+  "email_attachments": ["attached_at", "attachment_id", "content_version_id", "generation_id"],
+  "email_body_results": ["body_recipe_fingerprint", "email_attachment_id", "part_path", "reason", "rendition_attachment_id", "state"],
+  "email_document_publications": ["email_attachment_id", "operation_id", "parent_version_id", "receipt_json", "request_digest", "request_json"],
+  "email_document_relations": ["child_version_id", "occurrence_order", "operation_id"],
+  "email_generations": ["canonical_json", "checksum", "created_at", "generation_id", "recipe_fingerprint", "source_sha256", "source_size"],
+  "email_heads": ["attachment_id", "content_version_id", "published_at"],
+  "email_part_artifacts": ["blob_hash", "generation_id", "part_path", "role", "size"],
+  "embedding_explicit_requests": ["binding_id", "generation_id"],
+  "embedding_failures": ["attachment_id", "binding_id", "content_version_id", "failed_at", "failure_code", "fencing_token", "input_kind", "profile_fingerprint"],
+  "embedding_generation_inputs": ["generation_id", "input_id", "input_order", "rendered_checksum"],
+  "embedding_heads": ["binding_id", "content_version_id", "embedding_set_id", "fencing_token", "input_kind", "profile_fingerprint", "published_at", "vector_space_id"],
+  "embedding_input_generations": ["admission_origin", "attachment_context_fingerprint", "attachment_id", "chunk_policy_fingerprint", "created_at", "evidence_fingerprint", "formatter_fingerprint", "generation_blob_hash", "generation_checksum", "generation_encoded_size", "generation_id", "input_count", "profile_fingerprint", "source_version_id", "tokenizer_fingerprint"],
+  "embedding_jobs": ["authorization_grant_id", "authorization_incarnation_id", "authorization_revocation_fence", "available_at", "binding_id", "claim_count", "claim_epoch", "claim_owner", "content_version_id", "created_at", "failure_code", "generation_id", "input_kind", "job_id", "lease_expires_at", "principal", "profile_fingerprint", "receipt_json", "scope", "state", "updated_at", "vault_uid", "vector_space_id"],
+  "embedding_sets": ["binding_id", "content_version_id", "created_at", "embedding_input_fingerprint", "embedding_set_id", "input_generation_id", "input_kind", "profile_fingerprint", "vault_uid", "vector_set_id", "vector_space_id"],
+  "embedding_vector_rows": ["checksum", "dimensions", "input_id", "row_id", "row_order", "vector_set_id"],
+  "embedding_vector_sets": ["contract_version", "dimensions", "manifest_checksum", "payload_blob_hash", "payload_checksum", "payload_size", "row_count", "vector_set_id", "vector_space_id"],
+  "embedding_vector_spaces": ["compatibility_id", "contract_version", "descriptor_fingerprint", "descriptor_json", "dimensions", "document_formatter", "metric", "model_input_fingerprint", "normalization", "provider_descriptor", "provider_revision", "query_formatter", "scalar_encoding", "vector_space_id"],
+  "export_chunks": ["canonical_json", "chunk_index", "source_id"],
+  "export_documents": ["canonical_json", "ordinal", "plan_id"],
+  "export_jobs": ["archive_name", "canonical_json", "epoch", "expires_at", "id", "owner", "plan_id", "request_sha256", "state", "token"],
+  "export_members": ["blob_hash", "canonical_json", "node_id", "source_id", "version_id"],
+  "export_plans": ["canonical_json", "expires_at", "id", "owner", "request_sha256", "source_id"],
+  "export_role_roots": ["blob_hash", "plan_id"],
+  "export_sources": ["canonical_json", "expires_at", "id", "owner", "request_json", "request_sha256", "state"],
+  "extracted_text": ["attempts", "blob_hash", "error", "extracted_at", "extractor", "extractor_version", "id", "status", "text"],
+  "gc_loose_retirements": ["blob_hash", "loose_encoding", "store_id"],
+  "ingests": ["id", "source_desc", "source_kind", "started_at"],
+  "mailbox_archives": ["description", "id", "owner"],
+  "mailbox_chunks": ["blob_hash", "chunk_index", "container_id", "size"],
+  "mailbox_containers": ["created_at", "format", "id", "manifest_sha256", "owner", "sha256", "size", "state"],
+  "mailbox_jobs": ["claim", "container_id", "id", "job_json", "owner", "state"],
+  "mailbox_occurrences": ["job_id", "occurrence_json", "ordinal", "receipt_id"],
+  "mailbox_transfer_receipts": ["archive_id", "document_publication_id", "id", "receipt_json", "source_ref", "target_version_id"],
+  "media_input_artifacts": ["content_version_id", "created_at", "input_id", "input_sha256", "kind", "language", "occurrence_id", "origin", "provider", "source_id", "source_version_id"],
+  "media_occurrences": ["caller_filename", "caller_occurrence_ref", "caller_person_ref", "caller_principal", "caller_revision", "first_seen_at", "message_json", "occurrence_id", "revoked_at", "source_id", "source_version_id", "speaker_label", "visible"],
+  "media_operations": ["created_at", "operation_id", "principal", "receipt_json", "request_sha256", "source_id", "updated_at", "verb"],
+  "media_source_versions": ["capture_json", "content_version_id", "created_at", "revision", "source_id", "source_version_id"],
+  "media_sources": ["created_at", "identity_sha256", "kind", "origin_scope", "provider", "source_id"],
+  "node_effective_windows": ["effective_from", "effective_to", "node_id"],
+  "node_supersessions": ["note", "predecessor_node_id", "recorded_at", "successor_node_id"],
+  "node_tags": ["node_id", "tag_id"],
+  "nodes": ["created_at", "current_version_id", "id", "kind", "modified_at", "name", "parent_id", "revision", "trash_name", "trash_parent", "trashed_at"],
+  "package_import_jobs": ["claim_owner", "created_at", "epoch", "failure_code", "id", "job_json", "lease_expires_at", "operation_id", "owner", "package_id", "preflight_id", "request_sha256", "state", "token", "updated_at"],
+  "package_import_receipts": ["content_version_id", "occurrence_id", "package_id", "receipt_id", "receipt_json", "record_key", "recorded_at", "state"],
+  "package_labels": ["artifact_id", "content_version_id", "endpoint", "label", "label_set", "occurrence_id", "package_id", "page_number", "page_state", "provenance"],
+  "package_preflights": ["blocking", "canonical_json", "created_at", "diagnostics_blob_sha256", "diagnostics_json", "expires_at", "manifest_blob_sha256", "manifest_sha256", "mapping_json", "mapping_sha256", "owner", "preflight_id", "profile_json", "profile_sha256", "source_kind", "source_locator", "source_ref"],
+  "package_records": ["load_file", "occurrence_id", "package_id", "raw_json", "raw_sha256", "row_id", "row_ordinal", "sensitive"],
+  "package_volumes": ["declared_root", "mapped_root", "ordinal", "package_id", "resolved_root_sha256", "volume_name"],
+  "packages": ["completed_at", "created_at", "direction", "export_plan_id", "ingest_id", "manifest_blob_sha256", "manifest_sha256", "mapping_json", "mapping_sha256", "package_id", "package_name", "party_label", "predecessor_package_id", "produced_on", "profile_json", "profile_sha256", "relation", "snapshot_id", "state"],
+  "page_documents": ["canonical_json", "checksum", "version_id"],
+  "page_frames": ["canonical_json", "checksum", "page", "version_id"],
+  "page_images": ["blob_hash", "canonical_json", "checksum", "page", "recipe_sha256", "version_id"],
+  "page_recipes": ["canonical_json", "checksum"],
+  "page_render_jobs": ["created_at", "epoch", "failure_code", "id", "node_id", "request_json", "request_sha256", "results_json", "state", "token", "updated_at", "version_id"],
+  "person_aliases": ["reason", "retired_at", "retired_person_id", "surviving_person_id"],
+  "person_candidate_faces": ["candidate_id", "content_version_id", "face_id"],
+  "person_document_assertions": ["action", "assertion_id", "content_version_id", "note", "person_id", "photo_mark", "recorded_at", "revision", "role"],
+  "person_external_identities": ["archive_id", "display_name_snapshot", "last_seen_revision", "linked_at", "person_id", "system", "uid", "uid_kind", "uid_state", "updated_at"],
+  "person_external_uid_aliases": ["archive_id", "observed_at", "retired_uid", "surviving_uid", "system"],
+  "person_identities": ["confidence", "evidence_id", "evidence_kind", "identity_id", "kind", "normalization", "origin", "person_id", "recorded_at", "scope_kind", "scope_value", "value_display", "value_normalized"],
+  "person_match_candidates": ["actor_key", "candidate_id", "created_at", "decided_at", "decided_person_id", "display_name", "evidence_json", "evidence_sha256", "occurrence_count", "reason", "revision", "state", "suggested_person_id"],
+  "person_merges": ["absorbed_display_name", "absorbed_person_id", "created_at", "merge_id", "moved_json", "operation_id", "request_sha256", "survivor_person_id", "survivor_revision_after", "survivor_revision_before"],
+  "person_splits": ["created_at", "operation_id", "receipt_json", "request_sha256"],
+  "persons": ["created_at", "display_name", "display_name_folded", "key_face_id", "origin", "person_id", "revision", "state", "updated_at"],
+  "photo_assets": ["asset_id", "created_at", "display_file_id", "display_override_file_id", "excluded_at", "hidden_at", "kind", "representative_rank", "revision", "updated_at"],
+  "photo_change_receipts": ["after_json", "after_revision", "asset_id", "before_json", "before_revision", "created_at", "operation", "receipt_id", "set_id", "settings_key"],
+  "photo_checkout_entries": ["asset_id", "base_held", "blob_hash", "checkout_id", "file_id", "observed_hash", "observed_identity", "observed_mtime", "observed_since", "observed_size", "published", "relative_path", "sidecar_of_file_id", "size", "version_id", "working_state"],
+  "photo_checkouts": ["byte_limit", "checkout_id", "created_at", "destination", "destination_identity", "destination_reserved", "error", "last_operation_id", "operation_id", "retention_released", "retired_at", "retirement_requested", "selection_json", "skipped_photo_count", "skipped_photos_json", "state"],
+  "photo_description_explicit_waiters": ["waiter_id"],
+  "photo_face_scans": ["content_version_id", "detector_fingerprint"],
+  "photo_faces": ["assertion_id", "content_version_id", "created_at", "detector_fingerprint", "eyes_open", "face_id", "facing", "height", "revision", "roll", "smile", "width", "x", "y"],
+  "photo_files": ["asset_id", "caption", "confirmed_fields", "copyright", "created_at", "creator", "file_id", "flag", "flag_owner", "label", "node_id", "rating", "revision", "role", "rotation", "sidecar_of_file_id", "source_provenance_identity"],
+  "photo_hidden_credentials": ["passcode_hash", "singleton"],
+  "photo_hidden_failures": ["failure_id", "occurred_at"],
+  "photo_hidden_lockout": ["locked_until", "singleton"],
+  "photo_library_settings": ["backup_interval_seconds", "backup_keep_last", "burst_gap_seconds", "hidden_unlock_lifetime_seconds", "preference", "representative_sequence", "revision", "singleton", "updated_at"],
+  "photo_quality_signals": ["aesthetics", "blur", "brightness", "color_blue", "color_green", "color_red", "content_version_id", "evaluator_fingerprint", "face_inputs", "face_reports_json", "focus", "framing", "state"],
+  "photo_set_members": ["added_at", "asset_id", "set_id"],
+  "photo_sets": ["cover_asset_id", "created_at", "deleted_at", "name", "revision", "set_id", "starred", "updated_at"],
+  "photo_source_claims": ["file_id", "folder_key", "original_mtime", "original_path"],
+  "photo_suggestions": ["awaiting", "caption", "caption_resolved", "content_version_id", "created_at", "dismissed", "id", "producer_fingerprint", "resolved_tags_json", "rotation", "suggestion_id", "tags_json", "text_settled", "visible_text"],
+  "photo_technical_metadata": ["body_serial_number", "camera_make", "camera_make_folded", "camera_model", "camera_model_folded", "capture_date", "capture_sort_key", "capture_time", "capture_time_offset", "capture_time_precision", "capture_time_raw", "capture_time_timezone", "exposure_bias_ev", "exposure_time_seconds", "f_number", "focal_length_mm", "generation_id", "height_px", "iso", "latitude", "lens_make", "lens_make_folded", "lens_model", "lens_model_folded", "location_label", "longitude", "orientation", "width_px"],
+  "photo_technical_metadata_state": ["projection_recipe", "singleton"],
+  "photo_timeline": ["day", "file_id", "folder_key", "modified_time", "sort_key"],
+  "photo_timeline_pending": ["node_id"],
+  "photo_xmp_unsettled": ["asset_id"],
+  "photo_xmp_unsettled_pending": ["asset_id"],
+  "processing_consent_grants": ["consent_set_id", "disclosure_fingerprint", "expires_at", "grant_id", "incarnation_id", "input_classes_json", "issued_at", "principal", "profile_fingerprint", "retained_classes_json", "revocation_fence", "scope", "vault_uid"],
+  "processing_consent_revocations": ["fence", "incarnation_id", "principal", "revocation_id", "revoked_at", "scope", "vault_uid"],
+  "processing_incarnations": ["created_at", "incarnation_id"],
+  "processing_profiles": ["attachment_policy_fingerprint", "canonical_profile", "consent_fingerprint", "evidence_lexical_fingerprint", "profile_fingerprint", "rendition_disclosure_fingerprint", "rendition_request_fingerprint", "retention_disclosure_fingerprint", "trust_boundary"],
+  "provenance": ["identity", "ingest_id", "node_id", "original_mtime", "original_path", "supersedes"],
+  "provenance_version_bindings": ["basis_ref", "content_version_id", "observed_at", "provenance_identity"],
+  "push_sources": ["accepted_at", "blob_hash", "node_id", "provenance_identity", "push_name", "size", "source_ref"],
+  "rendition_artifacts": ["artifact_id", "blob_hash", "build_id", "checksum", "role", "size"],
+  "rendition_attachments": ["attached_at", "attachment_id", "attachment_policy_fingerprint", "build_id", "consent_fingerprint", "content_version_id", "profile_fingerprint", "rendition_disclosure_fingerprint", "retention_disclosure_fingerprint", "trust_boundary", "vault_uid"],
+  "rendition_blob_staging": ["blob_hash"],
+  "rendition_builds": ["authorization_checksum", "build_id", "captured_artifact_policy_fingerprint", "captured_artifact_policy_json", "completed_at", "completeness", "declared_artifact_count", "evidence_checksum", "evidence_lexical_fingerprint", "lexical_segment_count", "markdown_checksum", "partial_success", "provider_operation_id", "provider_receipt_json", "rendition_checksum", "rendition_request_fingerprint", "source_sha256", "truncated", "unit_count", "vault_uid", "warnings_json"],
+  "rendition_heads": ["attachment_id", "content_version_id", "profile_fingerprint", "published_at"],
+  "rendition_job_waiters": ["attachment_id", "authorization_grant_id", "authorization_incarnation_id", "authorization_revocation_fence", "content_version_id", "created_at", "disclosure_fingerprint", "failure_code", "input_classes_json", "job_id", "principal", "profile_fingerprint", "retained_classes_json", "scope", "state", "updated_at", "waiter_id"],
+  "rendition_jobs": ["authorization_grant_id", "authorization_incarnation_id", "authorization_revocation_fence", "available_at", "captured_artifact_policy_fingerprint", "captured_artifact_policy_json", "claim_epoch", "claim_owner", "created_at", "evidence_lexical_fingerprint", "execution_identity_fingerprint", "execution_identity_json", "execution_snapshot_json", "failure_code", "job_id", "lease_expires_at", "lexical_generation_id", "phase", "provider_attempts", "provider_resume_handle", "provider_started", "rendition_request_fingerprint", "selected_waiter_id", "source_sha256", "state", "updated_at", "vault_uid"],
+  "rendition_lexical_generation_manifests": ["generation_id", "manifest_digest"],
+  "rendition_lexical_generations": ["build_count", "built_at", "generation_id", "segment_count", "stream_id"],
+  "rendition_lexical_heads": ["generation_id", "singleton"],
+  "rendition_lexical_index": ["build_id", "row_id", "segment_id", "text"],
+  "rendition_lexical_segments": ["build_id", "char_end", "char_start", "checksum", "segment_id", "segment_order", "text", "unit_id"],
+  "rendition_lexical_stream_builds": ["build_id", "ordinal", "stream_id"],
+  "rendition_lexical_superseded": ["generation_id"],
+  "rendition_units": ["build_id", "checksum", "evidence_unit_id", "heading_path_json", "locator_json", "unit_id", "unit_order"],
+  "saved_queries": ["created_at", "description", "fingerprint", "id", "kind", "name", "payload", "revision", "updated_at"],
+  "saved_query_runs": ["expires_at", "member_hash", "photos", "previous_member_hash", "previous_query_fingerprint", "previous_run_id", "previous_total", "query_fingerprint", "ran_at", "run_id", "saved_query_id", "saved_query_revision", "snapshot_id", "total", "total_bytes"],
+  "source_metadata_generations": ["canonical_json", "checksum", "contract_version", "created_at", "extractor_fingerprint", "generation_id", "source_sha256"],
+  "source_metadata_heads": ["generation_id", "published_at", "source_sha256"],
+  "storage_operation_cleanup": ["loose_encoding", "loose_hash", "operation_id", "pack_id", "store_id"],
+  "storage_operation_stores": ["operation_id", "role", "store_id"],
+  "storage_operations": ["cancel_requested", "completed_objects", "copied_bytes", "copied_objects", "created_at", "cursor", "error", "finished_at", "kind", "operation_id", "plan_json", "receipt_json", "request_digest", "request_json", "request_version", "retention_until", "source_store_id", "state", "total_objects", "updated_at"],
+  "tags": ["assignment_count", "id", "name", "revision"],
+  "term_report_history": ["id", "observed_at", "parent_id", "request_json", "summary_json"],
+  "text_extraction_queue": ["blob_hash", "next_attempt_at"],
+  "text_searchable_versions": ["version_id"],
+  "vault_change_head": ["epoch", "singleton"],
+  "vault_changes": ["kind", "node_id", "node_revision", "seq"],
+  "vault_metadata": ["schema_version", "singleton", "vault_uid"],
+  "vector_index_build_jobs": ["fencing_token", "lease_expires_at", "owner", "source_manifest_checksum", "vector_space_id"],
+  "vector_index_generations": ["created_at", "generation_id", "reclaiming", "revision", "vector_space_id"],
+  "vector_index_heads": ["generation_id", "row_count", "source_manifest_checksum", "vector_space_id"],
+  "vector_index_reader_leases": ["fencing_token", "generation_id", "lease_expires_at", "lease_id", "owner"],
+  "vector_index_sets": ["content", "embed_gen", "generation_id", "revision", "set_key", "vector_set_id", "vector_space_id"],
+  "vector_index_unavailable_coverage": ["embedding_set_id", "external_reembedding_required", "payload_blob_hash", "source_manifest_checksum", "vector_set_id", "vector_space_id"],
+  "vector_index_unsupported_spaces": ["reason", "recorded_at", "source_manifest_checksum", "vector_space_id"],
+  "vector_membership_epochs": ["revision", "vector_space_id"],
+  "vector_store_chunks": ["chunk_index", "doc_key", "ordinal", "vec_rowid"],
+  "vector_store_generations": ["dimension", "fingerprint", "gen_key", "metric", "ordinal", "state"],
+  "vector_store_stamps": ["doc_key", "ordinal", "revision"],
+  "visual_preview_generations": ["canonical_result", "checksum", "content_version_id", "contract_version", "created_at", "failure_code", "failure_detail", "generation_id", "output_blob_hash", "output_height", "output_media_type", "output_size", "output_width", "recipe_fingerprint", "source_sha256", "state", "vault_uid"],
+  "visual_preview_heads": ["content_version_id", "generation_id", "published_at"],
+  "watch_source_absences": ["absent_since", "source_ref", "watch_name"],
+  "watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]
+}`
+
+// schemaV53Layout freezes the nightly schema that added pending watch imports.
+var schemaV53Layout = strings.Replace(schemaV52Layout,
+	`"watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]`,
+	`"watch_sources": ["blob_hash", "node_id", "pending_version_id", "size", "source_ref", "watch_name"]`, 1)
+
+// schemaV54Layout freezes the nightly schema that folded full-text search.
+var schemaV54Layout = strings.Replace(schemaV53Layout,
+	`"content_versions": [`,
+	`"content_index": ["blob_hash", "extractor", "row_id", "text"],
+  "content_versions": [`, 1)

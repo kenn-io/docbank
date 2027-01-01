@@ -13,8 +13,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
 
@@ -34,7 +34,7 @@ func TestSimilarDocumentsRouteGroupsCopiesAndNeverEmbeds(t *testing.T) {
 	provider := &similarCountingProvider{processingTestEmbeddingProvider: newProcessingTestEmbeddingProvider(t)}
 	ts, catalog := newTestServer(t, configureProcessingTestServiceWithEmbeddingProvider(t, provider, true))
 	c := daemonconn.New(ts.URL, testAPIKey)
-	var nodes []store.Node
+	var nodes []corestore.Node
 	for _, item := range []struct{ name, text string }{{"source", "shared synthetic text"}, {"copy", "shared synthetic text"}, {"copy-two", "shared synthetic text"}, {"distinct", "different synthetic text"}} {
 		node := createFileWithContent(t, ts, catalog, "/"+item.name+".txt", item.text)
 		nodes = append(nodes, node)
@@ -139,13 +139,13 @@ func TestSimilarMissingCoverageRequiresSourceFenceAndCurrentIdentity(t *testing.
 	request.Selector.NodeID = node.ID
 	hash, size, err := catalog.Blobs.WriteContext(t.Context(), strings.NewReader("changed synthetic source"))
 	require.NoError(t, err)
-	updated, _, err := catalog.ReplaceContent(t.Context(), node.ID, store.UnconditionalRev, hash, size, node.MimeType)
+	updated, _, err := catalog.ReplaceContent(t.Context(), node.ID, corestore.UnconditionalRev, hash, size, node.MimeType)
 	require.NoError(t, err)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/search/similar", nil, request)
 	assert.Equal(t, http.StatusNotFound, response.StatusCode, body, "historical source stays an error")
 	request.Selector.ContentVersionID = updated.CurrentVersionID
 	request.Fence.ContentVersionIDs = []string{updated.CurrentVersionID}
-	_, _, err = catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
+	_, _, err = catalog.Trash(t.Context(), node.ID, corestore.UnconditionalRev)
 	require.NoError(t, err)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/search/similar", nil, request)
 	assert.Equal(t, http.StatusNotFound, response.StatusCode, body, "trashed source stays an error")

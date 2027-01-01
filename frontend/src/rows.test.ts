@@ -45,6 +45,17 @@ describe("orderRows", () => {
     expect(orderRows(rows, "type", "desc").map((row) => row.node.id)).toEqual([4, 2, 3, 1]);
   });
 
+  it("keeps names A to Z among equal sizes and dates, whichever way they run", () => {
+    const rows = [
+      { node: { ...node(1, "b.txt"), size: 1 }, path: "/b.txt" },
+      { node: { ...node(2, "a.txt"), size: 1 }, path: "/a.txt" },
+    ];
+
+    for (const field of ["size", "modified"] as const)
+      for (const direction of ["asc", "desc"] as const)
+        expect(orderRows(rows, field, direction).map((row) => row.node.id)).toEqual([2, 1]);
+  });
+
   it("sorts names by basename and paths by folder across search results", () => {
     const rows = [
       { node: node(1, "a.txt"), path: "/zeta/a.txt" },

@@ -12,8 +12,11 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/store"
-	"golang.org/x/net/html"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/kit/htmltext"
 )
 
 const emailBodyMaxBytes = 16 << 20
@@ -145,77 +148,17 @@ func emailBodyText(ctx context.Context, kind document.EmailBodyKind, body []byte
 	default:
 		return "", emailBodyUnavailableError("unsupported_body")
 	}
-	tokenizer := html.NewTokenizer(strings.NewReader(string(body)))
-	tokenizer.SetMaxBuf(emailBodyMaxBytes + 1)
-	var out strings.Builder
-	appendText := func(text []byte) error {
-		if len(text) > emailBodyMaxBytes-out.Len() {
-			return emailBodyUnavailableError("body_text_limit")
-		}
-		_, _ = out.Write(text)
-		return nil
+	text, err := htmltext.Convert(string(body), htmltext.Options{})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
 	}
-	templateDepth := 0
-	rawIgnored := ""
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		token := tokenizer.Next()
-		switch token {
-		case html.ErrorToken:
-			if !errors.Is(tokenizer.Err(), io.EOF) {
-				return "", tokenizer.Err()
-			}
-			return strings.TrimSpace(out.String()), nil
-		case html.TextToken:
-			if templateDepth == 0 && rawIgnored == "" {
-				if err := appendText(tokenizer.Text()); err != nil {
-					return "", err
-				}
-			}
-		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
-			name, _ := tokenizer.TagName()
-			tag := string(name)
-			if rawIgnored != "" {
-				if token == html.EndTagToken && tag == rawIgnored {
-					rawIgnored = ""
-				}
-				continue
-			}
-			if tag == "template" {
-				if token == html.EndTagToken {
-					templateDepth = max(0, templateDepth-1)
-				} else {
-					templateDepth++
-				}
-				continue
-			}
-			if tag == "script" || tag == "style" || tag == "noscript" {
-				if token != html.EndTagToken {
-					rawIgnored = tag
-				}
-				continue
-			}
-			if templateDepth > 0 {
-				continue
-			}
-			if emailBodyBlock(tag) {
-				if err := appendText([]byte{'\n'}); err != nil {
-					return "", err
-				}
-			}
-		case html.CommentToken, html.DoctypeToken:
-		}
+	if err != nil {
+		return "", emailBodyUnavailableError("unsupported_body")
 	}
-}
-func emailBodyBlock(tag string) bool {
-	switch tag {
-	case "address", "article", "aside", "blockquote", "br", "caption", "dd", "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul":
-		return true
-	default:
-		return false
+	if len(text) > emailBodyMaxBytes {
+		return "", emailBodyUnavailableError("body_text_limit")
 	}
+	return text, nil
 }
 
 // emailRenditionCatalog keeps ArtifactPublisher's staging and verification flow,
@@ -226,24 +169,25 @@ type emailRenditionCatalog struct {
 	attachmentID, partPath, recipe string
 }
 
-func (c emailRenditionCatalog) StageRenditionBuild(ctx context.Context, record store.RenditionBuildRecord) error {
+func (c emailRenditionCatalog) StageRenditionBuild(ctx context.Context, record processingstore.RenditionBuildRecord) error {
 	return c.StageEmailBodyBuild(ctx, record)
 }
 
-func (c emailRenditionCatalog) PublishRendition(ctx context.Context, attachment store.RenditionAttachmentRecord, head store.RenditionHeadRecord) (store.LexicalGeneration, error) {
+func (c emailRenditionCatalog) PublishRendition(ctx context.Context, attachment processingstore.RenditionAttachmentRecord, head corestore.RenditionHeadRecord) (processingstore.LexicalGeneration, error) {
 	return c.PublishEmailBody(ctx,
-		store.EmailBodyPublication{EmailAttachmentID: c.attachmentID,
+		peoplestore.EmailBodyPublication{EmailAttachmentID: c.attachmentID,
 			PartPath:              c.partPath,
 			BodyRecipeFingerprint: c.recipe,
 			RenditionAttachment:   attachment,
 			RenditionHead:         head})
 }
-func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlobs, view store.EmailMetadataView) error {
+func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlobs, view photostore.EmailMetadataView) error {
 	recipe, err := EmailBodyRecipeFingerprint(view.Evidence.Recipe)
 	if err != nil {
 		return err
 	}
 	var selected *document.EmailAlternativeV1
+	var root document.EmailMessageV1
 	var header string
 	if view.Evidence.Inventory != nil {
 		for _, message := range view.Evidence.Inventory.Messages {
@@ -252,6 +196,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 			}
 			// Mail whose body can't be indexed is still found by its sender and subject.
 			header = emailHeaderText(message.Fields)
+			root = message
 			if message.SelectedBodyPath == nil {
 				continue
 			}
@@ -277,7 +222,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		}
 	default:
 		partPath = new(selected.PartPath)
-		text, err = readEmailBodyText(ctx, blobs, *selected)
+		text, err = emailSearchText(ctx, blobs, view.Evidence.Inventory.Parts, root, *selected, emailBodyMaxBytes)
 		if unavailable, ok := errors.AsType[emailBodyUnavailableError](err); ok {
 			text, reason = "", string(unavailable)
 		} else if err != nil {
@@ -302,7 +247,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	if _, err = catalog.MigrateLegacyPlainText(ctx); err != nil {
 		return err
 	}
-	path, _, _ := store.EmailBodyAuthority(view.Evidence)
+	path, _, _ := photostore.EmailBodyAuthority(view.Evidence)
 	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe}
 	publisher, err := NewArtifactPublisher(adapter, blobs)
 	if err != nil {
@@ -311,6 +256,105 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	_, err = publisher.PublishRendition(ctx, staged)
 	return err
 }
+
+// emailSearchText returns the text a mail program shows for one message: each
+// inline text part in order, and one version of each multipart/alternative. The
+// version holding the selected body wins unless it has no text. Parts that would
+// take the text past maxBytes are left out.
+func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.EmailPartV1, message document.EmailMessageV1, selected document.EmailAlternativeV1, maxBytes int) (string, error) {
+	children := map[string][]string{}
+	mediaTypes := map[string]string{}
+	var doubtful []string
+	for _, part := range parts {
+		if part.MessagePath != message.Path {
+			continue
+		}
+		if part.ParentPath != nil && part.Path != message.Path {
+			children[*part.ParentPath] = append(children[*part.ParentPath], part.Path)
+		}
+		if part.Media.Declared != nil {
+			mediaTypes[part.Path] = *part.Media.Declared
+		}
+		if part.TextDoubtful() {
+			doubtful = append(doubtful, part.Path)
+		}
+	}
+	bodies := map[string]document.EmailAlternativeV1{}
+	for _, alternative := range message.Alternatives {
+		if alternative.DisplayState == document.EmailDisplayAvailable {
+			bodies[alternative.PartPath] = alternative
+		}
+	}
+	var out strings.Builder
+	// Leave room for the text of the selected body until the walk reaches it.
+	selectedText, err := readEmailBodyText(ctx, blobs, selected)
+	if err != nil {
+		return "", err
+	}
+	reserved := 0
+	if strings.TrimSpace(selectedText) != "" {
+		reserved = len("\n\n") + len(selectedText)
+	}
+	var walk func(path string) error
+	walk = func(path string) error {
+		if body, ok := bodies[path]; ok {
+			text, err := selectedText, error(nil)
+			if path == selected.PartPath {
+				reserved = 0
+			} else {
+				// Any other part that can't be indexed is left out.
+				text, err = readEmailBodyText(ctx, blobs, body)
+				if _, unavailable := errors.AsType[emailBodyUnavailableError](err); unavailable || strings.ContainsRune(text, '\x00') {
+					return nil
+				}
+			}
+			if err != nil || strings.TrimSpace(text) == "" {
+				return err
+			}
+			separator := ""
+			if out.Len() > 0 {
+				separator = "\n\n"
+			}
+			if out.Len()+len(separator)+len(text)+reserved <= maxBytes {
+				out.WriteString(separator + text)
+			}
+			return nil
+		}
+		versions := children[path]
+		if mediaTypes[path] != "multipart/alternative" {
+			for _, child := range versions {
+				if err := walk(child); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		// Later versions are richer, so try them first after the selected one. A
+		// damaged version comes last.
+		slices.Reverse(versions)
+		rank := func(child string) int {
+			within := func(path string) bool { return path == child || strings.HasPrefix(path, child+".") }
+			switch {
+			case within(selected.PartPath):
+				return 0
+			case slices.ContainsFunc(doubtful, within):
+				return 2
+			}
+			return 1
+		}
+		slices.SortStableFunc(versions, func(a, b string) int { return rank(a) - rank(b) })
+		before := out.Len()
+		for _, child := range versions {
+			if err := walk(child); err != nil || out.Len() > before {
+				return err
+			}
+		}
+		return nil
+	}
+	err = walk(message.Path)
+	return out.String(), err
+}
+
 func readEmailBodyText(ctx context.Context, blobs emailBlobs, selected document.EmailAlternativeV1) (string, error) {
 	ref := selected.Display
 	stream, size, err := blobs.OpenStreamContext(ctx, ref.SHA256)
@@ -330,7 +374,7 @@ func readEmailBodyText(ctx context.Context, blobs emailBlobs, selected document.
 	return emailBodyText(ctx, selected.Kind, body)
 }
 
-func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailMetadataView, header, text string) (StagedRendition, error) {
+func stageEmailBody(ctx context.Context, catalog emailCatalog, view photostore.EmailMetadataView, header, text string) (StagedRendition, error) {
 	profile, err := document.EmailBodyProfileV1(view.Evidence.Recipe)
 	if err != nil {
 		return StagedRendition{}, err
@@ -377,7 +421,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	if err != nil {
 		return StagedRendition{}, err
 	}
-	partPath, bodySHA256, bodySize := store.EmailBodyAuthority(view.Evidence)
+	partPath, bodySHA256, bodySize := photostore.EmailBodyAuthority(view.Evidence)
 	receipt := document.EmailBodyReceiptV1{ContractVersion: document.EmailBodyReceiptContractV1,
 		SourceSHA256:          view.Version.BlobHash,
 		SourceSize:            view.Version.Size,
@@ -407,7 +451,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		return StagedRendition{}, err
 	}
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
-	build := store.RenditionBuildRecord{ID: buildID,
+	build := processingstore.RenditionBuildRecord{ID: buildID,
 		VaultID:                           catalog.VaultID(),
 		SourceSHA256:                      view.Version.BlobHash,
 		RenditionRequestFingerprint:       fp.RenditionRequest,
@@ -421,7 +465,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		RenditionChecksum:                 rendition.Checksum,
 		MarkdownChecksum:                  rendition.MarkdownChecksum,
 		Completeness:                      rendition.Completeness,
-		CompletedAt:                       store.Now().UTC().Format(emailObservationTimeLayout),
+		CompletedAt:                       corestore.Now().UTC().Format(emailObservationTimeLayout),
 		DeclaredArtifactCount:             2}
 	var payloads []StagedArtifact
 	for _, a := range []struct {
@@ -431,20 +475,20 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		checksum := renditionBytesSHA256(a.data)
 		id := renditionArtifactID(buildID, a.role, 0, checksum)
 		build.Artifacts = append(build.Artifacts,
-			store.RenditionArtifactRecord{ID: id,
+			processingstore.RenditionArtifactRecord{ID: id,
 				Role:     a.role,
 				BlobHash: checksum,
 				Checksum: checksum,
 				Size:     int64(len(a.data)),
-				State:    store.RenditionArtifactVerified})
+				State:    processingstore.RenditionArtifactVerified})
 		payloads = append(payloads, StagedArtifact{ID: id, Payload: bytes.NewReader(a.data)})
 	}
 	for _, u := range rendition.Units {
-		build.Units = append(build.Units, store.RenditionUnitRecord{ID: u.ID, EvidenceUnitID: u.EvidenceUnitID, Order: u.Order, Checksum: u.Checksum, HeadingPath: u.HeadingPath, Locator: u.Locator})
+		build.Units = append(build.Units, processingstore.RenditionUnitRecord{ID: u.ID, EvidenceUnitID: u.EvidenceUnitID, Order: u.Order, Checksum: u.Checksum, HeadingPath: u.HeadingPath, Locator: u.Locator})
 	}
 	for _, s := range rendition.LexicalSegments {
 		build.LexicalSegments = append(build.LexicalSegments,
-			store.RenditionLexicalSegmentRecord{ID: s.ID,
+			processingstore.RenditionLexicalSegmentRecord{ID: s.ID,
 				UnitID:    s.UnitID,
 				Order:     s.Order,
 				CharStart: s.CharStart,
@@ -458,10 +502,10 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	stored, err := catalog.RenditionBuild(ctx, buildID)
 	if err == nil {
 		build.CompletedAt = stored.CompletedAt
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if !errors.Is(err, corestore.ErrNotFound) {
 		return StagedRendition{}, err
 	}
-	record := store.ProcessingProfileRecord{Fingerprint: fp.Profile,
+	record := processingstore.ProcessingProfileRecord{Fingerprint: fp.Profile,
 		CanonicalProfile:               canonical,
 		RenditionRequestFingerprint:    fp.RenditionRequest,
 		EvidenceLexicalFingerprint:     fp.EvidenceLexical,
@@ -470,17 +514,17 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		ConsentFingerprint:             profile.RetentionDisclosure.ConsentFingerprint,
 		RenditionDisclosureFingerprint: profile.Rendition.DisclosureFingerprint,
 		TrustBoundary:                  profile.RetentionDisclosure.TrustBoundary}
-	attachment := store.RenditionAttachmentRecord{ID: store.RenditionAttachmentID(buildID, view.Version.ID, fp.Profile),
+	attachment := processingstore.RenditionAttachmentRecord{ID: processingstore.RenditionAttachmentID(buildID, view.Version.ID, fp.Profile),
 		VaultID:          catalog.VaultID(),
 		ContentVersionID: view.Version.ID,
 		BuildID:          buildID,
 		Profile:          record,
-		AttachedAt:       store.Now().UTC().Format(emailObservationTimeLayout)}
+		AttachedAt:       corestore.Now().UTC().Format(emailObservationTimeLayout)}
 	return StagedRendition{Rendition: rendition,
 			RenditionPolicy: rp,
 			Build:           build,
 			Attachment:      attachment,
-			Head: store.RenditionHeadRecord{ContentVersionID: attachment.ContentVersionID,
+			Head: corestore.RenditionHeadRecord{ContentVersionID: attachment.ContentVersionID,
 				ProcessingProfileFingerprint: fp.Profile,
 				AttachmentID:                 attachment.ID,
 				PublishedAt:                  attachment.AttachedAt},

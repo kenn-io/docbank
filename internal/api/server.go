@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -22,9 +23,15 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/peoplestore"
+	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"go.kenn.io/docbank/internal/version"
@@ -36,21 +43,21 @@ const kitPingPath = kitdaemon.DefaultPingPath
 // VerifyPageFunc performs one bounded content-verification page. The optional
 // dependency lets embedders test legacy route error reporting at this boundary.
 type VerifyPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.VerifyOptions,
-) (processing.VerifyReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.VerifyOptions,
+) (maintenance.VerifyReport, error)
 
 // RepackPageFunc performs one bounded packed-maintenance page. The optional
 // dependency lets embedders exercise legacy route continuation behavior.
 type RepackPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.RepackOptions,
-) (processing.RepackReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.RepackOptions,
+) (maintenance.RepackReport, error)
 
 // EnsureEmailFunc builds and publishes one version's verified email metadata.
 // Keeping the processor behind this dependency preserves the API package as a
 // transport boundary instead of making processing depend on its own HTTP API.
 type EnsureEmailFunc func(
-	context.Context, *store.Store, *blob.Store, string, store.EmailTarget,
-) (store.EmailMetadataView, error)
+	context.Context, *store.Store, *blob.Store, string, peoplestore.EmailTarget,
+) (photostore.EmailMetadataView, error)
 
 type PublishEmailDocumentsFunc func(context.Context, *store.Store, *blob.Store, document.EmailDocumentPublicationRequest) (document.EmailDocumentPublicationReceipt, error)
 
@@ -64,7 +71,9 @@ type Deps struct {
 	ImageReader           *processing.ImageReaderSetup
 	PDFReader             *processing.ImageReaderSetup
 	ImageReaderSource     ImageReaderSource
+	PDFReaderSource       ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
+	TextDownloadBytes     func(ctx context.Context, models ...string) (int64, error)
 	MissLog               *MissLogService
 	Store                 *store.Store
 	Blobs                 *blob.Store
@@ -72,8 +81,9 @@ type Deps struct {
 	Cfg                   config.Config
 	Logger                *slog.Logger // nil → slog.Default()
 	StartedAt             time.Time
-	ShutdownToken         string           // "" disables the shutdown route
-	Shutdown              func()           // called (async) by the shutdown route
+	ShutdownToken         string // "" disables the shutdown route
+	Shutdown              func(restart bool)
+	Stopping              <-chan struct{}  // closed before the daemon drains hosted MCP
 	Tracker               *ActivityTracker // nil → no idle tracking
 	BackupScheduleWake    chan struct{}    // shared one-slot signal for committed schedule changes
 	Jobs                  *jobs.Supervisor // nil → no registered background jobs
@@ -150,14 +160,15 @@ func (d Deps) emailPDFSubmitter() (func(context.Context, document.EmailPDFReques
 // handful of plain http.Handler routes (health, ping, shutdown, web).
 type Server struct {
 	deps          Deps
+	stopping      atomic.Bool
 	handler       http.Handler
 	api           huma.API
 	auditPreviews *auditPreviewRegistry
 	webSessions   *webSessionRegistry
 	webDownloads  *webDownloadRegistry
 	hostedStaging *hostedDownloadStaging
-	snapshots     *store.QuerySnapshotService
-	termReports   *store.ReportCache
+	snapshots     *querystore.QuerySnapshotService
+	termReports   *reporting.ReportCache
 	reportBudget  report.Budget
 	requestLog    *requestLogger
 	masterOwner   string
@@ -232,9 +243,9 @@ func NewServer(d Deps) *Server {
 	// Middlewares bind at registration, so this precedes every route.
 	humaAPI.UseMiddleware(rejectDeclaredOversizeBodies(humaAPI, d.Logger))
 	masterOwner := randomSnapshotOwner()
-	var snapshots *store.QuerySnapshotService
+	var snapshots *querystore.QuerySnapshotService
 	if d.Store != nil {
-		snapshots = store.NewQuerySnapshotService(d.Store)
+		snapshots = querystore.NewQuerySnapshotService(d.Store.Query)
 	}
 	s := &Server{
 		deps: d, api: humaAPI, auditPreviews: newAuditPreviewRegistry(),
@@ -248,7 +259,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = store.NewReportCache(store.Now, s.reportBudget)
+		s.termReports = reporting.NewReportCache(corestore.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {
@@ -278,6 +289,11 @@ func NewServer(d Deps) *Server {
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokeExportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser exports", "error", err)
 			}
+			if d.Exports != nil {
+				if _, err := d.Exports.ReleaseBrowserExports(ctx, owner, 0); err != nil {
+					d.Logger.Error("release revoked browser exports", "error", err)
+				}
+			}
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokePackageImportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser package imports", "error", err)
 			}
@@ -288,6 +304,8 @@ func NewServer(d Deps) *Server {
 
 	registerMissLogRoutes(humaAPI, d)
 	registerReadRoutes(humaAPI, d) // Task 5 (stat-by-id lands in this task)
+	zipEntries := newZIPDirectories(d.Blobs)
+	registerZIPRoutes(humaAPI, d, zipEntries)
 	registerCollectionRoutes(humaAPI, d, g)
 	registerPeopleRebuildRoutes(humaAPI, d, g)
 	registerCollectionQualityRoutes(humaAPI, d)
@@ -323,7 +341,7 @@ func NewServer(d Deps) *Server {
 	registerBatchTagRoutes(humaAPI, d, g)
 	registerSavedQueryRoutes(humaAPI, d, g, s.snapshots)
 	registerQueryCompileRoutes(humaAPI, d)
-	registerRenditionTextRoutes(humaAPI, d)
+	registerRenditionTextRoutes(humaAPI, d, g)
 	registerPageRoutes(humaAPI, d, g)
 	registerExportRoutes(mux, humaAPI, d, g, s.snapshots, s.webDownloads, s.webSessions)
 	registerWorkspaceQueryRoutes(humaAPI, d, s.snapshots)
@@ -374,14 +392,15 @@ func NewServer(d Deps) *Server {
 	registerWebSignInOpenAPI(humaAPI)
 	registerPhotoImportCheckpoint(mux, humaAPI, d)
 	registerTelemetryEvents(mux, d.TelemetryCapture)
+	registerPromoNotice(mux, d)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
-	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports)
+	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports, zipEntries)
 
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, zone := d.Settings.values(d.Cfg)
-		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), zone)))
+		queryHandler.ServeHTTP(w, r.WithContext(querystore.WithQueryDefaultTimezone(r.Context(), zone)))
 	})
 	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
 	h = webHostMiddleware(h, s.webSessions.login)
@@ -447,6 +466,7 @@ func (s *Server) Close() {
 // Shutdown revokes browser credentials, closes every accepted upload
 // connection, cancels processing, and waits for their executions to return.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopping.Store(true)
 	if s.stopMissLog != nil {
 		s.stopMissLog()
 	}
@@ -582,6 +602,19 @@ func (s *Server) registerChallenge(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("GET "+config.DaemonChallengePath, func(w http.ResponseWriter, r *http.Request) {
+		if isLocalWebListener(r.Context()) {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case <-s.deps.Stopping:
+			s.stopping.Store(true)
+		default:
+		}
+		if s.stopping.Load() {
+			http.Error(w, "daemon stopping", http.StatusServiceUnavailable)
+			return
+		}
 		nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
 		if err != nil || len(nonce) != config.DaemonAuthNonceBytes {
 			writeError(w, NewError(http.StatusBadRequest, "invalid_challenge",
@@ -623,9 +656,10 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 			writeError(w, NewError(http.StatusUnauthorized, "unauthorized", "bad shutdown token"))
 			return
 		}
+		s.stopping.Store(true)
 		w.WriteHeader(http.StatusAccepted)
 		if s.deps.Shutdown != nil {
-			go s.deps.Shutdown()
+			go s.deps.Shutdown(r.URL.Query().Get("restart") == "true")
 		}
 	})
 }
@@ -637,5 +671,5 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, v)
+	_ = json.MarshalWrite(w, v) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 }

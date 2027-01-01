@@ -9,9 +9,10 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/kataevidence"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const kataOriginalMaxBytes = 16 << 20
@@ -44,7 +45,7 @@ func (a kataArchive) Prepare(ctx context.Context, selector kataevidence.Selector
 func (a kataArchive) prepareOriginal(ctx context.Context, selector kataevidence.Selector, savedHash string) (kataevidence.Evidence, error) {
 	var result kataevidence.Evidence
 	err := a.gate.CaptureContext(ctx, func() error {
-		var node store.Node
+		var node corestore.Node
 		var err error
 		if selector.Path != "" {
 			node, err = a.deps.Store.NodeByPath(ctx, selector.Path)
@@ -66,7 +67,7 @@ func (a kataArchive) prepareOriginal(ctx context.Context, selector kataevidence.
 		if node.Size < 0 || node.Size > kataOriginalMaxBytes {
 			return fmt.Errorf("%w: document exceeds the 16 MiB original-text citation limit", kataevidence.ErrUnsupportedSource)
 		}
-		if savedHash == "" && !store.SupportsTextExtractionMIME(node.MimeType) {
+		if savedHash == "" && !processingstore.SupportsTextExtractionMIME(node.MimeType) {
 			return fmt.Errorf("%w: document needs a retained text rendition; supply an exact text citation", kataevidence.ErrUnsupportedSource)
 		}
 		text, err := a.originalText(ctx, node)
@@ -116,7 +117,7 @@ func (a kataArchive) prepareRendition(ctx context.Context, selector kataevidence
 	}
 	// Retention alone does not make a historical rendition the current authority.
 	_, active, err := a.deps.Store.CurrentRenditionByAttachment(ctx, c.NodeID, c.ContentVersionID.String(), c.ContentSHA256, c.RenditionAttachmentID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return kataevidence.Evidence{}, kataevidence.ErrChanged
 	}
 	if err != nil {
@@ -168,7 +169,7 @@ func (a kataArchive) Resolve(ctx context.Context, ref kataevidence.Reference, qu
 	}
 
 	node, err := a.deps.Store.NodeByID(ctx, selector.NodeID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, corestore.ErrNotFound) {
 		return result, nil
 	}
 	if err != nil {
@@ -198,7 +199,7 @@ func (a kataArchive) Resolve(ctx context.Context, ref kataevidence.Reference, qu
 		result.Evidence = kataevidence.NewEvidence(ref, evidence.Excerpt, evidence.Label)
 	case errors.Is(err, kataevidence.ErrChanged):
 		result.State = "changed"
-	case errors.Is(err, kataevidence.ErrUnavailable), errors.Is(err, document.ErrCitationUnavailable), errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, kataevidence.ErrUnavailable), errors.Is(err, document.ErrCitationUnavailable), errors.Is(err, corestore.ErrNotFound):
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return result, err
 	default:
@@ -217,7 +218,7 @@ type kataOriginalKey struct {
 	hash   string
 }
 
-func (a kataArchive) originalText(ctx context.Context, node store.Node) (string, error) {
+func (a kataArchive) originalText(ctx context.Context, node corestore.Node) (string, error) {
 	key := kataOriginalKey{nodeID: node.ID, hash: node.BlobHash}
 	if original, ok := a.originals[key]; ok {
 		return original.text, original.err
@@ -228,7 +229,7 @@ func (a kataArchive) originalText(ctx context.Context, node store.Node) (string,
 	return text, err
 }
 
-func (a kataArchive) readOriginal(ctx context.Context, node store.Node) (string, error) {
+func (a kataArchive) readOriginal(ctx context.Context, node corestore.Node) (string, error) {
 	stream, size, err := a.deps.Blobs.OpenStreamContext(ctx, node.BlobHash)
 	if err != nil {
 		return "", processing.CitationIntegrityError(err)

@@ -172,8 +172,9 @@
   <div class="versions">
     <p class="summary">
       <span class="path">{path}</span>
-      {#if page && error === null}<span>{page.total} version{page.total === 1 ? "" : "s"}</span
-        >{/if}
+      {#if page && error === null}
+        <span>{page.total} version{page.total === 1 ? "" : "s"}</span>
+      {/if}
       {#if node.trashed_at}<Chip size="xs" tone="warning">Trash</Chip>{/if}
     </p>
     {#if node.trashed_at}
@@ -189,9 +190,7 @@
       <div class="status"><Spinner size={16} /> Loading versions…</div>
     {:else if error !== null}
       <div class="error-block">
-        <p class="error" role="alert">
-          Couldn't load versions{#if error}: {error}{/if}
-        </p>
+        <p class="error" role="alert">Couldn't load versions{#if error}: {error}{/if}</p>
         {#if retryable}<Button size="sm" onclick={() => void load(false)}>Try again</Button>{/if}
       </div>
     {:else if !page || page.items.length === 0}
@@ -206,9 +205,9 @@
             <div class="row">
               <div class="what">
                 <strong>{label(version.transition_kind)}</strong>
-                <span class="meta"
-                  >{formatDate(version.recorded_at)} · {formatBytes(version.size)}</span
-                >
+                <span class="meta">
+                  {formatDate(version.recorded_at)} · {formatBytes(version.size)}
+                </span>
               </div>
               {#if version.id === page.items[0]?.id}
                 <Chip size="xs" tone="success" uppercase={false}>Current</Chip>
@@ -232,10 +231,11 @@
               aria-label={`Details for ${label(version.transition_kind)} ${formatDate(version.recorded_at)}`}
               onclick={() => toggle(version)}
             >
-              {#if expanded}<ChevronDownIcon size="14" aria-hidden="true" />{:else}<ChevronRightIcon
-                  size="14"
-                  aria-hidden="true"
-                />{/if}Details
+              {#if expanded}
+                <ChevronDownIcon size="14" aria-hidden="true" />
+              {:else}
+                <ChevronRightIcon size="14" aria-hidden="true" />
+              {/if}Details
             </button>
             {#if expanded}
               <div class="details">
@@ -250,8 +250,8 @@
       </ol>
       {#if page.total > page.items.length}
         <p class="note">
-          Showing the newest {page.items.length} of {page.total} versions. Use the CLI or HTTP API for
-          older history.
+          Showing the newest {page.items.length} of {page.total} versions. Use the CLI or HTTP API
+          for older history.
         </p>
       {/if}
     {/if}

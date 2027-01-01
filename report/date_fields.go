@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/docbank/internal/loadfile"
 )
 
 const (
@@ -21,6 +24,12 @@ const (
 // the existing event derivation. Callers must supply disclosure-filtered fields
 // from one frozen read; this function never reads or rebuilds live metadata.
 func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) (_ []DateCandidate, err error) {
+	return adaptDateFields(ctx, budget, fields, true)
+}
+
+// adaptDateFields can leave calendar events undated, as reports made before
+// Docbank dated them do, so that those reports still verify.
+func adaptDateFields(ctx context.Context, budget Budget, fields []RawDateField, dateCalendars bool) (_ []DateCandidate, err error) {
 	if budget == nil {
 		return nil, errors.New("missing report budget")
 	}
@@ -36,6 +45,10 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 			}
 		}
 	}()
+	var calendarStarts map[Identity]string
+	if dateCalendars {
+		calendarStarts = primaryCalendarStarts(fields)
+	}
 	for _, field := range fields {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -61,6 +74,9 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 		}
 		releases = append(releases, release)
 		role, sourceClass := classifyRawDateField(field)
+		if isCalendarStart(field) && calendarStarts[field.Document] == field.Key {
+			role, sourceClass = roleStarted, "native"
+		}
 		candidate := DateCandidate{
 			Document: field.Document,
 			Role:     role, SourceClass: sourceClass,
@@ -71,13 +87,45 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 			Locator: Locator{EvidenceID: strings.Clone(field.GenerationID), EvidenceSHA256: strings.Clone(field.GenerationSHA256)},
 		}
 		candidate.ID = dateCandidateID(field, role)
+		local, zone, isLocal := calendarLocalTime(field)
+		isLocal = isLocal && dateCalendars
+		if isLocal {
+			candidate.Value, candidate.Timezone, candidate.Precision = local, zone, "second"
+			if !strings.Contains(local, "T") {
+				candidate.Precision = "date"
+			}
+		}
 		candidate.Rejection = rawFieldRejection(candidate)
+		if isLocal && zone != "omitted" {
+			candidate.Rejection = ""
+		}
 		result = append(result, candidate)
 	}
 	return result, nil
 }
 
+const dateRoleCreated = "created"
+
+var loadFileDateRoles = func() map[string]string {
+	roles := make(map[string]string)
+	for _, entry := range loadfile.FieldCatalog() {
+		switch entry.DateKind {
+		case "document_date", "sent", "received", dateRoleCreated:
+			roles[entry.Canonical] = entry.DateKind
+		}
+	}
+	return roles
+}()
+
+// LoadFileDateRole returns the report role for a supported load file date column.
+func LoadFileDateRole(key string) string { return loadFileDateRoles[key] }
+
 func classifyRawDateField(field RawDateField) (role, sourceClass string) {
+	if field.Namespace == "loadfile" {
+		if role := LoadFileDateRole(field.Key); role != "" {
+			return role, "source_metadata"
+		}
+	}
 	switch field.Namespace + "/" + field.SourceField {
 	case "email/Date":
 		if field.Key == "email.sent" {
@@ -85,15 +133,15 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 		}
 	case "pdf.info/CreationDate", "xmp/CreateDate", "office.core/created", "office.core/dcterms:created":
 		if field.Key == "created" {
-			return "created", "native"
+			return dateRoleCreated, "native"
 		}
-	case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.container/mvhd.CreationTime":
+	case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.id3/TYER", "media.container/mvhd.CreationTime":
 		if field.Key == "created" {
 			return "captured", "native"
 		}
 	case "filesystem/birth_time":
 		if field.ClaimBasis == "original_source" {
-			return "created", "source_metadata"
+			return dateRoleCreated, "source_metadata"
 		}
 	case "docbank/added_at":
 		return "imported", "vault_addition"
@@ -104,12 +152,12 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 }
 
 func rawFieldRejection(candidate DateCandidate) string {
-	value := candidate.Value
-	if value == "" {
-		value = candidate.Raw
-	}
+	value := cmp.Or(candidate.Value, candidate.Raw)
 	if value == "" {
 		return "missing_date_value"
+	}
+	if _, err := time.Parse("2006", value); err == nil {
+		return "year_only_date"
 	}
 	if _, err := parseISODate(value); err == nil {
 		return ""
@@ -122,7 +170,12 @@ func rawFieldRejection(candidate DateCandidate) string {
 	}
 	if len(value) > 10 && strings.Contains(value, "T") && !strings.HasSuffix(value, "Z") &&
 		!strings.ContainsAny(value[10:], "+-") {
-		return "timezone_omitted"
+		if candidate.Timezone == "" || (candidate.SourceNamespace != "loadfile" && candidate.Timezone == "omitted") {
+			return "timezone_omitted"
+		}
+		if validateTimezone(candidate.Timezone) == nil {
+			return ""
+		}
 	}
 	return "invalid_calendar_date"
 }

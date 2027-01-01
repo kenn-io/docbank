@@ -19,6 +19,8 @@
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import {
     consentLabel,
+    characterLimitSentence,
+    conversionFailures,
     externalDestinations,
     describeClasses,
     ineligibleSentence,
@@ -62,8 +64,12 @@
   let unavailable = $state<string[]>([]);
   let coverage = $state<CoverageReport | null>(null);
   let job = $state<ProcessingJob | null>(null);
-  let status = $state<ProcessingStatus | null>(null);
+  let status = $state<Pick<
+    ProcessingStatus,
+    "state" | "failure_code" | "failure_characters" | "failure_character_limit"
+  > | null>(null);
   let consented = $state(false);
+  let allowOfficeReferences = $state(false);
   let pdfPassword = $state("");
   let passwordError = $state("");
   let loading = $state(true);
@@ -80,12 +86,17 @@
   const done = $derived(status?.state === "completed");
   const failed = $derived(status?.state === "failed" || !!status?.failure_code);
   const passwordRequired = $derived(plan?.rendition_ineligible_reason === "pdf_password_required");
+  const officeReferences = $derived(
+    plan?.rendition_ineligible_reason === "office_external_reference",
+  );
   const askPassword = $derived(
     passwordRequired && !loading && !done && coverage?.state !== "complete",
   );
   const canRun = $derived(
     !!plan &&
-      (!plan.rendition_ineligible_reason || (askPassword && !!pdfPassword)) &&
+      (!plan.rendition_ineligible_reason ||
+        (askPassword && !!pdfPassword) ||
+        (officeReferences && allowOfficeReferences)) &&
       !running &&
       !loading &&
       (!plan.consent_required || consented),
@@ -119,7 +130,18 @@
       onclose();
       return;
     }
-    error = cause instanceof Error ? cause.message : String(cause);
+    showFailure(cause);
+  }
+
+  // A file that already failed is refused with its sizes instead of streaming a status.
+  function showFailure(cause: unknown): void {
+    if (cause instanceof APIError && cause.characterLimit)
+      status = {
+        state: "failed",
+        failure_code: "document_chars_exceeded",
+        ...cause.characterLimit,
+      };
+    else error = cause instanceof Error ? cause.message : String(cause);
   }
 
   async function planProfile(name: string): Promise<ProcessingPlan> {
@@ -139,6 +161,7 @@
   async function load(keep = ""): Promise<void> {
     const request = ++generation;
     cancelProcessing();
+    allowOfficeReferences = false;
     loading = true;
     error = "";
     pdfPassword = "";
@@ -204,6 +227,7 @@
     const request = ++generation;
     cancelProcessing();
     profileName = name;
+    allowOfficeReferences = false;
     pdfPassword = "";
     passwordError = "";
     consented = false;
@@ -238,7 +262,9 @@
         },
         undefined,
         pdfPassword,
+        officeReferences && allowOfficeReferences,
       );
+      allowOfficeReferences = false;
       onstart?.(run);
       const result = await run;
       if (processingController !== active) return;
@@ -291,6 +317,16 @@
     error = "";
     try {
       await generated.revokeDocumentProcessingConsent({ session });
+      // The grants are gone even if reloading the plans below fails.
+      consented = false;
+      options = options.map((option) =>
+        option.plan.consent_state === "active"
+          ? {
+              ...option,
+              plan: { ...option.plan, consent_required: true, consent_state: "revoked" },
+            }
+          : option,
+      );
       if (request !== generation) return;
       await load(profileName);
     } catch (cause) {
@@ -407,11 +443,8 @@
       <div><Button size="sm" onclick={() => void load()}>Try again</Button></div>
     {:else if options.length === 0}
       <p>
-        No processing profile handles this file type. <a
-          href={processingSetupURL}
-          target="_blank"
-          rel="noreferrer">Set one up</a
-        >
+        No processing profile handles this file type.
+        <a href={processingSetupURL} target="_blank" rel="noreferrer">Set one up</a>
       </p>
     {:else if plan}
       {#if options.length > 1}
@@ -432,10 +465,11 @@
       <ul class="summary">
         {#each whereSentences(plan) as sentence (sentence)}
           <li class:external={sentence.startsWith("Sends")}>
-            {#if sentence.startsWith("Sends")}<SendIcon
-                size={15}
-                aria-hidden="true"
-              />{:else}<HardDriveIcon size={15} aria-hidden="true" />{/if}
+            {#if sentence.startsWith("Sends")}
+              <SendIcon size={15} aria-hidden="true" />
+            {:else}
+              <HardDriveIcon size={15} aria-hidden="true" />
+            {/if}
             <span>{sentence}</span>
           </li>
         {/each}
@@ -443,9 +477,26 @@
           <ArchiveIcon size={15} aria-hidden="true" /><span>{keptSentence(plan, purpose)}</span>
         </li>
       </ul>
-      {#if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
+      {#if officeReferences}
+        {#if !done}
+          <p class="warning" data-kit-tone="warning">
+            This Office file links to other resources. The converter may contact external sites or
+            read linked files.
+          </p>
+          <Checkbox
+            bind:checked={allowOfficeReferences}
+            disabled={running}
+            label="Process this file with external references for this run only"
+          />
+        {/if}
+      {:else if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
         <p class="warning" data-kit-tone="warning">
-          {ineligibleSentence(plan.rendition_ineligible_reason)}
+          {#if plan.failure_characters && plan.failure_character_limit}
+            {characterLimitSentence(plan.failure_characters, plan.failure_character_limit)}
+            {conversionFailures.document_chars_exceeded?.remedy}
+          {:else}
+            {ineligibleSentence(plan.rendition_ineligible_reason)}
+          {/if}
         </p>
       {/if}
       {#if askPassword}
@@ -472,7 +523,10 @@
           />
         </form>
       {/if}
-      {#if (!plan.rendition_ineligible_reason || askPassword) && plan.consent_required}
+      {#if
+        (!plan.rendition_ineligible_reason || askPassword || officeReferences) &&
+        plan.consent_required
+      }
         <Checkbox
           bind:checked={consented}
           disabled={running}
@@ -485,12 +539,19 @@
         {#if running}
           <!-- The run button shows progress. -->
         {:else if failed}
-          {#if status?.failure_code === "provider_task_failed"}
-            <p class="error">Failed: the worker couldn't process this file.</p>
-            <p class="muted">
-              Check the worker's backend key and make sure Docling is running. If you change the
-              key, restart the worker with the same job storage directory. Then try again.
+          {#if status?.failure_character_limit}
+            <p class="error">
+              Failed:
+              {characterLimitSentence(
+                status.failure_characters ?? 0,
+                status.failure_character_limit,
+              )}
             </p>
+            <p class="muted">{conversionFailures.document_chars_exceeded?.remedy}</p>
+          {:else if conversionFailures[status?.failure_code ?? ""]}
+            {@const failure = conversionFailures[status?.failure_code ?? ""]}
+            <p class="error">Failed: {failure?.what}</p>
+            <p class="muted">{failure?.remedy}</p>
           {:else}
             <p class="error">
               Failed{status?.failure_code ? `: ${status.failure_code.replaceAll("_", " ")}` : "."}
@@ -510,8 +571,10 @@
           size="sm"
           surface="soft"
           disabled={running || loading}
-          onclick={() => void revokeConsent()}>Revoke all processing permissions</Button
+          onclick={() => void revokeConsent()}
         >
+          Revoke all processing permissions
+        </Button>
       </Disclosure>
     {/if}
   </div>
@@ -519,9 +582,9 @@
 
 {#snippet actions()}
   {#if job?.attachment_id && done}
-    <Button size="sm" surface="soft" onclick={() => onrendition(job!.attachment_id!)}
-      >{purpose === "transcribe" ? "Read transcript" : "Read text"}</Button
-    >
+    <Button size="sm" surface="soft" onclick={() => onrendition(job!.attachment_id!)}>
+      {purpose === "transcribe" ? "Read transcript" : "Read text"}
+    </Button>
   {/if}
   {#if plan}
     <Button

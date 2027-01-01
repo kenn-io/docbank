@@ -50,7 +50,9 @@ func TestHTMLSanitizerShowsUnsafeResourcesAndExpandedHiddenQuotes(t *testing.T) 
 		"<p onclick='alert(1)'>body</p><blockquote hidden style='display:none'>full quote</blockquote>" +
 		"<img src='https://example.test/track'><img src='cid:absent'>" +
 		"<img src='CID:absent' alt='uppercase CID'><img src='DATA:image/png;base64,AA==' alt='embedded'>" +
-		"<script>danger()</script><iframe src='file:///etc/passwd'></iframe><a href='https://example.test/long'>link</a>"
+		"<script>danger()</script><iframe src='file:///etc/passwd'></iframe><a href='https://example.test/long'>link</a>" +
+		"<title>stale draft title</title><a href='HTTPS://example.test/shout'>web</a><a href='MailTo:desk@example.test'>desk</a>" +
+		"<ol start=' 7 ' reversed='x\"onload'><li value='-2'>clause</li></ol><ol start='7\" onload=\"x'><li value='99999999999'>junk</li></ol>"
 	got, err := decodedHTML(t, source, "Letter")
 	require.NoError(t, err)
 	s := string(got.Bytes)
@@ -58,10 +60,12 @@ func TestHTMLSanitizerShowsUnsafeResourcesAndExpandedHiddenQuotes(t *testing.T) 
 		"full quote", "nonsense date", "date_invalid", "remote resource", "missing inline image",
 		"[missing inline image: uppercase CID]", "[unsupported embedded image: embedded]",
 		"active content", "size:Letter portrait", "https://example.test/long",
+		"(HTTPS://example.test/shout)", "(MailTo:desk@example.test)",
+		`<ol start="7" reversed><li value="-2">clause</li></ol><ol><li>junk</li></ol>`,
 	} {
 		require.Contains(t, s, want)
 	}
-	for _, forbidden := range []string{"onclick", "display:none", "<script", "<iframe", "src=\"https:", "src=\"data:", "src=\"DATA:", "file:///etc/passwd"} {
+	for _, forbidden := range []string{"onclick", "display:none", "<script", "<iframe", "src=\"https:", "src=\"data:", "src=\"DATA:", "file:///etc/passwd", "stale draft title", "onload"} {
 		require.NotContains(t, s, forbidden)
 	}
 }
@@ -173,4 +177,16 @@ func TestHTMLBoundsEscapingAndCIDBeforeAllocation(t *testing.T) {
 	require.ErrorContains(t, out.err, "exceeds limit")
 	out.WriteString("must not append after refusal")
 	require.Equal(t, before, out.Len())
+}
+
+func TestHTMLRendersRecoveredBodies(t *testing.T) {
+	for _, source := range []string{
+		"Content-Type: text/plain; charset=utf-8\r\n\r\ncafé\x94",
+		"Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/html; charset=us-ascii\r\n\r\n<p>café\x94</p>\r\n--m--\r\n",
+	} {
+		got, err := decodedHTML(t, source, "A4")
+		require.NoError(t, err)
+		require.Contains(t, string(got.Bytes), "café”")
+		require.Contains(t, string(got.Bytes), "Warning: The text encoding was guessed")
+	}
 }

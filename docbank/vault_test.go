@@ -26,19 +26,28 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 )
 
+// OpenTestVault opens an embedded vault that closes when the test ends. It is
+// exported for the docbank_test package.
+func OpenTestVault(tb testing.TB, config Config) *Vault {
+	tb.Helper()
+	vault, err := New(tb.Context(), config)
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, vault.Close()) })
+	return vault
+}
+
 func TestVaultCloseDrainsProcessingMutationBeforeCancel(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
-		vault, err := New(t.Context(), Config{Root: root})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: root})
 		ctx, cancel := context.WithCancel(t.Context())
 		stopWorkers := vault.processingCancel
 		vault.processingCancel = func() { stopWorkers(); cancel() }
@@ -74,10 +83,8 @@ func TestVaultCloseDrainsProcessingMutationBeforeCancel(t *testing.T) {
 		require.NoError(t, <-mutationDone)
 		require.NoError(t, <-closed)
 
-		reopened, err := New(t.Context(), Config{Root: root})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-		_, err = reopened.Stat(t.Context(), "/shutdown-committed")
+		reopened := OpenTestVault(t, Config{Root: root})
+		_, err := reopened.Stat(t.Context(), "/shutdown-committed")
 		require.NoError(t, err)
 	})
 }
@@ -94,9 +101,7 @@ func TestEmbeddedCoverageMappingPreservesRebuildCounters(t *testing.T) {
 func TestVaultCreateIsImmutableAndIdempotent(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	content := []byte("immutable content\n")
 	expected := contentIdentity(content)
@@ -159,9 +164,7 @@ func TestVaultCreateIsImmutableAndIdempotent(t *testing.T) {
 
 func TestVaultSourceMetadataReturnsExactVersionEvidence(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	content := []byte("photo bytes")
 	receipt, err := vault.Create(t.Context(), "/photos/image.jpg", bytes.NewReader(content), CreateOptions{
@@ -203,9 +206,7 @@ func TestVaultSourceMetadataReturnsExactVersionEvidence(t *testing.T) {
 
 func TestVaultEnsureSourceMetadataProcessesExactVersion(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	firstContent := []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:First event\r\nDTSTART:20240102T030405Z\r\nEND:VEVENT\r\nEND:VCALENDAR")
 	first, err := vault.Create(t.Context(), "/calendar.ics", bytes.NewReader(firstContent), CreateOptions{
@@ -234,14 +235,12 @@ func TestVaultEnsureSourceMetadataProcessesExactVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, metadata, retry)
 	_, err = vault.metadata.ContentVersionPhotoMetadata(t.Context(), first.Version.ID)
-	require.ErrorIs(t, err, store.ErrNotFound, "a calendar has no photo facts and gets no projection row")
+	require.ErrorIs(t, err, corestore.ErrNotFound, "a calendar has no photo facts and gets no projection row")
 }
 
 func TestVaultEnsureSourceMetadataRefreshesOldExtractorGeneration(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	content := []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Current event\r\nEND:VEVENT\r\nEND:VCALENDAR")
 	receipt, err := vault.Create(t.Context(), "/calendar.ics", bytes.NewReader(content), CreateOptions{
@@ -274,9 +273,7 @@ func TestVaultEnsureSourceMetadataRefreshesOldExtractorGeneration(t *testing.T) 
 
 func TestVaultSourceMetadataBackfillRefreshesV15MOVGeneration(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	content := mediatest.H264MOV()
 	receipt, err := vault.Create(t.Context(), "/synthetic.mov", bytes.NewReader(content), CreateOptions{
@@ -325,9 +322,7 @@ func TestVaultSourceMetadataBackfillRefreshesV15MOVGeneration(t *testing.T) {
 
 func TestVaultEnsureSourceMetadataRestoresPreviouslyRecordedExtractorGeneration(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	content := []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Current event\r\nEND:VEVENT\r\nEND:VCALENDAR")
 	receipt, err := vault.Create(t.Context(), "/calendar.ics", bytes.NewReader(content), CreateOptions{
@@ -365,20 +360,16 @@ func TestVaultEnsureSourceMetadataRestoresPreviouslyRecordedExtractorGeneration(
 
 func TestVaultEnsureSourceMetadataRejectsUnknownVersion(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
-	_, err = vault.EnsureSourceMetadata(t.Context(), "00000000-0000-4000-8000-000000000000")
+	_, err := vault.EnsureSourceMetadata(t.Context(), "00000000-0000-4000-8000-000000000000")
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestVaultEnsureSourceMetadataWaitsForActiveMutation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 		source := []byte("source metadata bytes")
 		receipt, err := vault.Create(t.Context(), "/source.bin", bytes.NewReader(source), CreateOptions{
@@ -427,9 +418,7 @@ func TestVaultEnsureSourceMetadataWaitsForActiveMutation(t *testing.T) {
 func TestVaultEnsureSourceMetadataHoldsMutationThroughFinalRead(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 		source := []byte("source metadata bytes")
 		receipt, err := vault.Create(t.Context(), "/source.bin", bytes.NewReader(source), CreateOptions{
@@ -477,9 +466,7 @@ func TestVaultEnsureSourceMetadataHoldsMutationThroughFinalRead(t *testing.T) {
 
 func TestVaultOpensVerifiedVisualPreviewForExactVersion(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	source := []byte("camera original")
 	created, err := vault.Create(t.Context(), "/photos/image.raw", bytes.NewReader(source), CreateOptions{
@@ -520,9 +507,7 @@ func TestVaultOpensVerifiedVisualPreviewForExactVersion(t *testing.T) {
 
 func TestVaultEnsureVisualPreviewProducesBoundedJPEG(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	source := mediatest.JPEG(4100, 2, color.RGBA{R: 220, G: 40, B: 20, A: 255})
 	receipt, err := vault.Create(t.Context(), "/photo.jpg", bytes.NewReader(source), CreateOptions{
@@ -572,9 +557,7 @@ func TestVaultEnsureVisualPreviewReusesRecordedRecipeAfterHeadAdvances(t *testin
 		{"failed", []byte("malformed jpeg"), "image/jpeg", document.VisualPreviewFailed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			vault, err := New(t.Context(), Config{Root: t.TempDir()})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault := OpenTestVault(t, Config{Root: t.TempDir()})
 			receipt, err := vault.Create(t.Context(), "/source", bytes.NewReader(test.source), CreateOptions{
 				MediaType: test.mediaType, Expected: contentIdentity(test.source),
 			})
@@ -615,9 +598,7 @@ func TestVaultEnsureVisualPreviewReusesRecordedRecipeAfterHeadAdvances(t *testin
 func TestVaultEnsureVisualPreviewRemovesLooseDuplicateOfPackedOutput(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	source := mediatest.JPEG(3, 2, color.White)
 	first, err := vault.Create(t.Context(), "/first.jpg", bytes.NewReader(source), CreateOptions{
@@ -657,6 +638,43 @@ func TestLeasedLimitedReaderShortRead(t *testing.T) {
 	require.NoError(t, reader.Close())
 	require.NoError(t, reader.Close())
 	require.Equal(t, 1, releases)
+}
+
+func TestNewRecoversInterruptedUpgradePublication(t *testing.T) {
+	t.Parallel()
+	cfg := Config{Root: t.TempDir()}
+	vault, err := New(t.Context(), cfg)
+	require.NoError(t, err)
+	id := vault.ID()
+	require.NoError(t, vault.Close())
+
+	path := filepath.Join(cfg.Root, "docbank.db")
+	stage := store.UpgradeStagePath(path, 1)
+	require.NoError(t, os.Rename(path, stage))
+	require.NoError(t, os.WriteFile(path+store.V090BackupSuffix, []byte("recovery copy"), 0o600))
+
+	recovered := OpenTestVault(t, cfg)
+	require.Equal(t, id, recovered.ID())
+	require.NoFileExists(t, stage)
+	require.FileExists(t, path+store.V090BackupSuffix)
+}
+
+func TestNewRefusesMissingDatabaseWithOnlyUpgradeBackup(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "docbank.db")
+	backup := path + store.V090BackupSuffix
+	require.NoError(t, os.WriteFile(backup, []byte("recovery copy"), 0o600))
+
+	vault, err := New(t.Context(), Config{Root: root})
+	if vault != nil {
+		require.NoError(t, vault.Close())
+	}
+	require.ErrorContains(t, err, "without upgrade staging")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
+	require.FileExists(t, backup)
 }
 
 func TestNewRecoversInterruptedRestoreBeforeOpeningMetadata(t *testing.T) {
@@ -701,11 +719,36 @@ func TestEmbeddedCreateRecordsGenericProvenance(t *testing.T) {
 	}
 }
 
+func TestEmbeddedProvenanceRedactsOnlyNativeURLs(t *testing.T) {
+	t.Parallel()
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
+	ctx := t.Context()
+	const reference = "https://name:synthetic@example.org/report?part=2#row"
+	const description = `{"version":1,"requested_url":"` + reference + `","final_url":"https://example.org/file?part=2","fetched_at":"2026-10-01T12:34:56Z"}`
+	run, err := vault.metadata.BeginIngest(ctx, "url", description)
+	require.NoError(t, err)
+	id := contentIdentity([]byte("report"))
+	node, _, err := vault.metadata.IngestFile(ctx, run, vault.metadata.RootID(), "report.txt", id.SHA256, id.Size, "text/plain", reference, "")
+	require.NoError(t, err)
+	page, err := vault.Provenance(ctx, node.ID, ProvenanceOptions{})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	native := page.Items[0]
+	assert.Equal(t, "https://example.org/report", native.SourceReference)
+	assert.JSONEq(t, `{"version":1,"requested_url":"https://example.org/report","final_url":"https://example.org/file","fetched_at":"2026-10-01T12:34:56Z"}`, native.SourceDescription)
+	source := ProvenanceSource{Kind: "url", Description: description, Reference: reference}
+	receipt, err := vault.AppendProvenance(ctx, node.ID, ProvenanceAppendOptions{IfRevision: node.Revision, Source: source})
+	require.NoError(t, err)
+	require.Equal(t, source.Reference, receipt.Fact.SourceReference)
+	require.Equal(t, source.Description, receipt.Fact.SourceDescription)
+	page, err = vault.Provenance(ctx, node.ID, ProvenanceOptions{})
+	require.NoError(t, err)
+	require.Contains(t, page.Items, receipt.Fact)
+}
+
 func TestEmbeddedAppendProvenanceReturnsRevisionBoundReceipt(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	content := []byte("embedded provenance")
 	created, err := vault.Create(t.Context(), "/report.txt", bytes.NewReader(content), CreateOptions{
 		MediaType: "text/plain", Expected: contentIdentity(content),
@@ -745,9 +788,7 @@ func TestEmbeddedAppendProvenanceCoversAdapterBranches(t *testing.T) {
 
 func testEmbeddedAppendProvenanceAdapterBranches(t *testing.T, driver docsqlite.Driver) {
 	t.Helper()
-	vault, err := New(t.Context(), Config{Root: t.TempDir(), SQLite: driver})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir(), SQLite: driver})
 	content := []byte("adapter branches")
 	created, err := vault.Create(t.Context(), "/branches.txt", bytes.NewReader(content), CreateOptions{
 		MediaType: "text/plain", Expected: contentIdentity(content),
@@ -778,7 +819,7 @@ func testEmbeddedAppendProvenanceAdapterBranches(t *testing.T, driver docsqlite.
 		IfRevision: created.Node.Revision,
 		Source:     ProvenanceSource{Kind: "agent", Description: "late", Reference: "opaque://stale"},
 	})
-	require.ErrorIs(t, err, store.ErrStaleRevision)
+	require.ErrorIs(t, err, corestore.ErrStaleRevision)
 
 	// A correction supersedes the active fact and keeps it addressable.
 	second, err := vault.AppendProvenance(t.Context(), created.Node.ID, ProvenanceAppendOptions{
@@ -812,9 +853,7 @@ func testEmbeddedAppendProvenanceAdapterBranches(t *testing.T, driver docsqlite.
 
 func testEmbeddedCreateRecordsGenericProvenance(t *testing.T, driver docsqlite.Driver) {
 	t.Helper()
-	vault, err := New(t.Context(), Config{Root: t.TempDir(), SQLite: driver})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir(), SQLite: driver})
 
 	content := []byte("archived agent session\n")
 	modifiedAt := time.Date(2026, time.July, 20, 15, 4, 5, 123, time.FixedZone("source", -5*60*60))
@@ -888,9 +927,7 @@ func testEmbeddedCreateRecordsGenericProvenance(t *testing.T, driver docsqlite.D
 
 func TestEmbeddedAuditedCreateRecordsProvenance(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	plan, err := vault.metadata.PreviewInitialAudit(
 		t.Context(), vault.metadata.RootID(), "api", nil,
@@ -912,12 +949,10 @@ func TestEmbeddedAuditedCreateRecordsProvenance(t *testing.T) {
 
 func TestEmbeddedCreateRejectsInvalidProvenanceBeforeWriting(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	content := []byte("not stored\n")
 
-	_, err = vault.Create(t.Context(), "/missing/document.txt", bytes.NewReader(content), CreateOptions{
+	_, err := vault.Create(t.Context(), "/missing/document.txt", bytes.NewReader(content), CreateOptions{
 		Expected: contentIdentity(content),
 		Provenance: &ProvenanceSource{
 			Kind: "archive", Description: "", Reference: "objects/document.txt",
@@ -930,9 +965,7 @@ func TestEmbeddedCreateRejectsInvalidProvenanceBeforeWriting(t *testing.T) {
 
 func TestVaultCreateRejectsExpectedIdentityMismatch(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	content := []byte("authoritative content\n")
 	expected := contentIdentity(content)
 	other := contentIdentity([]byte("other content\n"))
@@ -965,9 +998,7 @@ func TestVaultCreateRejectsExpectedIdentityMismatch(t *testing.T) {
 func TestVaultCreateConcurrent(t *testing.T) {
 	t.Parallel()
 	t.Run("identical creators converge", func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 		content := []byte("same concurrent content\n")
 		expected := contentIdentity(content)
 		results, errs := runConcurrentCreates(t, vault, []createAttempt{
@@ -985,9 +1016,7 @@ func TestVaultCreateConcurrent(t *testing.T) {
 	})
 
 	t.Run("different creators produce one winner", func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 		first := []byte("first concurrent content\n")
 		second := []byte("second concurrent content\n")
 		results, errs := runConcurrentCreates(t, vault, []createAttempt{
@@ -1013,9 +1042,7 @@ func TestVaultCreateConcurrent(t *testing.T) {
 
 func TestVaultMkdirPathCreatesDirectory(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	parent, err := vault.MkdirPath(t.Context(), "/cases")
 	require.NoError(t, err)
@@ -1036,10 +1063,8 @@ func TestVaultMkdirPathCreatesDirectory(t *testing.T) {
 
 func TestVaultMkdirPathRejectsExistingNameAndMissingParent(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
-	_, err = vault.MkdirPath(t.Context(), "/cases")
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
+	_, err := vault.MkdirPath(t.Context(), "/cases")
 	require.NoError(t, err)
 	_, err = vault.Put(t.Context(), "/notes.txt", strings.NewReader("notes\n"), PutOptions{})
 	require.NoError(t, err)
@@ -1058,9 +1083,7 @@ func TestVaultMkdirPathRejectsExistingNameAndMissingParent(t *testing.T) {
 
 func TestVaultMovePathReturnsCanonicalReceipt(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/inbox/report.txt", strings.NewReader("report\n"), PutOptions{})
 	require.NoError(t, err)
 	_, err = vault.Put(t.Context(), "/archive/keep.txt", strings.NewReader("keep\n"), PutOptions{})
@@ -1083,9 +1106,7 @@ func TestVaultMovePathReturnsCanonicalReceipt(t *testing.T) {
 
 func TestVaultMovePathRejectsDestinationConflict(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/source.txt", strings.NewReader("source\n"), PutOptions{})
 	require.NoError(t, err)
 	_, err = vault.Put(t.Context(), "/taken.txt", strings.NewReader("taken\n"), PutOptions{})
@@ -1102,9 +1123,7 @@ func TestVaultMovePathRejectsDestinationConflict(t *testing.T) {
 
 func TestVaultMovePathEnforcesRevision(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/report.txt", strings.NewReader("first\n"), PutOptions{})
 	require.NoError(t, err)
 	updated, err := vault.Put(t.Context(), "/report.txt", strings.NewReader("second\n"), PutOptions{})
@@ -1126,9 +1145,7 @@ func TestVaultMovePathEnforcesRevision(t *testing.T) {
 
 func TestVaultMovePathConcurrentMutation(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	for i := range 10 {
 		source := fmt.Sprintf("/source-%d.txt", i)
@@ -1175,9 +1192,7 @@ func TestVaultMovePathConcurrentMutation(t *testing.T) {
 
 func TestVaultTrashPathReturnsPreTrashReceipt(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/projects/report.txt", strings.NewReader("report\n"), PutOptions{})
 	require.NoError(t, err)
 
@@ -1195,9 +1210,7 @@ func TestVaultTrashPathReturnsPreTrashReceipt(t *testing.T) {
 
 func TestVaultTrashPathEnforcesRevision(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/report.txt", strings.NewReader("first\n"), PutOptions{})
 	require.NoError(t, err)
 	updated, err := vault.Put(t.Context(), "/report.txt", strings.NewReader("second\n"), PutOptions{})
@@ -1215,9 +1228,7 @@ func TestVaultTrashPathEnforcesRevision(t *testing.T) {
 
 func TestVaultRestoreReturnsCanonicalReceipt(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/report.txt", strings.NewReader("original\n"), PutOptions{})
 	require.NoError(t, err)
 	trashed, err := vault.TrashPath(t.Context(), "/report.txt", RevisionOptions{
@@ -1243,9 +1254,7 @@ func TestVaultRestoreReturnsCanonicalReceipt(t *testing.T) {
 
 func TestVaultRestoreEnforcesRevision(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/report.txt", strings.NewReader("report\n"), PutOptions{})
 	require.NoError(t, err)
 	trashed, err := vault.TrashPath(t.Context(), "/report.txt", RevisionOptions{})
@@ -1262,9 +1271,7 @@ func TestVaultRestoreEnforcesRevision(t *testing.T) {
 
 func TestVaultTrashRestorePreservesSubtree(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	child, err := vault.Put(t.Context(), "/projects/current/report.txt", strings.NewReader("report\n"), PutOptions{})
 	require.NoError(t, err)
 	root, err := vault.Stat(t.Context(), "/projects")
@@ -1289,9 +1296,7 @@ func TestVaultTrashRestorePreservesSubtree(t *testing.T) {
 
 func TestVaultEmptyTrashBoundsEachBatch(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	for i := range 3 {
 		path := fmt.Sprintf("/trash-%d.txt", i)
 		_, err := vault.Put(t.Context(), path, strings.NewReader("trash\n"), PutOptions{})
@@ -1314,9 +1319,7 @@ func TestVaultEmptyTrashBoundsEachBatch(t *testing.T) {
 
 func TestVaultEmptyTrashUsesFiniteDefault(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	for i := range DefaultTrashEmptyMaxRoots + 1 {
 		path := fmt.Sprintf("/default-trash-%d.txt", i)
 		_, err := vault.Put(t.Context(), path, strings.NewReader("trash\n"), PutOptions{})
@@ -1333,10 +1336,8 @@ func TestVaultEmptyTrashUsesFiniteDefault(t *testing.T) {
 
 func TestVaultEmptyTrashFiltersAgeAndRejectsInvalidOptions(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
-	_, err = vault.Put(t.Context(), "/recent.txt", strings.NewReader("recent\n"), PutOptions{})
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
+	_, err := vault.Put(t.Context(), "/recent.txt", strings.NewReader("recent\n"), PutOptions{})
 	require.NoError(t, err)
 	_, err = vault.TrashPath(t.Context(), "/recent.txt", RevisionOptions{})
 	require.NoError(t, err)
@@ -1549,9 +1550,7 @@ func TestVaultRepairRestoresMissingPhysicalAuthority(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	content := []byte("content whose stale pack mapping was pruned\n")
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	created, err := vault.Put(
 		t.Context(), "/document.txt", bytes.NewReader(content), PutOptions{},
@@ -1565,9 +1564,9 @@ func TestVaultRepairRestoresMissingPhysicalAuthority(t *testing.T) {
 	require.NoError(t, store.NewPackCatalog(vault.metadata).DeleteIndexEntry(t.Context(), hash))
 
 	_, err = vault.metadata.PhysicalContent(t.Context(), created.Computed.SHA256)
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 	_, err = vault.OpenContent(t.Context(), "/document.txt")
-	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+	require.ErrorIs(t, err, corestore.ErrPhysicalAuthorityMissing)
 
 	repaired, err := vault.RepairContent(
 		t.Context(), created.Computed, bytes.NewReader(content),
@@ -1602,9 +1601,7 @@ func TestVaultWriteCompletesReceiptAfterCallerCancellation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			vault, err := New(t.Context(), Config{Root: t.TempDir()})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 			ctx, cancel := context.WithCancel(t.Context())
 			vault.testAfterWriteCommit = cancel
@@ -1624,9 +1621,7 @@ func TestVaultWriteDoesNotReportRedundantCleanupFailure(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	content := []byte("packed content shared by another node\n")
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	first, err := vault.Put(t.Context(), "/first.txt", bytes.NewReader(content), PutOptions{})
 	require.NoError(t, err)
@@ -1664,14 +1659,12 @@ func TestVaultWriteAdoptsNewlyPublishedLooseRepresentation(t *testing.T) {
 
 	rawPath := filepath.Join(root, "blobs", first.Computed.SHA256[:2], first.Computed.SHA256)
 	require.NoError(t, os.Remove(rawPath))
-	vault, err = New(t.Context(), Config{
+	vault = OpenTestVault(t, Config{
 		Root: root,
 		LooseCompression: LooseCompressionOptions{
 			Enabled: true, MinSavingsPercent: 0,
 		},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	second, err := vault.Put(t.Context(), "/second.txt", bytes.NewReader(content), PutOptions{})
 	require.NoError(t, err)
 	assert.True(t, second.Created)
@@ -1718,9 +1711,7 @@ func TestVaultIdempotentWriteAdoptsNewlyPublishedLooseRepresentation(t *testing.
 			}
 			require.NoError(t, os.Remove(loosePath))
 
-			vault, err = New(t.Context(), Config{Root: root, LooseCompression: test.retry})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault = OpenTestVault(t, Config{Root: root, LooseCompression: test.retry})
 			var retried PutReceipt
 			if test.create {
 				retried, err = vault.Create(t.Context(), "/document.txt", bytes.NewReader(content), CreateOptions{
@@ -1824,7 +1815,7 @@ func TestNewConfiguresLooseCompression(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	root := t.TempDir()
-	vault, err := New(t.Context(), Config{
+	vault := OpenTestVault(t, Config{
 		Root: root,
 		LooseCompression: LooseCompressionOptions{
 			Enabled:           true,
@@ -1832,8 +1823,6 @@ func TestNewConfiguresLooseCompression(t *testing.T) {
 			MinSavingsPercent: 10,
 		},
 	})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
 
 	content := strings.Repeat("compressible document content\n", 512)
 	receipt, err := vault.Put(t.Context(), "/document.txt", strings.NewReader(content), PutOptions{})
@@ -1864,9 +1853,7 @@ func TestPutPackedDuplicateRemovesRedundantLoose(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	root := t.TempDir()
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	content := "shared packed content\n"
 	first, err := vault.Put(t.Context(), "/first.txt", strings.NewReader(content), PutOptions{})
@@ -1897,9 +1884,7 @@ func TestPutPackedExpectedMismatchRemovesRedundantLoose(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	root := t.TempDir()
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	content := "shared packed content\n"
 	first, err := vault.Put(t.Context(), "/first.txt", strings.NewReader(content), PutOptions{})
@@ -1962,9 +1947,7 @@ func TestPutExpectedMismatchLeavesTreeUnchanged(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
-			vault, err := New(t.Context(), Config{Root: t.TempDir()})
-			require.NoError(err)
-			t.Cleanup(func() { require.NoError(vault.Close()) })
+			vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 			before, err := vault.Stat(t.Context(), "/")
 			require.NoError(err)
@@ -1987,9 +1970,7 @@ func TestPutExpectedMismatchLeavesTreeUnchanged(t *testing.T) {
 func TestPutMetadataFailureRemovesOnlyUnrecordedLooseBlob(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	kept, err := vault.Put(t.Context(), "/existing/file.txt", strings.NewReader("kept\n"), PutOptions{})
 	require.NoError(err)
@@ -2013,9 +1994,7 @@ func TestPutMetadataFailureRemovesOnlyUnrecordedLooseBlob(t *testing.T) {
 func TestChildrenReturnsBoundedStablePages(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	for path, content := range map[string]string{
 		"/manifests/zulu.json":         "zulu\n",
@@ -2092,9 +2071,7 @@ func testEmbeddedVersions(t *testing.T, driver docsqlite.Driver) {
 	t.Helper()
 	require := require.New(t)
 	ctx := t.Context()
-	vault, err := New(ctx, Config{Root: t.TempDir(), SQLite: driver})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir(), SQLite: driver})
 
 	receipt, err := vault.Put(ctx, "/notes/entry.md", strings.NewReader("first\n"), PutOptions{})
 	require.NoError(err)
@@ -2179,9 +2156,7 @@ func testEmbeddedVersionContent(t *testing.T, driver docsqlite.Driver) {
 	t.Helper()
 	require := require.New(t)
 	ctx := t.Context()
-	vault, err := New(ctx, Config{Root: t.TempDir(), SQLite: driver})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir(), SQLite: driver})
 
 	first, err := vault.Put(ctx, "/notes/entry.md", strings.NewReader("first\n"), PutOptions{})
 	require.NoError(err)
@@ -2209,9 +2184,7 @@ func TestEmbeddedVersionContentRejectsSizeMismatch(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	root := t.TempDir()
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	first, err := vault.Put(
 		t.Context(), "/notes/entry.md", strings.NewReader("first\n"), PutOptions{})
@@ -2227,9 +2200,7 @@ func TestEmbeddedVersionContentRejectsSameSizeCorruption(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	root := t.TempDir()
-	vault, err := New(t.Context(), Config{Root: root})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: root})
 
 	first, err := vault.Put(
 		t.Context(), "/notes/entry.md", strings.NewReader("first\n"), PutOptions{})
@@ -2251,9 +2222,7 @@ func TestEmbeddedVersionContentRejectsSameSizeCorruption(t *testing.T) {
 func TestPackBoundsWorkAndPreservesVerifiedContent(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	contents := map[string]string{
 		"/sessions/one.jsonl": strings.Repeat("first session line\n", 512),
@@ -2377,9 +2346,7 @@ func testEmbeddedVaultLifecycle(t *testing.T, driver docsqlite.Driver) {
 	require.NoError(content.Reader.Close())
 	require.NoError(vault.Close())
 
-	reopened, err := New(t.Context(), Config{Root: root, SQLite: driver})
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(reopened.Close()) })
+	reopened := OpenTestVault(t, Config{Root: root, SQLite: driver})
 	require.Equal(vaultID, reopened.ID())
 	node, err := reopened.Stat(t.Context(), "/sessions/one.jsonl")
 	require.NoError(err)

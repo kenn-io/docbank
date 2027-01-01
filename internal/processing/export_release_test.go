@@ -1,8 +1,11 @@
 package processing_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/productionstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -34,7 +39,7 @@ func checkReleaseRacesArchiveLease(t *testing.T, open archiveWorkerFixtureFactor
 	close(start)
 	file, _, unlease, leaseErr := w.Lease(t.Context(), "master", job.ID)
 	releaseErr := <-released
-	if errors.Is(leaseErr, store.ErrNotFound) {
+	if errors.Is(leaseErr, corestore.ErrNotFound) {
 		require.NoError(t, releaseErr)
 	} else {
 		require.NoError(t, leaseErr)
@@ -46,7 +51,7 @@ func checkReleaseRacesArchiveLease(t *testing.T, open archiveWorkerFixtureFactor
 		require.NoError(t, w.Release(t.Context(), "master", job.ID))
 	}
 	_, err = s.ExportJob(t.Context(), "master", job.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
 func TestReleaseReclaimsCapacityWithoutRemovingLeasedArchives(t *testing.T) {
@@ -64,12 +69,12 @@ func TestReleaseReclaimsCapacityWithoutRemovingLeasedArchives(t *testing.T) {
 	require.NoError(t, err)
 	request.OperationID = uuid.New().String()
 	_, err = s.QueueExportJob(t.Context(), "master", request)
-	require.ErrorIs(t, err, store.ErrExportJobCapacity)
+	require.ErrorIs(t, err, productionstore.ErrExportJobCapacity)
 
 	_, _, release, err := w.Lease(t.Context(), "master", first.ID)
 	require.NoError(t, err)
 	t.Cleanup(release)
-	require.ErrorIs(t, w.Release(t.Context(), "other", first.ID), store.ErrNotFound)
+	require.ErrorIs(t, w.Release(t.Context(), "other", first.ID), corestore.ErrNotFound)
 	require.ErrorIs(t, w.Release(t.Context(), "master", first.ID), bundle.ErrRetained)
 	archive := filepath.Join(filepath.Dir(dbPath), "export-archives", first.ID+".zip")
 	require.FileExists(t, archive)
@@ -77,8 +82,8 @@ func TestReleaseReclaimsCapacityWithoutRemovingLeasedArchives(t *testing.T) {
 	require.NoError(t, w.Release(t.Context(), "master", first.ID))
 	require.NoFileExists(t, archive)
 	_, err = s.ExportJob(t.Context(), "master", first.ID)
-	require.ErrorIs(t, err, store.ErrNotFound)
-	require.ErrorIs(t, w.Release(t.Context(), "master", first.ID), store.ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	require.ErrorIs(t, w.Release(t.Context(), "master", first.ID), corestore.ErrNotFound)
 	var retainedUntil string
 	require.NoError(t, driver.dbs[0].QueryRowContext(t.Context(), `SELECT expires_at FROM export_plans WHERE id=?`, first.PlanID).Scan(&retainedUntil))
 	require.Equal(t, second.ExpiresAt, retainedUntil, "the other completed job keeps its retention")
@@ -145,7 +150,7 @@ func TestReleaseTerminalAndExpiredJobs(t *testing.T) {
 			}
 			require.NoError(t, w.Release(t.Context(), "master", job.ID))
 			_, err := s.ExportJob(t.Context(), "master", job.ID)
-			require.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, corestore.ErrNotFound)
 		})
 	}
 }
@@ -174,4 +179,89 @@ func sqliteArchiveWorkerFixture(t *testing.T, gate processing.RenditionMutationG
 	t.Helper()
 	w, s, job, _, path := workerFixture(t, gate)
 	return w, s, job, filepath.Dir(path)
+}
+
+func TestReleaseBrowserExportsOnStartup(t *testing.T) {
+	t.Parallel()
+	checkReleaseBrowserExportsOnStartup(t, sqliteArchiveWorkerFixture)
+}
+
+func checkReleaseBrowserExportsOnStartup(t *testing.T, open archiveWorkerFixtureFactory) {
+	t.Helper()
+	gate := api.NewOperationGate()
+	var archive string
+	var writes int
+	stop := errors.New("stop after startup cleanup")
+	w, s, cli, root := open(t, mutationFunc(func(ctx context.Context, fn func() error) error {
+		if archive != "" {
+			if _, err := os.Stat(archive); errors.Is(err, os.ErrNotExist) {
+				return stop
+			}
+			writes++
+			if writes > 10 {
+				return errors.New("browser archive still present after startup")
+			}
+		}
+		return gate.MutateContext(ctx, fn)
+	}))
+	ctx := t.Context()
+	_, err := w.RunOne(ctx)
+	require.NoError(t, err)
+	n, err := s.NodeByPath(ctx, "/synthetic.txt")
+	require.NoError(t, err)
+	job := queueExportJob(t, s, "browser", n)
+	_, err = w.RunOne(ctx)
+	require.NoError(t, err)
+	archive = filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
+	require.FileExists(t, archive)
+	require.ErrorIs(t, w.Run(ctx), stop)
+	require.NoFileExists(t, archive)
+	_, err = s.ExportJob(ctx, "browser", job.ID)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	require.FileExists(t, filepath.Join(root, processing.ExportArchiveDirectory, cli.ID+".zip"))
+	_, err = s.ExportJob(ctx, "master", cli.ID)
+	require.NoError(t, err)
+}
+
+//nolint:paralleltest // captures the process default logger
+func TestReleaseBrowserExportsLogsUndeletableArchive(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	w, s, _, root := sqliteArchiveWorkerFixture(t, api.NewOperationGate())
+	ctx := t.Context()
+	n, err := s.NodeByPath(ctx, "/synthetic.txt")
+	require.NoError(t, err)
+	for _, owner := range []string{"first", "second", "third"} {
+		queueExportJob(t, s, owner, n)
+	}
+	for range 4 {
+		_, err = w.RunOne(ctx)
+		require.NoError(t, err)
+	}
+	// Exports that expire at the same instant are released in ID order, so take roles from the list.
+	finished, err := s.FinishedBrowserExportJobs(ctx, "")
+	require.NoError(t, err)
+	require.Len(t, finished, 3)
+	leased, blocked, free := finished[0], finished[1], finished[2]
+	_, _, unlease, err := w.Lease(ctx, leased.Owner, leased.ID)
+	require.NoError(t, err)
+	t.Cleanup(unlease)
+	archive := func(job productionstore.BrowserExportJob) string {
+		return filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
+	}
+	require.NoError(t, os.Remove(archive(blocked)))
+	require.NoError(t, os.MkdirAll(filepath.Join(archive(blocked), "keep"), 0o700))
+	require.FileExists(t, archive(free))
+	released, err := w.ReleaseBrowserExports(ctx, "", 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.Contains(t, logged.String(), blocked.ID)
+	require.FileExists(t, archive(leased))
+	require.DirExists(t, archive(blocked))
+	require.NoFileExists(t, archive(free))
+	remaining, err := s.FinishedBrowserExportJobs(ctx, "")
+	require.NoError(t, err)
+	require.Equal(t, finished[:2], remaining)
 }

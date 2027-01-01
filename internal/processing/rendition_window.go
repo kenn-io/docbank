@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -11,7 +12,8 @@ import (
 	"unicode/utf8"
 	"uuid"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/kit/pack"
 )
 
@@ -110,7 +112,7 @@ func (service *Service) RenditionTextWindow(
 }
 
 func (service *Service) readRenditionTextWindow(ctx context.Context, request RenditionWindowRequest, expected *EvidenceWindowRequest) (RenditionTextWindow, error) {
-	unavailable := store.ErrNotFound
+	unavailable := corestore.ErrNotFound
 	if expected != nil {
 		unavailable = ErrEvidenceUnavailable
 	}
@@ -131,7 +133,7 @@ func (service *Service) readRenditionTextWindow(ctx context.Context, request Ren
 	}
 	node, view, err := service.catalog.CurrentRenditionByAttachment(ctx, request.NodeID, request.ContentVersionID, contentHash, request.AttachmentID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, corestore.ErrNotFound) {
 			return RenditionTextWindow{}, unavailable
 		}
 		return RenditionTextWindow{}, err
@@ -139,22 +141,30 @@ func (service *Service) readRenditionTextWindow(ctx context.Context, request Ren
 	if expected != nil && view.Build.ID != expected.BuildID {
 		return RenditionTextWindow{}, unavailable
 	}
-	var artifact store.RenditionArtifactRecord
-	for _, candidate := range view.Build.Artifacts {
-		if candidate.Role == sanitizedMarkdownRole {
-			artifact = candidate
-			break
+	if err := service.checkRenditionInput(ctx, request.ContentVersionID, view.Build.ID); err != nil {
+		if errors.Is(err, corestore.ErrNotFound) {
+			return RenditionTextWindow{}, unavailable
 		}
+		return RenditionTextWindow{}, err
 	}
-	if artifact.ID == "" || artifact.Size < 0 {
+	if expected != nil && view.Build.MarkdownChecksum != expected.RenditionSHA256 {
 		return RenditionTextWindow{}, unavailable
 	}
-	if expected != nil && artifact.BlobHash != expected.RenditionSHA256 {
+	source, err := view.Build.RetainedText()
+	if errors.Is(err, document.ErrCitationUnavailable) {
 		return RenditionTextWindow{}, unavailable
 	}
-	text, actualEnd, eof, err := readRenditionBlobWindow(
-		ctx, service.blobs, artifact.BlobHash, artifact.Size, request.Offset, request.MaxChars,
-	)
+	if err != nil {
+		return RenditionTextWindow{}, err
+	}
+	var text string
+	var actualEnd int
+	var eof bool
+	if source.Inline != nil {
+		text, actualEnd, eof, err = readUnicodeRenditionWindow(ctx, bytes.NewReader(source.Inline), request.Offset, request.MaxChars)
+	} else {
+		text, actualEnd, eof, err = readRenditionBlobWindow(ctx, service.blobs, source.BlobHash, source.Size, request.Offset, request.MaxChars)
+	}
 	if err != nil {
 		return RenditionTextWindow{}, err
 	}
@@ -162,7 +172,7 @@ func (service *Service) readRenditionTextWindow(ctx context.Context, request Ren
 		VaultUID: service.catalog.VaultID(), NodeID: node.ID, ContentVersionID: request.ContentVersionID, ContentSHA256: node.BlobHash,
 		AttachmentID: view.Attachment.ID, BuildID: view.Build.ID,
 		ProfileFingerprint: view.Attachment.Profile.Fingerprint,
-		Text:               text, MediaType: "text/markdown", Checksum: artifact.BlobHash,
+		Text:               text, MediaType: "text/markdown", Checksum: view.Build.MarkdownChecksum,
 		RequestedOffset: request.Offset, ActualStart: request.Offset, ActualEnd: actualEnd,
 		NextOffset: actualEnd, EOF: eof, ResponseBytes: len(text),
 	}, nil

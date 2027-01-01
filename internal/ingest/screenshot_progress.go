@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,7 +28,7 @@ func configureImportCheckpoint() {
 				if err != nil || op.CancelRequested {
 					return err
 				}
-				control, err := s.LaneControl(ctx, store.StorageOperationKindPhotoImport)
+				control, err := s.LaneControl(ctx, processingstore.StorageOperationKindPhotoImport)
 				if err != nil || control.Paused {
 					return err
 				}

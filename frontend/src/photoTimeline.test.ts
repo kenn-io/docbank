@@ -4,24 +4,9 @@ import PhotoTimeline from "./PhotoTimeline.svelte";
 import { photoTimelineCounts } from "./photo-test-fixtures.js";
 
 // The compact selector measures and scrolls its option list.
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 const facet = (missing = 4) =>

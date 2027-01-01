@@ -33,8 +33,7 @@ func TestMapCannotSplitUTF8(t *testing.T) {
 func TestAlignRepeatedNativeTextKeepsDistinctPositions(t *testing.T) {
 	pdf := redactiontest.PDF(t, []string{"same same"}, "alignment")
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(pdf), Size: int64(len(pdf))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, "same same")
 
 	m, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(pdf), Size: int64(len(pdf)), SHA256: sum(pdf), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
@@ -43,8 +42,7 @@ func TestAlignRepeatedNativeTextKeepsDistinctPositions(t *testing.T) {
 	require.GreaterOrEqual(t, len(m.Atoms), 8)
 	require.NotEqual(t, m.Atoms[0].Boxes[0], m.Atoms[5].Boxes[0])
 	require.NoError(t, redaction.ValidateMap(m))
-	plan, err := redaction.Resolve(m, "redact_selected", nil, QualifiedRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, nil, QualifiedRecipe())
 	text, err := redaction.Text(plan)
 	require.NoError(t, err)
 	require.Equal(t, "same same\f", string(text))
@@ -120,8 +118,7 @@ func TestAlignNativeParagraphGeometryAndWhitespace(t *testing.T) {
 		t.Run(example.name, func(t *testing.T) {
 			pdf := redactiontest.PDF(t, []string{example.text}, "paragraph alignment")
 			source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(pdf), Size: int64(len(pdf))}
-			frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-			require.NoError(t, err)
+			frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 			policy, err := document.NewEvidencePolicy(1 << 20)
 			require.NoError(t, err)
 			evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{
@@ -173,24 +170,15 @@ func TestSemanticUnitsUseRegionPositionForSecondRepeatedOccurrence(t *testing.T)
 }
 
 func TestNativeMultiColumnContentOrderUsesDistinctPositions(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.Text(350, 72, "right")
-	pdf.Text(50, 72, "left")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	data := encoded.Bytes()
+	data := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.Text(350, 72, "right")
+		pdf.Text(50, 72, "left")
+	})
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(data), Size: int64(len(data))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	inspected, err := InspectNativeText(t.Context(), Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}, []document.PageFrameV1{frame}, nil)
 	require.NoError(t, err)
-	_, frameSHA, err := document.MarshalPageFrameV1(frame)
-	require.NoError(t, err)
+	frameSHA := mustFrameJSON(t, frame)
 	page := redaction.Page{Number: 1, FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height}
 	m, err := alignNative([]document.PageFrameV1{frame}, inspected, []redaction.Page{page}, strings.Repeat("e", 64), sum(data))
 	require.NoError(t, err)
@@ -206,30 +194,21 @@ func TestNativeMultiColumnContentOrderUsesDistinctPositions(t *testing.T) {
 func TestAlignFailsClosedOnSourceAndFrameMismatch(t *testing.T) {
 	pdf := redactiontest.PDF(t, []string{"visible"}, "alignment")
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(pdf), Size: int64(len(pdf))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 90)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 90)
 	evidence := evidenceFor(t, "visible")
-	_, err = Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(pdf), Size: int64(len(pdf)), SHA256: strings.Repeat("f", 64), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
+	_, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(pdf), Size: int64(len(pdf)), SHA256: strings.Repeat("f", 64), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
 	require.Error(t, err)
 }
 
 func TestAlignRejectsHiddenNativeTextAndRetainsExplicitGap(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.SetTextRenderingMode(3)
-	pdf.Text(72, 72, "SECRET")
-	pdf.SetTextRenderingMode(0)
-	pdf.Text(72, 100, "visible")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	data := encoded.Bytes()
+	data := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.SetTextRenderingMode(3)
+		pdf.Text(72, 72, "SECRET")
+		pdf.SetTextRenderingMode(0)
+		pdf.Text(72, 100, "visible")
+	})
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(data), Size: int64(len(data))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, "visible")
 	m, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
 	require.NoError(t, err)
@@ -239,10 +218,8 @@ func TestAlignRejectsHiddenNativeTextAndRetainsExplicitGap(t *testing.T) {
 
 func TestAlignNativeDoesNotInventOrderForImageBetweenText(t *testing.T) {
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: strings.Repeat("a", 64), Size: 123}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
-	_, frameSHA, err := document.MarshalPageFrameV1(frame)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	frameSHA := mustFrameJSON(t, frame)
 	page := redaction.Page{Number: 1, FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height}
 	observed := NativeTextPage{Number: 1,
 		NonTextBounds: [][4]int64{{500000, 7000000, 600000, 7100000}},
@@ -265,28 +242,19 @@ func TestAlignNativeDoesNotInventOrderForImageBetweenText(t *testing.T) {
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "mapping_incomplete", problem.Code)
 	mask.Selector = redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}}
-	_, err = redaction.Resolve(m, "redact_selected", []redaction.Decision{mask}, QualifiedRecipe())
-	require.NoError(t, err)
+	mustResolve(t, m, []redaction.Decision{mask}, QualifiedRecipe())
 }
 
 func TestAlignRejectsNativeTextCoveredByLaterOpaquePaint(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.Text(72, 72, "SECRET")
-	pdf.SetFillColor(0, 0, 0)
-	pdf.Rect(68, 58, 70, 18, "F")
-	pdf.SetTextColor(0, 0, 0)
-	pdf.Text(72, 100, "visible")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	data := encoded.Bytes()
+	data := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.Text(72, 72, "SECRET")
+		pdf.SetFillColor(0, 0, 0)
+		pdf.Rect(68, 58, 70, 18, "F")
+		pdf.SetTextColor(0, 0, 0)
+		pdf.Text(72, 100, "visible")
+	})
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(data), Size: int64(len(data))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, "visible")
 
 	m, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
@@ -297,65 +265,46 @@ func TestAlignRejectsNativeTextCoveredByLaterOpaquePaint(t *testing.T) {
 }
 
 func TestAlignRejectsNativeTextClippedOutOfFinalPixels(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.RawWriteStr("q 0 0 1 1 re W n\n")
-	pdf.Text(72, 72, "CLIPPED")
-	pdf.RawWriteStr("Q\n")
-	pdf.Text(72, 100, "visible")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	m := alignNativeFixture(t, encoded.Bytes(), "visible")
+	data := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.RawWriteStr("q 0 0 1 1 re W n\n")
+		pdf.Text(72, 72, "CLIPPED")
+		pdf.RawWriteStr("Q\n")
+		pdf.Text(72, 100, "visible")
+	})
+	m := alignNativeFixture(t, data, "visible")
 	require.NotContains(t, m.Text, "CLIPPED")
 	require.Contains(t, m.Text, "visible")
 	require.NotEmpty(t, m.Gaps)
 }
 
 func TestAlignRejectsNativeTextCoveredByLaterImage(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.Text(72, 72, "SECRET")
-	cover := image.NewNRGBA(image.Rect(0, 0, 70, 18))
-	for i := 0; i < len(cover.Pix); i += 4 {
-		cover.Pix[i], cover.Pix[i+1], cover.Pix[i+2], cover.Pix[i+3] = 0, 0, 0, 255
-	}
-	options := fpdf.ImageOptions{ImageType: "PNG", ReadDpi: false}
-	pdf.RegisterImageOptionsReader("cover", options, encodePNG(t, cover))
-	pdf.ImageOptions("cover", 68, 58, 70, 18, false, options, 0, "")
-	pdf.Text(72, 100, "visible")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	m := alignNativeFixture(t, encoded.Bytes(), "visible")
+	encoded := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.Text(72, 72, "SECRET")
+		cover := image.NewNRGBA(image.Rect(0, 0, 70, 18))
+		for i := 0; i < len(cover.Pix); i += 4 {
+			cover.Pix[i], cover.Pix[i+1], cover.Pix[i+2], cover.Pix[i+3] = 0, 0, 0, 255
+		}
+		options := fpdf.ImageOptions{ImageType: "PNG", ReadDpi: false}
+		pdf.RegisterImageOptionsReader("cover", options, encodePNG(t, cover))
+		pdf.ImageOptions("cover", 68, 58, 70, 18, false, options, 0, "")
+		pdf.Text(72, 100, "visible")
+	})
+	m := alignNativeFixture(t, encoded, "visible")
 	require.NotContains(t, m.Text, "SECRET")
 	require.Contains(t, m.Text, "visible")
 	require.NotEmpty(t, m.Gaps)
 }
 
 func TestAlignDoesNotLetOverlappingGlyphInSameObjectProveCoveredGlyphVisible(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 20)
-	pdf.AddPage()
-	pdf.SetWordSpacing(-30)
-	pdf.Text(72, 72, "A B")
-	pdf.SetFillColor(0, 0, 0)
-	pdf.Rect(70, 51, 17, 24, "F")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	payload := encoded.Bytes()
+	encoded := nativePage(t, 20, func(pdf *fpdf.Fpdf) {
+		pdf.SetWordSpacing(-30)
+		pdf.Text(72, 72, "A B")
+		pdf.SetFillColor(0, 0, 0)
+		pdf.Rect(70, 51, 17, 24, "F")
+	})
+	payload := encoded
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(payload), Size: int64(len(payload))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, "B")
 	m, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(payload), Size: int64(len(payload)), SHA256: sum(payload), StagingDirectory: t.TempDir()},
 		Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum,
@@ -367,83 +316,57 @@ func TestAlignDoesNotLetOverlappingGlyphInSameObjectProveCoveredGlyphVisible(t *
 }
 
 func TestAlignNativeMixedRasterContentCreatesCoverageGap(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.Text(72, 72, "native heading")
-	raster := image.NewNRGBA(image.Rect(0, 0, 120, 24))
-	for index := 0; index < len(raster.Pix); index += 4 {
-		raster.Pix[index], raster.Pix[index+1], raster.Pix[index+2], raster.Pix[index+3] = 255, 255, 255, 255
-	}
-	options := fpdf.ImageOptions{ImageType: "PNG", ReadDpi: false}
-	pdf.RegisterImageOptionsReader("raster-text", options, encodePNG(t, raster))
-	pdf.ImageOptions("raster-text", 72, 100, 120, 24, false, options, 0, "")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
+	encoded := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.Text(72, 72, "native heading")
+		raster := image.NewNRGBA(image.Rect(0, 0, 120, 24))
+		for index := 0; index < len(raster.Pix); index += 4 {
+			raster.Pix[index], raster.Pix[index+1], raster.Pix[index+2], raster.Pix[index+3] = 255, 255, 255, 255
+		}
+		options := fpdf.ImageOptions{ImageType: "PNG", ReadDpi: false}
+		pdf.RegisterImageOptionsReader("raster-text", options, encodePNG(t, raster))
+		pdf.ImageOptions("raster-text", 72, 100, 120, 24, false, options, 0, "")
+	})
 
-	m := alignNativeFixture(t, encoded.Bytes(), "native heading")
+	m := alignNativeFixture(t, encoded, "native heading")
 	require.Contains(t, m.Text, "native heading")
 	require.NotEmpty(t, m.Gaps, "raster content must remain explicit incomplete text coverage")
 }
 
 func TestAlignNativeAnnotationCreatesCoverageGap(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.Text(72, 72, "native")
-	link := pdf.AddLink()
-	pdf.SetLink(link, 0, 1)
-	pdf.Link(70, 58, 80, 20, link)
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
+	encoded := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.Text(72, 72, "native")
+		link := pdf.AddLink()
+		pdf.SetLink(link, 0, 1)
+		pdf.Link(70, 58, 80, 20, link)
+	})
 
-	m := alignNativeFixture(t, encoded.Bytes(), "native")
+	m := alignNativeFixture(t, encoded, "native")
 	require.Contains(t, m.Text, "native")
 	require.NotEmpty(t, m.Gaps, "annotation appearance authority is outside page objects")
 }
 
 func TestAlignPreviouslyRedactedPDFCannotRecoverCoveredNativeText(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.Text(72, 72, "PREVIOUSLY REDACTED")
-	pdf.SetFillColor(0, 0, 0)
-	pdf.Rect(68, 58, 150, 18, "F")
-	pdf.Text(72, 100, "visible")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	m := alignNativeFixture(t, encoded.Bytes(), "visible")
+	encoded := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.Text(72, 72, "PREVIOUSLY REDACTED")
+		pdf.SetFillColor(0, 0, 0)
+		pdf.Rect(68, 58, 150, 18, "F")
+		pdf.Text(72, 100, "visible")
+	})
+	m := alignNativeFixture(t, encoded, "visible")
 	require.NotContains(t, m.Text, "PREVIOUSLY")
 	require.NotContains(t, m.Text, "REDACTED")
 	require.Contains(t, m.Text, "visible")
 }
 
 func TestAlignRejectsActualTextSubstitutionAsVisibleAuthority(t *testing.T) {
-	pdf := fpdf.New("P", "pt", "Letter", "")
-	pdf.SetCatalogSort(true)
-	pdf.SetCreationDate(time.Unix(0, 0).UTC())
-	pdf.SetModificationDate(time.Unix(0, 0).UTC())
-	pdf.SetFont("Helvetica", "", 12)
-	pdf.AddPage()
-	pdf.RawWriteStr("/Span << /ActualText (different) >> BDC\n")
-	pdf.Text(72, 72, "shown")
-	pdf.RawWriteStr("EMC\n")
-	pdf.Text(72, 100, "visible")
-	var encoded bytes.Buffer
-	require.NoError(t, pdf.Output(&encoded))
-	data := encoded.Bytes()
+	data := nativePage(t, 12, func(pdf *fpdf.Fpdf) {
+		pdf.RawWriteStr("/Span << /ActualText (different) >> BDC\n")
+		pdf.Text(72, 72, "shown")
+		pdf.RawWriteStr("EMC\n")
+		pdf.Text(72, 100, "visible")
+	})
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(data), Size: int64(len(data))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, "visible")
 	m, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
 	require.NoError(t, err)
@@ -466,10 +389,8 @@ func TestAlignCroppedRotatedFramesUseExactOutwardGeometry(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(fmt.Sprintf("rotation-%d", test.rotation), func(t *testing.T) {
-			frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{72, 72, 540, 720}, test.rotation)
-			require.NoError(t, err)
-			_, frameSHA, err := document.MarshalPageFrameV1(frame)
-			require.NoError(t, err)
+			frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{72, 72, 540, 720}, test.rotation)
+			frameSHA := mustFrameJSON(t, frame)
 			box, ok, err := PhysicalBox(frame, raw, redaction.Page{Number: 1, FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height})
 			require.NoError(t, err)
 			require.True(t, ok)
@@ -481,10 +402,9 @@ func TestAlignCroppedRotatedFramesUseExactOutwardGeometry(t *testing.T) {
 func TestAlignRejectsWrongRetainedEvidenceDigest(t *testing.T) {
 	pdf := redactiontest.PDF(t, []string{"visible"}, "alignment")
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(pdf), Size: int64(len(pdf))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, "visible")
-	_, err = Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(pdf), Size: int64(len(pdf)), SHA256: sum(pdf), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: strings.Repeat("f", 64)})
+	_, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(pdf), Size: int64(len(pdf)), SHA256: sum(pdf), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: strings.Repeat("f", 64)})
 	var problem *Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "bound_evidence_mismatch", problem.Code)
@@ -502,10 +422,9 @@ func TestAlignScanRequiresTrustedRetainedPixelAuthority(t *testing.T) {
 	require.NoError(t, pdf.Output(&encoded))
 	data := encoded.Bytes()
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(data), Size: int64(len(data))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := scanEvidenceFor(t, "scanned words")
-	_, err = Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
+	_, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
 	var problem *Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "mapping_incomplete", problem.Code)
@@ -516,11 +435,8 @@ func TestAlignEvidenceAssignsExactContiguousPageSpans(t *testing.T) {
 	frames := make([]document.PageFrameV1, 2)
 	pages := make([]redaction.Page, 2)
 	for i := range frames {
-		var err error
-		frames[i], err = document.NewPDFPageFrame(source, i+1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(t, err)
-		_, frameSHA, err := document.MarshalPageFrameV1(frames[i])
-		require.NoError(t, err)
+		frames[i] = mustPageFrame(t, source, i+1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+		frameSHA := mustFrameJSON(t, frames[i])
 		pages[i] = redaction.Page{Number: i + 1, FrameSHA256: frameSHA, Width: frames[i].Width, Height: frames[i].Height}
 	}
 	policy, err := document.NewEvidencePolicy(1 << 20)
@@ -538,15 +454,13 @@ func TestAlignEvidenceAssignsExactContiguousPageSpans(t *testing.T) {
 
 func TestAlignEvidenceRejectsPartiallyMappedNonWhitespace(t *testing.T) {
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: strings.Repeat("a", 64), Size: 123}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
-	_, frameSHA, err := document.MarshalPageFrameV1(frame)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	frameSHA := mustFrameJSON(t, frame)
 	page := redaction.Page{Number: 1, FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height}
 	evidence := scanEvidenceFor(t, "mapped missing")
 	evidence.Units[0].Regions[0].TextRange.End = 6
 
-	_, err = alignEvidence([]document.PageFrameV1{frame}, evidence, []redaction.Page{page}, strings.Repeat("b", 64), evidence.Checksum)
+	_, err := alignEvidence([]document.PageFrameV1{frame}, evidence, []redaction.Page{page}, strings.Repeat("b", 64), evidence.Checksum)
 	var problem *Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "mapping_incomplete", problem.Code)
@@ -557,11 +471,8 @@ func TestAlignEvidenceRejectsMissingAndUnsupportedPageLocators(t *testing.T) {
 	frames := make([]document.PageFrameV1, 3)
 	pages := make([]redaction.Page, 3)
 	for index := range frames {
-		var err error
-		frames[index], err = document.NewPDFPageFrame(source, index+1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(t, err)
-		_, frameSHA, err := document.MarshalPageFrameV1(frames[index])
-		require.NoError(t, err)
+		frames[index] = mustPageFrame(t, source, index+1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+		frameSHA := mustFrameJSON(t, frames[index])
 		pages[index] = redaction.Page{Number: index + 1, FrameSHA256: frameSHA, Width: frames[index].Width, Height: frames[index].Height}
 	}
 	evidence := scanEvidenceFor(t, "one")
@@ -594,8 +505,7 @@ func TestSemanticUnitsAcceptExactPixelOCRGeometry(t *testing.T) {
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: strings.Repeat("a", 64), Size: 123}
 	frame, err := document.NewPNGPageFrame(source, 100, 100, 1000, 1000)
 	require.NoError(t, err)
-	_, frameSHA, err := document.MarshalPageFrameV1(frame)
-	require.NoError(t, err)
+	frameSHA := mustFrameJSON(t, frame)
 	page := redaction.Page{Number: 1, FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height, Span: redaction.Span{Start: 0, End: 1}}
 	evidence := scanEvidenceFor(t, "x")
 	geometry := evidence.Units[0].Regions[0].Geometry
@@ -614,8 +524,7 @@ func TestOCRSemanticUnitsKeepRepeatedParagraphRegionsDistinct(t *testing.T) {
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: strings.Repeat("a", 64), Size: 123}
 	frame, err := document.NewPNGPageFrame(source, 100, 100, 1000, 1000)
 	require.NoError(t, err)
-	_, frameSHA, err := document.MarshalPageFrameV1(frame)
-	require.NoError(t, err)
+	frameSHA := mustFrameJSON(t, frame)
 	page := redaction.Page{Number: 1, FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height}
 	policy, err := document.NewEvidencePolicy(1 << 20)
 	require.NoError(t, err)
@@ -835,8 +744,7 @@ func TestRenderImageRenditionUsesExactRetainedPixelsAndPhysicalFrame(t *testing.
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(pixels), Size: int64(len(pixels))}
 	frame, err := document.NewPNGPageFrame(source, 30, 40, 11811, 11811)
 	require.NoError(t, err)
-	_, frameSHA, err := document.MarshalPageFrameV1(frame)
-	require.NoError(t, err)
+	frameSHA := mustFrameJSON(t, frame)
 	recipe := document.PageRecipeV1{Contract: document.PageImageContractV1, DPI: float64(11811*127) / 5000,
 		Format: "png", RendererIdentity: document.PageRendererIdentity{Executable: "synthetic", Version: "1", Options: []string{"native"}}}
 	_, recipeSHA, err := document.MarshalPageRecipeV1(recipe)
@@ -855,14 +763,12 @@ func TestRenderImageRenditionUsesExactRetainedPixelsAndPhysicalFrame(t *testing.
 	require.True(t, bytes.Contains(first, []byte("/MediaBox [0 0 7.2 9.5976]")))
 	combined, err := RenderImageSetRendition(t.Context(), t.TempDir(), []ImageRenditionInput{input, input})
 	require.NoError(t, err)
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
-	raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(combined),
+	raster := mustRender(t, engine, Source{Reader: bytes.NewReader(combined),
 		Size: int64(len(combined)), SHA256: sum(combined), StagingDirectory: t.TempDir(),
 	}, redaction.Page{Number: 2,
 		FrameSHA256: frameSHA, Width: frame.Width, Height: frame.Height}, QualifiedRecipe())
-	require.NoError(t, err)
 	require.Equal(t, img.Pix, raster.Pixels.Pix)
 	for blockedOpen := range 2 {
 		t.Run(fmt.Sprintf("deadline on open %d", blockedOpen), func(t *testing.T) {
@@ -892,8 +798,7 @@ func TestRenderImageRenditionUsesExactRetainedPixelsAndPhysicalFrame(t *testing.
 		changed := input
 		changed.Frame, err = document.NewPNGPageFrame(source, 30, 40, density, density)
 		require.NoError(t, err)
-		_, changed.Image.FrameSHA256, err = document.MarshalPageFrameV1(changed.Frame)
-		require.NoError(t, err)
+		changed.Image.FrameSHA256 = mustFrameJSON(t, changed.Frame)
 		changed.Recipe.DPI = float64(density*127) / 5000
 		_, changed.Image.RecipeSHA256, err = document.MarshalPageRecipeV1(changed.Recipe)
 		require.NoError(t, err)
@@ -927,8 +832,7 @@ func TestRenderImageRenditionRejectsUnsupportedDensity(t *testing.T) {
 func alignNativeFixture(t *testing.T, pdf []byte, visibleEvidence string) redaction.TextMap {
 	t.Helper()
 	source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001", SHA256: sum(pdf), Size: int64(len(pdf))}
-	frame, err := document.NewPDFPageFrame(source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
+	frame := mustPageFrame(t, source, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
 	evidence := evidenceFor(t, visibleEvidence)
 	m, err := Align(t.Context(), AlignmentInput{PDF: Source{Reader: bytes.NewReader(pdf), Size: int64(len(pdf)), SHA256: sum(pdf), StagingDirectory: t.TempDir()}, Pages: []document.PageFrameV1{frame}, Evidence: evidence, EvidenceSHA256: evidence.Checksum})
 	require.NoError(t, err)
@@ -1000,9 +904,8 @@ func TestAlignTextObjectsSharingGeometryNeedPageMask(t *testing.T) {
 		"BT /F1 24 Tf 300 720 Td (c) Tj ET BT /F1 24 Tf 72 720 Td (HH) Tj ET EMC"
 	data := redactiontest.FontPDF(content, font, "")
 	source := Source{Reader: bytes.NewReader(data), Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir()}
-	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+	frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
 	pages, err := InspectNativeText(t.Context(), source, []document.PageFrameV1{frame}, nil)
 	require.NoError(t, err)
 	var hh [4]int64
@@ -1019,4 +922,19 @@ func TestAlignTextObjectsSharingGeometryNeedPageMask(t *testing.T) {
 		return bounds[0] <= hh[0] && bounds[1] <= hh[1] && bounds[2] >= hh[2] && bounds[3] >= hh[3]
 	})
 	require.True(t, covered, "non-text bounds %v must cover HH %v", pages[0].NonTextBounds, hh)
+}
+
+// nativePage renders a reproducible one-page PDF with selectable text.
+func nativePage(t *testing.T, fontSize float64, draw func(*fpdf.Fpdf)) []byte {
+	t.Helper()
+	pdf := fpdf.New("P", "pt", "Letter", "")
+	pdf.SetCatalogSort(true)
+	pdf.SetCreationDate(time.Unix(0, 0).UTC())
+	pdf.SetModificationDate(time.Unix(0, 0).UTC())
+	pdf.SetFont("Helvetica", "", fontSize)
+	pdf.AddPage()
+	draw(pdf)
+	var encoded bytes.Buffer
+	require.NoError(t, pdf.Output(&encoded))
+	return encoded.Bytes()
 }

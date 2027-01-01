@@ -58,9 +58,16 @@ func (service *Service) readTextNavigation(
 ) ([]byte, error) {
 	var data []byte
 	err := service.gate.CaptureContext(ctx, func() error {
-		artifact, err := service.catalog.RetainedTextCitation(ctx, citation)
+		artifact, err := service.visibleTextCitation(ctx, citation)
 		if err != nil {
 			return err
+		}
+		if artifact.Inline != nil {
+			if artifact.Size > document.MaxTextNavigationBytes {
+				return document.ErrTextNavigationLimit
+			}
+			data = artifact.Inline
+			return nil
 		}
 		data, err = readTextNavigationBlob(ctx, service.blobs, citation, artifact.Size)
 		return err

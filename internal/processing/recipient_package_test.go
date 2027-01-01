@@ -18,7 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/loadfile"
 )
 
@@ -85,7 +85,7 @@ func TestRecipientPackage(t *testing.T) {
 
 func TestRecipientPackageAdmission(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"documents", "pages", "bytes", "duplicate", "OPT"} {
+	for _, kind := range []string{"documents", "pages", "bytes", "duplicate", "OPT", "escape", "format"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			docs := recipientDocuments()
@@ -99,6 +99,10 @@ func TestRecipientPackageAdmission(t *testing.T) {
 			case "duplicate":
 				docs = recipientTestDocuments(2, 1)
 				docs[1].AllocationID = docs[0].AllocationID
+			case "escape":
+				docs[0].Labels[1] = "CASE\x1b[2J"
+			case "format":
+				docs[0].Labels[1] = "CASE\u202e000102"
 			case "OPT":
 				docs[0].DocumentID = "CASE,000101"
 				docs[0].Labels[0] = docs[0].DocumentID
@@ -155,8 +159,7 @@ func TestRecipientPackageRejectsChangedMetadata(t *testing.T) {
 					receipt.Documents[0].PDF = recipientFile(f.Name, data)
 				}
 				if f.Name == "receipt.json" {
-					data, err = canonical.Marshal(receipt)
-					require.NoError(t, err)
+					data = mustCanonical(t, receipt)
 				}
 				header := &zip.FileHeader{Name: f.Name, Method: zip.Store}
 				header.SetMode(0600)

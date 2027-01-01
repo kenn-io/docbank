@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -31,6 +32,7 @@ func TestArchiveWorkerPostgres(t *testing.T) {
 		name  string
 		check func(*testing.T, archiveWorkerFixtureFactory)
 	}{
+		{"ReleaseBrowserExportsOnStartup", checkReleaseBrowserExportsOnStartup},
 		{"ReleaseRacesArchiveLease", checkReleaseRacesArchiveLease},
 		{"ReleasePreservesJobWhenArchiveRemovalFails", checkReleasePreservesJobWhenArchiveRemovalFails},
 	} {
@@ -72,7 +74,7 @@ func TestArchiveWorkerPostgres(t *testing.T) {
 		unlease()
 		require.NoError(t, w.Release(t.Context(), "master", job.ID))
 		_, err = s.ExportJob(t.Context(), "master", job.ID)
-		require.ErrorIs(t, err, store.ErrNotFound)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
 		require.NoFileExists(t, filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip"))
 	})
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -17,9 +19,12 @@ import (
 
 const (
 	captionProviderID     = "supplied-captions.in-process-v1"
-	captionProfileVersion = "docbank-supplied-captions-profile/v1"
+	captionProfileVersion = "docbank-supplied-captions-profile/v2"
 	captionProvider       = providerutil.Provider("supplied-captions")
 )
+
+// captionTags matches SubRip formatting. Other angle brackets are caption text.
+var captionTags = regexp.MustCompile(`(?i)</?[ibu]>|</font>|<font(\s[^<>]*)?>`)
 
 // Caption is one exact caller-held SubRip file selected before provider
 // admission. Provider and Language are caller claims.
@@ -108,7 +113,7 @@ func (provider *CaptionProvider) Descriptor() document.RenditionDescriptor {
 	return providerutil.CloneDescriptor(provider.descriptor)
 }
 
-// Render parses the selected SubRip file and returns exact timed evidence.
+// Render parses the selected SubRip file and clips cue ends to the recording's duration.
 func (provider *CaptionProvider) Render(
 	ctx context.Context, upload document.AuthorizedUpload,
 	authorization document.RenditionAuthorization,
@@ -157,17 +162,20 @@ func (provider *CaptionProvider) Render(
 		return document.RenditionResult{}, captionProvider.Classified(
 			document.RenditionErrorMalformedEvidence, "supplied caption is malformed", err)
 	}
-	for _, segment := range artifact.Segments {
-		if segment.EndMS > durationMS {
-			return document.RenditionResult{}, captionProvider.Classified(
-				document.RenditionErrorMalformedEvidence,
-				"supplied caption extends beyond the recording", nil)
-		}
+	for i := range artifact.Segments {
+		segment := &artifact.Segments[i]
+		segment.EndMS = min(segment.EndMS, durationMS)
 	}
 	evidence, retained, err := mediatranscript.Build(artifact, authorization.MediaFamily, provider.evidencePolicy)
 	if err != nil {
 		return document.RenditionResult{}, captionProvider.Classified(
 			document.RenditionErrorMalformedEvidence, "supplied caption evidence is invalid", err)
+	}
+	// The retained artifact keeps the exact cue; its text drops the formatting tags.
+	for i := range evidence.Units {
+		if text := captionTags.ReplaceAllString(evidence.Units[i].Text, ""); strings.TrimSpace(text) != "" {
+			evidence.Units[i].Text = text
+		}
 	}
 	if len(retained.Payload) > authorization.MaxArtifactBytes {
 		return document.RenditionResult{}, captionProvider.Classified(

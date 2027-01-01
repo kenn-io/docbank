@@ -17,11 +17,9 @@ import (
 func TestRedactionPreviewVerifiedLifetime(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
 	createCtx, cancel := context.WithCancel(t.Context())
 	preview, err := f.service.CreateRedactionPreview(createCtx, "alice", request, runtime, func(publish func() error) error { return publish() })
@@ -36,8 +34,7 @@ func TestRedactionPreviewVerifiedLifetime(t *testing.T) {
 	_, err = f.service.CreateRedactionPreview(t.Context(), "bob", request, runtime, nil)
 	require.ErrorIs(t, err, ErrRedactionPreviewBusy)
 	// A retained preview holds no native-operation slot.
-	_, err = f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
+	mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	reader, err := f.service.AcquireRedactionPreview(t.Context(), "alice", preview.ID, "text", 0)
 	require.NoError(t, err)
 	data, err := io.ReadAll(reader)
@@ -71,11 +68,9 @@ func TestRedactionPreviewVerifiedLifetime(t *testing.T) {
 func TestRedactionPreviewExpiryAndRevocation(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "page", MapSHA256: prep.Map.SHA256, Pages: []int{1}}}}
-	review, err := f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	req := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
 	preview, err := f.service.CreateRedactionPreview(t.Context(), "alice", req, runtime, nil)
 	require.NoError(t, err)
@@ -100,11 +95,9 @@ func TestRedactionPreviewExpiryAndRevocation(t *testing.T) {
 func TestRedactionPreviewNeverPublishesUnverifiedOrRevokedOutput(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "page", MapSHA256: prep.Map.SHA256, Pages: []int{1}}}}
-	review, err := f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
 	for _, scenario := range []string{"corruption", "revocation during render", "revocation at publication"} {
 		t.Run(scenario, func(t *testing.T) {

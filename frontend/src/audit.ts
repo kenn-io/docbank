@@ -23,7 +23,7 @@ const eventLabels: Record<string, string> = {
   tag_unassign: "Tag removed",
 };
 
-// Order matches the confirmation bits in internal/store/photo_authored.go.
+// Order matches the confirmation bits in internal/photostore/photo_authored.go.
 const photoDecisionKeys: (keyof PhotoAuthored)[] = [
   "rating",
   "flag",

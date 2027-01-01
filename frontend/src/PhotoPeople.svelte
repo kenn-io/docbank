@@ -3,6 +3,7 @@
   import {
     type PhotoFace,
     type PersonSummary,
+    type PhotoFacePerson,
     type PhotoPersonAssertion,
   } from "./generated/docbank.js";
   import type { PhotoFaces } from "./photoFaces.svelte.js";
@@ -21,11 +22,13 @@
     session,
     onperson,
     cache,
+    searchPageLimit = 100,
   }: {
     faces: PhotoFaces;
     session: string;
     onperson?: (id: string, name: string) => void;
     cache?: PhotoPreviewCache;
+    searchPageLimit?: number;
   } = $props();
   type Search = {
     face: string;
@@ -122,12 +125,24 @@
     const captured = { ...assertion };
     if (
       await confirmation!.confirm(
-        `Remove ${faces.personLabel(assertion.person_id)} from this photo?`,
+        `Clear the whole-photo mark for ${faces.personLabel(assertion.person_id)} on this file?`,
         "Clear whole-photo mark",
       )
     ) {
       if (faces.version === version) await faces.clearMark(captured);
     }
+  }
+  // Earlier people who share a name are told apart before one is marked. The
+  // chooser lists the offered people themselves, so none can be missing.
+  function chooseEarlier(namesakes: PhotoFacePerson[]) {
+    const name = namesakes[0]!.display_name;
+    const people = namesakes.map((person) => ({
+      ...person,
+      created_at: person.created_at!,
+      display_name_folded: name,
+      revision: 0,
+    }));
+    duplicate = { name, newName: name, people };
   }
   $effect(() => {
     void faces.version;
@@ -159,6 +174,7 @@
       (faces.hiddenAccess?.scope ?? 0) === pending.scope;
     const next = await readNamePage(pending, {
       session,
+      limit: searchPageLimit,
       face: pending.face,
       signal: request.signal,
       run: (read) => (faces.hiddenAccess ? faces.hiddenAccess.run(read) : read()),
@@ -262,10 +278,12 @@
             ? [{ name: "\0more", label: searchState.status === "error" ? "Retry" : "Load more" }]
             : []),
         ]}
-        allowCustom={searchState.face === face.face_id &&
+        allowCustom={
+          searchState.face === face.face_id &&
           !!searchState.query.trim() &&
           searchState.status === "ready" &&
-          !searchState.nextCursor}
+          !searchState.nextCursor
+        }
         customLabel={'Create person "{query}"'}
         loading={searchState.face === face.face_id && searchState.status === "loading"}
         error={searchState.face === face.face_id ? searchState.error : ""}
@@ -274,16 +292,20 @@
         disabled={choosing || faces.busy || faces.loading}
         onquery={(value) => search(face.face_id, value)}
         onselect={(value) =>
-          person && !sharedName && value === key(person.person_id) ? true : choose(face, value)}
+          person && !sharedName && value === key(person.person_id) ? true : choose(face, value)
+        }
       />
-      {#if person && onperson && faces.personActive(person.person_id)}<Button
+      {#if person && onperson && faces.personActive(person.person_id)}
+        <Button
           size="sm"
           onclick={() => onperson?.(person.person_id, faces.personLabel(person.person_id))}
-          >{faces.personLabel(person.person_id)}</Button
-        >{/if}
-      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => remove(face)}
-        >Remove face</Button
-      >
+        >
+          {faces.personLabel(person.person_id)}
+        </Button>
+      {/if}
+      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => remove(face)}>
+        Remove face
+      </Button>
     </div>
   {/each}
   {#if faces.ordered.length}
@@ -292,17 +314,42 @@
       merge them after unlock.
     </p>
   {/if}
-  {#each faces.assertions.filter((row) => row.photo_mark && row.action === "assert") as person (person.assertion_id)}
+  {#each
+    faces.assertions.filter(
+      (row) => row.photo_mark && row.action === "assert",
+    ) as person (person.assertion_id)
+  }
     <div class="person-row">
-      {#if onperson && faces.personActive(person.person_id)}<Button
+      {#if onperson && faces.personActive(person.person_id)}
+        <Button
           size="sm"
           onclick={() => onperson?.(person.person_id, faces.personLabel(person.person_id))}
-          >{faces.personLabel(person.person_id)}</Button
         >
-      {:else}<span>{faces.personLabel(person.person_id)}</span>{/if}
-      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => clearMark(person)}
-        >Clear whole-photo mark</Button
+          {faces.personLabel(person.person_id)}
+        </Button>
+      {:else}
+        <span>{faces.personLabel(person.person_id)}</span>
+      {/if}
+      <Button size="sm" disabled={faces.busy || faces.loading} onclick={() => clearMark(person)}>
+        Clear whole-photo mark
+      </Button>
+    </div>
+  {/each}
+  {#if faces.earlier.length}<h3>Marked on another file or version</h3>{/if}
+  {#each new Set(faces.earlier.map((person) => person.display_name)) as name (name)}
+    {@const namesakes = faces.earlier.filter((person) => person.display_name === name)}
+    <div class="person-row earlier">
+      <span>{name}{namesakes.length > 1 ? ` · ${namesakes.length} people` : ""}</span>
+      <Button
+        size="sm"
+        ariaLabel={`Add whole-photo mark for ${name}`}
+        disabled={choosing || faces.busy || faces.loading}
+        onclick={() =>
+          namesakes.length > 1 ? chooseEarlier(namesakes) : faces.mark(namesakes[0]!.person_id)
+        }
       >
+        Add whole-photo mark
+      </Button>
     </div>
   {/each}
   <div class="person-row">
@@ -312,20 +359,29 @@
       placeholder="Mark person in photo"
       fallbackLabel="Mark person in photo"
       value=""
-      options={searchState.face === "mark"
-        ? [
-            ...groups,
-            ...(searchState.status !== "loading" &&
-            (searchState.status === "error" || searchState.nextCursor)
-              ? [{ name: "\0more", label: searchState.status === "error" ? "Retry" : "Load more" }]
-              : []),
-          ]
-        : []}
+      options={
+        searchState.face === "mark"
+          ? [
+              ...groups,
+              ...(searchState.status !== "loading" &&
+              (searchState.status === "error" || searchState.nextCursor)
+                ? [
+                    {
+                      name: "\0more",
+                      label: searchState.status === "error" ? "Retry" : "Load more",
+                    },
+                  ]
+                : []),
+            ]
+          : []
+      }
       loading={searchState.face === "mark" && searchState.status === "loading"}
-      allowCustom={searchState.face === "mark" &&
+      allowCustom={
+        searchState.face === "mark" &&
         !!searchState.query.trim() &&
         searchState.status === "ready" &&
-        !searchState.nextCursor}
+        !searchState.nextCursor
+      }
       customLabel={'Create person "{query}"'}
       error={searchState.face === "mark" ? searchState.error : ""}
       disabled={choosing || faces.busy || faces.loading}
@@ -333,17 +389,22 @@
       onselect={(value) => choose(undefined, value)}
     />
   </div>
-  {#if faces.error}<Button
+  {#if faces.error}
+    <Button
       size="sm"
       disabled={faces.loading || faces.busy}
-      onclick={() => faces.load(faces.version)}>Retry</Button
-    >{/if}
+      onclick={() => faces.load(faces.version)}
+    >
+      Retry
+    </Button>
+  {/if}
   {#if faces.error}<Notice tone="error" message={faces.error} />{/if}
 </section>
 
 <PhotoCullConfirmation bind:this={confirmation} />
 {#if duplicate}
-  {#key duplicate}<PersonNamesakes
+  {#key duplicate}
+    <PersonNamesakes
       name={duplicate.name}
       people={duplicate.people}
       newName={duplicate.face ? duplicate.newName : undefined}
@@ -356,7 +417,8 @@
       onfailure={previewFailure}
       onclose={closeChooser}
       onconfirm={assignSelection}
-    />{/key}
+    />
+  {/key}
 {/if}
 
 <style>
@@ -365,9 +427,16 @@
     flex-direction: column;
     gap: var(--space-3);
   }
-  h2 {
+  .earlier {
+    align-items: center;
+  }
+  h2,
+  h3 {
     font-size: var(--font-size-sm);
     margin: 0;
+  }
+  h3 {
+    color: var(--text-muted);
   }
   .person-row {
     display: flex;

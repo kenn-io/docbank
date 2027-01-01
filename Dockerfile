@@ -29,21 +29,38 @@ ARG COMMIT=unknown
 RUN CGO_ENABLED=1 go build -trimpath -tags fts5 \
     -ldflags="-X go.kenn.io/docbank/internal/version.Version=${VERSION} -X go.kenn.io/docbank/internal/version.Commit=${COMMIT}" \
     -o /out/docbank ./cmd/docbank
+# The final image has no shell to create these. The empty mime.types hides the
+# base image's copy: Go would add its entries to file type detection, and text
+# files such as .rb and .geojson would import as types that search skips.
+RUN mkdir -p /rootfs/etc /rootfs/home/docbank /rootfs/data /rootfs/var/lib/docbank-locks \
+    && printf '%s\n' 'root:x:0:0:root:/root:/sbin/nologin' 'nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin' 'docbank:x:1000:1000:docbank:/home/docbank:/sbin/nologin' > /rootfs/etc/passwd \
+    && printf '%s\n' 'root:x:0:' 'nogroup:x:65534:' 'docbank:x:1000:' > /rootfs/etc/group \
+    && : > /rootfs/etc/mime.types \
+    && chown 1000:1000 /rootfs/home/docbank /rootfs/data /rootfs/var/lib/docbank-locks \
+    && chmod 0700 /rootfs/home/docbank /rootfs/data /rootfs/var/lib/docbank-locks
 
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 1000 docbank \
-    && useradd --uid 1000 --gid 1000 --create-home docbank \
-    && mkdir -p /data /var/lib/docbank-locks \
-    && chown 1000:1000 /data /var/lib/docbank-locks \
-    && chmod 0700 /data /var/lib/docbank-locks
+# Keep this Debian release aligned with the build stage, whose glibc the binary
+# links to. Docbank itself needs only the smaller "base" image. The built-in
+# search model server it downloads also needs libstdc++ and libgcc, which "cc" has.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
+COPY --from=build /rootfs/ /
 COPY --from=build /out/docbank /usr/local/bin/docbank
 ENV DOCBANK_HOME=/data \
     DOCBANK_LOCK_DIR=/var/lib/docbank-locks \
     DOCBANK_BIND_ADDR=0.0.0.0 \
     DOCBANK_API_PORT=8485
+# The base image starts in a folder that only its own user can open, so relative
+# paths in "docker exec" would fail.
+WORKDIR /
 USER 1000:1000
 EXPOSE 8485
+HEALTHCHECK --interval=10s --timeout=10s --start-period=10m --retries=3 CMD ["docbank", "daemon", "status", "--ready"]
 ENTRYPOINT ["docbank"]
 CMD ["daemon", "run"]
+
+# The Compose example builds this target. Docker copies the image's /data into
+# a new data volume, which gives the vault its first config.toml.
+FROM runtime AS compose
+COPY --chown=1000:1000 --chmod=0600 deploy/compose/config.toml /data/config.toml
+
+FROM runtime

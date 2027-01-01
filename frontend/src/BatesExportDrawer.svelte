@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  const settingDrafts = new Drafts("docbank-bates-settings");
+</script>
+
 <script lang="ts">
   import { listPackages, readBatesAllocation, type PackageSummary } from "./generated/docbank.js";
   import BatesRecovery from "./BatesRecovery.svelte";
@@ -5,7 +10,7 @@
   import ProductionRecipientPackage from "./ProductionRecipientPackage.svelte";
   import InspectorDetails from "./InspectorDetails.svelte";
   import DrawerShell from "./DrawerShell.svelte";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { RecipientPackageController } from "./recipientPackageController.svelte.js";
   import { isNumberedRedactionExport } from "./redactionRecipientPackage.js";
 
@@ -278,6 +283,9 @@
           namespaces = nextNamespaces;
           sourceID = nextSources.find(eligible)?.package_id ?? "";
           namespaceID = nextNamespaces[0]?.namespace_id ?? "";
+          baseline = settings();
+          restoreSettings();
+          settingsLoaded = true;
           restore();
         }
       } catch (cause) {
@@ -294,6 +302,70 @@
     } finally {
       if (!signal.aborted && current === session) loading = false;
     }
+  }
+
+  // Settings typed before a range is published come back when the drawer opens again.
+  // Each `stored` text is what this drawer stored or restored; another tab can store its own.
+  let settingsLoaded = $state(false);
+  let baseline = "";
+  let storedSettings = "";
+  let storedNamespace = "";
+  const settings = () => JSON.stringify({ sourceID, namespaceID, startAt, position, margin });
+  function draftFields(key: string, fields: string[]): Record<string, string> | undefined {
+    try {
+      const draft = JSON.parse(settingDrafts.get(key) ?? "null") as Record<string, string> | null;
+      if (draft && fields.every((field) => typeof draft[field] === "string")) return draft;
+    } catch {
+      // A damaged draft is ignored.
+    }
+    return undefined;
+  }
+  function restoreSettings(): void {
+    const namespaceDraft = draftFields("namespace", ["prefix", "suffix", "padding"]);
+    if (namespaceDraft) {
+      prefix = namespaceDraft.prefix!;
+      suffix = namespaceDraft.suffix!;
+      padding = namespaceDraft.padding!;
+      storedNamespace = settingDrafts.get("namespace")!;
+    }
+    // A saved reservation has its own settings, so a stored draft is for another range.
+    if (loadPendingBatesReservation()) return;
+    const draft = draftFields("settings", Object.keys(JSON.parse(baseline) as object));
+    if (!draft) return;
+    storedSettings = settingDrafts.get("settings")!;
+    position = draft.position as BatesPosition;
+    margin = draft.margin!;
+    if (sources.some((item) => item.package_id === draft.sourceID && eligible(item)))
+      sourceID = draft.sourceID!;
+    // A first number belongs to the namespace it was typed for.
+    if (namespaces.some((item) => item.namespace_id === draft.namespaceID)) {
+      namespaceID = draft.namespaceID!;
+      startAt = draft.startAt!;
+    }
+  }
+  function store(key: string, value: string, changed: boolean, stored: string): string {
+    if (changed) settingDrafts.set(key, value);
+    else if (stored && settingDrafts.get(key) === stored) settingDrafts.discard(key);
+    return changed ? value : "";
+  }
+  $effect(() => {
+    if (mode !== "create" || !settingsLoaded) return;
+    const value = settings();
+    // A reserved range keeps its own settings.
+    if (pending) return;
+    untrack(() => (storedSettings = store("settings", value, value !== baseline, storedSettings)));
+  });
+  $effect(() => {
+    if (mode !== "create" || !settingsLoaded) return;
+    const value = JSON.stringify({ prefix, suffix, padding });
+    const changed = !!(prefix || suffix || padding !== "6");
+    untrack(() => (storedNamespace = store("namespace", value, changed, storedNamespace)));
+  });
+  // The published range used its first number, so the next one starts at the next available.
+  function clearUsedSettings(): void {
+    startAt = "";
+    baseline = settings();
+    storedSettings = store("settings", "", false, storedSettings);
   }
 
   function restore(): void {
@@ -357,6 +429,8 @@
         created,
       ];
       namespaceID = created.namespace_id;
+      prefix = suffix = "";
+      padding = "6";
       resetReview();
     });
   }
@@ -386,6 +460,7 @@
         recipe: batesRecipe(plan.namespace, plan.start_sequence, position, Number(margin)),
         plan,
       });
+      if (!unsaved) storedSettings = store("settings", "", false, storedSettings);
     }
     const current = pending;
     if (!current) return;
@@ -411,6 +486,7 @@
     ];
     historyError = "";
     clearPendingBatesReservation();
+    clearUsedSettings();
     pending = null;
     restored = false;
     unsaved = false;
@@ -508,10 +584,12 @@
 
 {#snippet exportCard(item: BatesExport, title: string, onhide?: () => void)}
   <section class="tool-section" aria-label={title}>
-    {#if title}<div class="tool-heading">
+    {#if title}
+      <div class="tool-heading">
         <h3>{title}</h3>
         <Chip size="xs" tone="success">verified</Chip>
-      </div>{/if}
+      </div>
+    {/if}
     <dl class="tool-stats">
       <div>
         <dt>Pages</dt>
@@ -536,12 +614,12 @@
     </dl>
     <div class="tool-actions">
       {#if onhide}<Button disabled={busy} onclick={onhide}>Close</Button>{/if}
-      <Button disabled={busy} label="Refresh receipt" onclick={() => void refreshExport(item)}
-        ><RefreshCwIcon size="14" aria-hidden="true" /></Button
-      >
-      <Button tone="info" surface="solid" disabled={busy} onclick={() => void download(item)}
-        >Download PDF</Button
-      >
+      <Button disabled={busy} label="Refresh receipt" onclick={() => void refreshExport(item)}>
+        <RefreshCwIcon size="14" aria-hidden="true" />
+      </Button>
+      <Button tone="info" surface="solid" disabled={busy} onclick={() => void download(item)}>
+        Download PDF
+      </Button>
     </div>
     <p class="tool-muted">File integrity is checked against the retained record.</p>
     {#if mode === "productions" && isNumberedRedactionExport(item)}
@@ -556,26 +634,33 @@
   {onclose}
 >
   <div class="tool-body">
-    {#if loading && !recoveryActive}<p class="tool-muted" role="status">
-        <Spinner size={14} /> Loading…
-      </p>{/if}
-    {#if task}<p class="tool-muted" role="status"><Spinner size={14} /> {task}</p>{/if}
+    {#if loading && !recoveryActive}
+      <p class="tool-muted" role="status"><Spinner size={14} /> Loading…</p>
+    {/if}
+    {#if task}
+      <p class="tool-muted" role="status"><Spinner size={14} /> {task}</p>
+    {/if}
     {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
 
     {#if mode === "productions"}
       {#if !packageController.allocation && packageController.phase === "cleanup-failed"}
         <div class="tool-actions">
           <p class="tool-error" role="alert">{packageController.error}</p>
-          <Button size="sm" onclick={() => void packageController.release()}
-            >Release recipient ZIP</Button
-          >
+          <Button size="sm" onclick={() => void packageController.release()}>
+            Release recipient ZIP
+          </Button>
         </div>
       {/if}
       <BatesRecovery {session} bind:active={recoveryActive} {unauthorized}>
         {#snippet children(receipt)}
-          <Button tone="info" surface="solid" disabled={busy} onclick={() => void download(receipt)}
-            >Download PDF</Button
+          <Button
+            tone="info"
+            surface="solid"
+            disabled={busy}
+            onclick={() => void download(receipt)}
           >
+            Download PDF
+          </Button>
         {/snippet}
         {#snippet recipientPackage(receipt)}
           <ProductionRecipientPackage controller={packageController} artifact={receipt} />
@@ -606,19 +691,19 @@
                   }}
                 >
                   {#snippet summary()}
-                    <span class="production-name"
-                      >{item.package?.package_name ?? "Bates export"}<span class="production-range"
-                        >{item.range || "—"}</span
-                      ></span
-                    >
-                    <span class="tool-muted"
-                      >{item.pages} {item.pages === 1 ? "page" : "pages"}</span
-                    >
-                    <span
-                      >{item.receipt || item.package?.direction === "produced"
+                    <span class="production-name">
+                      {item.package?.package_name ?? "Bates export"}<span class="production-range">
+                        {item.range || "—"}
+                      </span>
+                    </span>
+                    <span class="tool-muted">
+                      {`${item.pages} ${item.pages === 1 ? "page" : "pages"}`}
+                    </span>
+                    <span>
+                      {item.receipt || item.package?.direction === "produced"
                         ? "Exported"
-                        : "Imported"}</span
-                    >
+                        : "Imported"}
+                    </span>
                   {/snippet}
                   <div class="production-details">
                     {#if item.package}
@@ -643,9 +728,9 @@
             {/each}
           </ul>
         {/if}
-        {#if historyError}<p class="tool-error" role="alert">
-            Publication history is unavailable: {historyError}
-          </p>{/if}
+        {#if historyError}
+          <p class="tool-error" role="alert">Publication history is unavailable: {historyError}</p>
+        {/if}
       {/if}
     {:else}
       {#if !loading && sources.length === 0}
@@ -771,8 +856,9 @@
               surface={namespaces.length ? "outline" : "solid"}
               disabled={locked}
               onclick={() => void createNamespace()}
-              >{task === "Creating namespace…" ? task : "Create namespace"}</Button
             >
+              {task === "Creating namespace…" ? task : "Create namespace"}
+            </Button>
           </div>
         {/snippet}
 
@@ -793,8 +879,9 @@
                 surface="solid"
                 disabled={locked || !selectedSource}
                 onclick={() => void preview()}
-                >{task === "Checking selected pages…" ? task : "Preview Bates labels"}</Button
               >
+                {task === "Checking selected pages…" ? task : "Preview Bates labels"}
+              </Button>
             </div>
           {/if}
         {/if}
@@ -804,20 +891,22 @@
         <section class="tool-section" aria-label="Tentative Bates labels">
           <div class="tool-heading">
             <h3>{plan.labels[0]?.label}–{plan.labels.at(-1)?.label}</h3>
-            <Chip size="xs" tone={allocation ? "neutral" : "warning"}
-              >{allocation ? "Reserved" : pending ? "Reservation pending" : "Not reserved"}</Chip
-            >
+            <Chip size="xs" tone={allocation ? "neutral" : "warning"}>
+              {allocation ? "Reserved" : pending ? "Reservation pending" : "Not reserved"}
+            </Chip>
           </div>
-          {#if !activeExport && allocation}<p class="tool-muted">
-              Reserved below. Not stamped yet.
-            </p>
-          {:else if !activeExport && restored}<p class="tool-muted">
+          {#if !activeExport && allocation}
+            <p class="tool-muted">Reserved below. Not stamped yet.</p>
+          {:else if !activeExport && restored}
+            <p class="tool-muted">
               This tab didn't finish this export. Resume reserves the same range and stamps it.
             </p>
-          {:else if !activeExport && pending}<p class="tool-muted">
+          {:else if !activeExport && pending}
+            <p class="tool-muted">
               The reservation didn't finish. Retry sends the same request, so it can't reserve a
               second range.
-            </p>{/if}
+            </p>
+          {/if}
           <div class="label-list-frame" bind:this={labelListFrame}>
             <div
               class="label-list"
@@ -830,51 +919,51 @@
               })}
             >
               <div class="label-row label-head" role="row" bind:this={labelHeadEl}>
-                <span role="columnheader">Label</span><span role="columnheader">Source page</span
-                ><span role="columnheader">Output page</span>
+                <span role="columnheader">Label</span><span role="columnheader">
+                  Source page
+                </span><span role="columnheader">Output page</span>
               </div>
               {#each plan.labels as label (label.ordinal)}
                 <div class="label-row" role="row">
-                  <span role="cell"><code>{label.label}</code></span><span role="cell"
-                    ><span class="kit-sr-only">{"Source page "}</span>{label.source_page}</span
-                  ><span role="cell"
-                    ><span class="kit-sr-only">{"Output page "}</span>{label.output_page}</span
-                  >
+                  <span role="cell"><code>{label.label}</code></span><span role="cell">
+                    <span class="kit-sr-only">{"Source page "}</span>{label.source_page}
+                  </span><span role="cell">
+                    <span class="kit-sr-only">{"Output page "}</span>{label.output_page}
+                  </span>
                 </div>
               {/each}
             </div>
           </div>
-          {#if unsaved}<p class="tool-error">
+          {#if unsaved}
+            <p class="tool-error">
               This browser can't remember the reservation. Keep this drawer open until the export
               finishes.
-            </p>{/if}
-          {#if pending && allocation}<p class="tool-muted">
+            </p>
+          {/if}
+          {#if pending && allocation}
+            <p class="tool-muted">
               Discarding forgets this review here. Reserved numbers stay reserved and are never
               reused.
-            </p>{/if}
+            </p>
+          {/if}
           <div class="tool-actions">
             {#if pending}<Button disabled={busy} onclick={discard}>Discard review</Button>{/if}
-            {#if !pending}<Button disabled={busy} onclick={resetReview}>Change settings</Button
-              >{/if}
-            {#if !pending && !activeExport}<Button
-                tone="info"
-                surface="solid"
-                disabled={busy}
-                onclick={() => void reserve()}
-                >Reserve {plan.labels[0]?.label}–{plan.labels.at(-1)?.label}</Button
-              >
-            {:else if !allocation && restored}<Button
-                tone="info"
-                surface="solid"
-                disabled={busy}
-                onclick={() => void resume()}>Resume Bates export</Button
-              >
-            {:else if !allocation}<Button
-                tone="info"
-                surface="solid"
-                disabled={busy}
-                onclick={() => void reserve()}>Retry reserve</Button
-              >{/if}
+            {#if !pending}
+              <Button disabled={busy} onclick={resetReview}>Change settings</Button>
+            {/if}
+            {#if !pending && !activeExport}
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void reserve()}>
+                Reserve {plan.labels[0]?.label}–{plan.labels.at(-1)?.label}
+              </Button>
+            {:else if !allocation && restored}
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void resume()}>
+                Resume Bates export
+              </Button>
+            {:else if !allocation}
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void reserve()}>
+                Retry reserve
+              </Button>
+            {/if}
           </div>
         </section>
       {/if}
@@ -903,30 +992,31 @@
               </dd>
             </div>
           </dl>
-          {#if !activeExport}<div class="tool-actions">
-              <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}
-                >Start Bates export</Button
-              >
-            </div>{/if}
+          {#if !activeExport}
+            <div class="tool-actions">
+              <Button tone="info" surface="solid" disabled={busy} onclick={() => void start()}>
+                Start Bates export
+              </Button>
+            </div>
+          {/if}
         </section>
       {/if}
 
       {#if activeExport}{@render exportCard(activeExport, "Stamped PDF ready")}{/if}
     {/if}
-    {#if mode === "create" && viewedExport}{@render exportCard(
-        viewedExport,
-        "Earlier Bates export",
-        () => (viewedExport = null),
-      )}{/if}
+    {#if mode === "create" && viewedExport}
+      {@render exportCard(viewedExport, "Earlier Bates export", () => (viewedExport = null))}
+    {/if}
 
     {#if mode === "create" && (history.length || historyError)}
       <section class="tool-section" aria-labelledby="bates-history-heading">
         <h3 id="bates-history-heading">Recent exports</h3>
-        {#if historyError}<p class="tool-error" role="alert">
-            Publication history is unavailable: {historyError}
-          </p>
-        {:else}<ul class="tool-list">
-            {#each history as item (item.allocation_id)}<li class="history-item">
+        {#if historyError}
+          <p class="tool-error" role="alert">Publication history is unavailable: {historyError}</p>
+        {:else}
+          <ul class="tool-list">
+            {#each history as item (item.allocation_id)}
+              <li class="history-item">
                 <button
                   type="button"
                   class="history-row"
@@ -936,12 +1026,14 @@
                   disabled={busy}
                   onclick={() => view(item)}
                 >
-                  <span>{formatDate(item.created_at)}</span><span class="tool-muted"
-                    >{item.page_count} pages</span
-                  ><Chip size="xs" tone="success">{item.state}</Chip>
+                  <span>{formatDate(item.created_at)}</span><span class="tool-muted">
+                    {item.page_count} pages
+                  </span><Chip size="xs" tone="success">{item.state}</Chip>
                 </button>
-              </li>{/each}
-          </ul>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </section>
     {/if}
   </div>

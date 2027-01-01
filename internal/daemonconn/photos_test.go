@@ -11,7 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoHiddenClientErrors(t *testing.T) {
@@ -21,8 +22,8 @@ func TestPhotoHiddenClientErrors(t *testing.T) {
 		status           int
 		sentinel         error
 	}{
-		{code: "hidden_configured", status: http.StatusConflict, sentinel: store.ErrHiddenConfigured},
-		{code: "invalid_hidden_passcode", status: http.StatusUnprocessableEntity, sentinel: store.ErrInvalidHiddenPasscode},
+		{code: "hidden_configured", status: http.StatusConflict, sentinel: photostore.ErrHiddenConfigured},
+		{code: "invalid_hidden_passcode", status: http.StatusUnprocessableEntity, sentinel: photostore.ErrInvalidHiddenPasscode},
 		{code: "hidden_lockout", status: http.StatusTooManyRequests, retryAfter: "300"},
 		{code: "hidden_lockout", status: http.StatusTooManyRequests, retryAfter: deadline.Format(http.TimeFormat)},
 		{code: "hidden_lockout", status: http.StatusTooManyRequests, retryAfter: "invalid"},
@@ -41,7 +42,7 @@ func TestPhotoHiddenClientErrors(t *testing.T) {
 				require.ErrorIs(t, err, test.sentinel)
 				return
 			}
-			var lockout *store.HiddenLockoutError
+			var lockout *photostore.HiddenLockoutError
 			require.ErrorAs(t, err, &lockout)
 			require.ErrorContains(t, err, "too many attempts; hidden photos are")
 			require.NotContains(t, err.Error(), "daemon error")
@@ -147,10 +148,10 @@ func TestPhotoNodeAddressedResponsesMustContainTheNode(t *testing.T) {
 	_, err = client.AttachPhotoFile(t.Context(), assetID, 1, 1, "image", nil)
 	require.NoError(t, err)
 
-	asset.Files[0].Confirmed = store.PhotoConfirmedCaption
+	asset.Files[0].Confirmed = vaultrecord.PhotoConfirmedCaption
 	confirmed, err := client.PhotoAssetForNode(t.Context(), 1)
 	require.NoError(t, err)
-	assert.Equal(t, store.PhotoConfirmedCaption, confirmed.Files[0].Confirmed)
+	assert.Equal(t, vaultrecord.PhotoConfirmedCaption, confirmed.Files[0].Confirmed)
 
 	asset.Files[0].Confirmed = 128
 	_, err = client.PhotoAsset(t.Context(), assetID)

@@ -15,9 +15,7 @@ import (
 func TestWalkKeepsStableSnapshotAcrossMutations(t *testing.T) {
 	t.Parallel()
 	t.Run("subtree mutations before the first page", func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 		original, err := vault.Put(t.Context(), "/scope/original.txt", strings.NewReader("original\n"), PutOptions{})
 		require.NoError(t, err)
 		_, err = vault.Put(t.Context(), "/outside.txt", strings.NewReader("outside\n"), PutOptions{})
@@ -49,9 +47,7 @@ func TestWalkKeepsStableSnapshotAcrossMutations(t *testing.T) {
 	})
 
 	t.Run("root mutations between pages", func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 		alpha, err := vault.Put(t.Context(), "/alpha.txt", strings.NewReader("alpha\n"), PutOptions{})
 		require.NoError(t, err)
@@ -130,9 +126,7 @@ func TestWalkOutlivesCanceledSetupContext(t *testing.T) {
 
 func TestWalkOptionallyIncludesTrashedNodes(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	created, err := vault.Put(t.Context(), "/trashed.txt", strings.NewReader("trashed\n"), PutOptions{})
 	require.NoError(t, err)
 	trashed, err := vault.TrashPath(t.Context(), "/trashed.txt", RevisionOptions{
@@ -152,9 +146,7 @@ func TestWalkOptionallyIncludesTrashedNodes(t *testing.T) {
 
 func TestWalkPageSizeBounds(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	for i := range DefaultWalkPageSize + 1 {
 		_, err := vault.metadata.Mkdir(t.Context(), vault.metadata.RootID(),
 			fmt.Sprintf("node-%04d", i))
@@ -193,9 +185,7 @@ func TestWalkPageSizeBounds(t *testing.T) {
 func TestWalkCloseIsIdempotentAndReleasesVaultLifecycle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 		walker, err := vault.Walk(t.Context(), "/", WalkOptions{PageSize: 1})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, walker.Close()) })
@@ -230,10 +220,8 @@ func TestWalkCloseIsIdempotentAndReleasesVaultLifecycle(t *testing.T) {
 
 func TestWalkCloseReleasesReadTransaction(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
-	_, err = vault.Put(t.Context(), "/before.txt", strings.NewReader("before\n"), PutOptions{})
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
+	_, err := vault.Put(t.Context(), "/before.txt", strings.NewReader("before\n"), PutOptions{})
 	require.NoError(t, err)
 
 	walker, err := vault.Walk(t.Context(), "/", WalkOptions{PageSize: 1})

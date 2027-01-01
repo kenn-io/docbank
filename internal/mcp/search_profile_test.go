@@ -27,9 +27,9 @@ func TestSearchDocumentsProfileCandidates(t *testing.T) {
 		{name: "semantic index before consent failure", mode: "semantic", failure: "processing_consent_required", firstFailure: "stale_index", want: []string{"z-local-text:first:semantic", "z-local-text:second:semantic"}, code: "semantic_unavailable", guidance: "stale_index"},
 		{name: "exhausted auto omits arbitrary profile", mode: "auto", failures: true, want: []string{"z-local-text:first:hybrid", "z-local-text:second:hybrid", "a-captions::lexical"}, actual: "lexical", guidance: "check the daemon log"},
 		{name: "provider failure guidance", mode: "hybrid", profile: "z-local-text", binding: "second", failure: "processing_failed", want: []string{"z-local-text:second:hybrid", "z-local-text:second:lexical"}, wantProfile: "z-local-text", actual: "lexical", guidance: "check the daemon log"},
-		{name: "semantic unavailable guidance", mode: "hybrid", profile: "z-local-text", binding: "second", failure: "semantic_unavailable", want: []string{"z-local-text:second:hybrid", "z-local-text:second:lexical"}, wantProfile: "z-local-text", actual: "lexical", guidance: "configure a text-query embedding binding"},
+		{name: "semantic unavailable guidance", mode: "hybrid", profile: "z-local-text", binding: "second", failure: "semantic_unavailable", want: []string{"z-local-text:second:hybrid", "z-local-text:second:lexical"}, wantProfile: "z-local-text", actual: "lexical", guidance: "Search by meaning isn't ready."},
 		{name: "semantic provider failure guidance", mode: "semantic", profile: "z-local-text", binding: "second", failure: "processing_failed", want: []string{"z-local-text:second:semantic"}, code: "semantic_unavailable", guidance: "check the daemon log"},
-		{name: "semantic exhausted unavailable guidance", mode: "semantic", profile: "z-local-text", binding: "second", failure: "semantic_unavailable", want: []string{"z-local-text:second:semantic"}, code: "semantic_unavailable", guidance: "configure a text-query embedding binding"},
+		{name: "semantic exhausted unavailable guidance", mode: "semantic", profile: "z-local-text", binding: "second", failure: "semantic_unavailable", want: []string{"z-local-text:second:semantic"}, code: "semantic_unavailable", guidance: "Search by meaning isn't ready."},
 		{name: "hybrid captions", mode: "hybrid", profile: "a-captions", want: []string{"a-captions::lexical"}, wantProfile: "a-captions", actual: "lexical", guidance: "z-local-text"},
 		{name: "explicit auto captions", mode: "auto", profile: "a-captions", want: []string{"a-captions::lexical"}, wantProfile: "a-captions", actual: "lexical"},
 		{name: "explicit auto query binding", mode: "auto", profile: "z-local-text", binding: "second", want: []string{"z-local-text:second:lexical"}, wantProfile: "z-local-text", actual: "lexical"},
@@ -172,7 +172,7 @@ func TestSearchDocumentsAvailableProfilesFitErrorBudget(t *testing.T) {
 	}))
 	t.Cleanup(daemon.Close)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, daemon.URL))
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "search_documents", "arguments": map[string]any{"query": "refund", "profile": "default", "filters": map[string]any{}}})))
+	result := callToolResult(t, server, "search_documents", map[string]any{"query": "refund", "profile": "default", "filters": map[string]any{}})
 	require.Equal(t, true, result["isError"])
 	output := objectField(t, result, "structuredContent")
 	require.Equal(t, "processing_profile_unavailable", output["code"])

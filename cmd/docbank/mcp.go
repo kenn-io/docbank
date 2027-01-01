@@ -6,13 +6,13 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	kitlogging "go.kenn.io/kit/logging"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/home"
 	docmcp "go.kenn.io/docbank/internal/mcp"
 )
@@ -50,10 +50,10 @@ whose environment_variable holds the bearer token.`,
 
 func runMCP(cmd *cobra.Command) (retErr error) {
 	if err := config.ValidateAllowedHosts(mcpAllowedHosts); err != nil {
-		return err
+		return usageError(err)
 	}
 	if mcpTransport != "http" && len(mcpAllowedHosts) > 0 {
-		return errors.New("--allowed-host is only valid with --transport http")
+		return usageError(errors.New("--allowed-host is only valid with --transport http"))
 	}
 	if err := validateMCPCommandOptions(mcpTransport, mcpListen); err != nil {
 		return err
@@ -127,25 +127,18 @@ func validateMCPCommandOptions(transport, listen string) error {
 	switch transport {
 	case "stdio":
 		if listen != "" {
-			return errors.New("--listen is only valid with --transport http")
+			return usageError(errors.New("--listen is only valid with --transport http"))
 		}
 		return nil
 	case "http":
 		if listen == "" {
-			return errors.New("--listen is required with --transport http")
+			return usageError(errors.New("--listen is required with --transport http"))
 		}
-		return docmcp.ValidateHTTPListenAddress(listen)
+		return usageError(docmcp.ValidateHTTPListenAddress(listen))
 	default:
-		return errors.New("--transport must be stdio or http")
+		return usageError(errors.New("--transport must be stdio or http"))
 	}
 }
-
-// errMCPHTTPCredentialUnset and errMCPHTTPCredentialUnavailable mark
-// configurations that select no inbound bearer.
-var (
-	errMCPHTTPCredentialUnset       = errors.New("[mcp.http] credential_binding is required for HTTP")
-	errMCPHTTPCredentialUnavailable = errors.New("MCP HTTP credential is unavailable")
-)
 
 // loadMCPHTTPConfig reads MCP HTTP policy and resolves the bearer from its
 // selected named binding, independently of daemon startup policy.
@@ -154,43 +147,11 @@ func loadMCPHTTPConfig(root string) (config.Config, string, error) {
 	if err != nil {
 		return config.Config{}, "", err
 	}
-	token, err := resolveMCPHTTPBearer(cfg)
+	token, err := daemonserver.ResolveMCPHTTPBearer(cfg)
 	if err != nil {
 		return config.Config{}, "", err
 	}
 	return cfg, token, nil
-}
-
-// resolveMCPHTTPBearer reads the bearer named by an already validated config.
-func resolveMCPHTTPBearer(cfg config.Config) (string, error) {
-	variable, err := mcpHTTPCredentialVariable(cfg)
-	if err != nil {
-		return "", err
-	}
-	token, selected, err := config.EnvironmentSecret(variable)
-	if err != nil {
-		return "", err
-	}
-	if !selected {
-		return "", errMCPHTTPCredentialUnavailable
-	}
-	if !docmcp.ValidHTTPBearerToken(token) {
-		return "", errors.New("MCP HTTP credential is invalid")
-	}
-	return token, nil
-}
-
-func mcpHTTPCredentialVariable(cfg config.Config) (string, error) {
-	reference := cfg.MCP.HTTP.CredentialBinding
-	if reference == "" {
-		return "", errMCPHTTPCredentialUnset
-	}
-	name := strings.TrimPrefix(reference, "credential:")
-	binding, ok := cfg.CredentialBindings[name]
-	if !ok {
-		return "", errors.New("MCP HTTP credential binding is not configured")
-	}
-	return binding.EnvironmentVariable, nil
 }
 
 func init() {

@@ -11,6 +11,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 	xdraw "golang.org/x/image/draw"
 )
@@ -18,7 +20,7 @@ import (
 // EvaluatePhotoQuality reads only the verified, oriented grid preview. Verified
 // bytes that cannot be measured are recorded as unavailable; read failures retry.
 func EvaluatePhotoQuality(
-	ctx context.Context, s *store.Store, blobs *blob.Store, target store.PhotoVisualPreviewTarget,
+	ctx context.Context, s *store.Store, blobs *blob.Store, target photostore.PhotoVisualPreviewTarget,
 ) error {
 	fingerprints, err := document.CurrentPhotoQualityFingerprints()
 	if err != nil {
@@ -39,7 +41,7 @@ func EvaluatePhotoQuality(
 	}
 	reports := make([]document.PhotoFaceReport, len(faces))
 	for i, f := range faces {
-		reports[i] = document.PhotoFaceReport{FaceID: f.FaceID, Prominence: f.Box.Width * f.Box.Height, Facing: f.Facing, EyesOpen: f.EyesOpen, Smile: f.Smile}
+		reports[i] = document.PhotoFaceReport{FaceID: f.FaceID, Prominence: f.Box.Area(), Facing: f.Facing, EyesOpen: f.EyesOpen, Smile: f.Smile}
 	}
 	decoded, ok := decodePhotoQualityPreview(body, output)
 	if !ok {
@@ -120,7 +122,7 @@ func measurePhotoQuality(source image.Image) document.PhotoQualitySignals {
 	return s
 }
 
-func measurePhotoFace(source image.Image, face store.PhotoFace, r *document.PhotoFaceReport) {
+func measurePhotoFace(source image.Image, face processingstore.PhotoFace, r *document.PhotoFaceReport) {
 	b := source.Bounds()
 	box := image.Rect(b.Min.X+int(face.Box.X*float64(b.Dx())), b.Min.Y+int(face.Box.Y*float64(b.Dy())), b.Min.X+int((face.Box.X+face.Box.Width)*float64(b.Dx())), b.Min.Y+int((face.Box.Y+face.Box.Height)*float64(b.Dy()))).Intersect(b)
 	if box.Dx() < document.PhotoQualityFaceMinPixels || box.Dy() < document.PhotoQualityFaceMinPixels {

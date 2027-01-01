@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/hostedvault"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"log/slog"
 	"net/http"
@@ -54,7 +54,6 @@ type webSessionState struct {
 	expiresAt    time.Time
 	expires      *time.Timer
 	uploadSecret [sha256.Size]byte
-	upload       *websocket.Conn
 	ctx          context.Context
 	cancel       context.CancelFunc
 }
@@ -154,19 +153,6 @@ func (r *webSessionRegistry) uploadSecret(token string) ([sha256.Size]byte, bool
 	return state.uploadSecret, ok
 }
 
-func (r *webSessionRegistry) bindUpload(token string, conn *websocket.Conn) bool {
-	digest := sha256.Sum256([]byte(token))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	state, ok := r.tokens[digest]
-	if r.closing || !ok || state.upload != nil {
-		return false
-	}
-	state.upload = conn
-	r.tokens[digest] = state
-	return true
-}
-
 func (r *webSessionRegistry) trackUpload(conn *websocket.Conn) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -189,17 +175,6 @@ func (r *webSessionRegistry) releaseTrackedUpload(conn *websocket.Conn) {
 	r.uploadGroup.Done()
 }
 
-func (r *webSessionRegistry) releaseUpload(token string, conn *websocket.Conn) {
-	digest := sha256.Sum256([]byte(token))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	state, ok := r.tokens[digest]
-	if ok && state.upload == conn {
-		state.upload = nil
-		r.tokens[digest] = state
-	}
-}
-
 func (r *webSessionRegistry) revoke(token string) bool {
 	return r.revokeDigest(sha256.Sum256([]byte(token)))
 }
@@ -220,9 +195,6 @@ func (r *webSessionRegistry) revokeDigest(digest [sha256.Size]byte) bool {
 	state.cancel()
 	if state.expires != nil {
 		state.expires.Stop()
-	}
-	if state.upload != nil {
-		_ = state.upload.CloseNow()
 	}
 	if r.onRevoke != nil {
 		defer r.revokeGroup.Done()
@@ -299,7 +271,9 @@ func webSessionRequestAllowed(r *http.Request) bool {
 			return r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
 		case "/api/v1/settings/restart":
 			return r.Method == http.MethodPost
-		case "/api/v1/settings", "/api/v1/backup/schedule":
+		case "/api/v1/backup/schedule":
+			return r.Method == http.MethodGet
+		case "/api/v1/settings":
 			return r.Method == http.MethodGet || r.Method == http.MethodPut
 		case "/api/v1/backup/snapshots":
 			if r.Method == http.MethodPost {
@@ -462,7 +436,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return true
 	}
 	if lane, ok := strings.CutPrefix(path, "/api/v1/jobs/lanes/"); ok {
-		return r.URL.RawQuery == "" && store.ControllableLane(lane) && method == http.MethodPut
+		return r.URL.RawQuery == "" && processingstore.ControllableLane(lane) && method == http.MethodPut
 	}
 	if after, ok := strings.CutPrefix(path, "/api/v1/jobs/"); ok {
 		parts := strings.Split(after, "/")
@@ -507,7 +481,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 	}
 	if method == http.MethodPost && r.URL.RawQuery == "" {
 		switch path {
-		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup",
+		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup", "/api/v1/processing/local/enabled",
 			"/api/v1/processing/faces/plans", "/api/v1/processing/faces/setup",
 			"/api/v1/processing/image-reader/plans", "/api/v1/processing/image-reader/setup",
 			"/api/v1/processing/image-reader/pdf/plans", "/api/v1/processing/image-reader/pdf/setup",
@@ -556,7 +530,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 			}
 		}
 	}
-	if method == http.MethodPost && path == telemetryEventsPath && r.URL.RawQuery == "" {
+	if method == http.MethodPost && (path == telemetryEventsPath || path == promoClaimPath) && r.URL.RawQuery == "" {
 		return true
 	}
 	if method == http.MethodDelete && path == webSessionPath {
@@ -568,7 +542,15 @@ func webSessionRequestAllowed(r *http.Request) bool {
 	if after, ok := strings.CutPrefix(path, webMapTilePath+"/"); ok {
 		return r.URL.RawQuery == "" && len(strings.Split(after, "/")) == 3
 	}
-	if path == "/api/v1/duplicates" {
+	version, isVersion := strings.CutPrefix(path, "/api/v1/versions/")
+	id, isZIP := strings.CutSuffix(version, "/zip-entries")
+	if isVersion && isZIP {
+		parsed, err := uuid.Parse(id)
+		if err != nil || parsed.String() != id {
+			return false
+		}
+	}
+	if path == "/api/v1/duplicates" || (isVersion && isZIP) {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			return false

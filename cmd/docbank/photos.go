@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
@@ -223,7 +223,7 @@ var photoPromoteCmd = &cobra.Command{
 		asset, err := withPhotoHidden(cmd, c, func(cookie string) (api.PhotoAsset, error) {
 			current := func() (*int64, error) {
 				asset, err := c.PhotoAssetForNode(cmd.Context(), node.ID, cookie)
-				if errors.Is(err, store.ErrNotFound) {
+				if errors.Is(err, corestore.ErrNotFound) {
 					return nil, nil //nolint:nilnil // an unowned node has no asset yet, so promotion sends no revision
 				}
 				if err != nil {
@@ -424,7 +424,7 @@ func withPhotoRevision[T any](cmd *cobra.Command, current func() (*int64, error)
 			return zero, err
 		}
 		result, err := write(revision)
-		if attempt == 0 && errors.Is(err, store.ErrStaleRevision) {
+		if attempt == 0 && errors.Is(err, corestore.ErrStaleRevision) {
 			continue
 		}
 		return result, err

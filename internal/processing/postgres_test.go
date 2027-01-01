@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -225,7 +227,7 @@ func checkVectorIndexRebuildAndRestoreRecoverDeletedPostgresVectors(t *testing.T
 	indexer, err := NewIndexWorker(IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "pg-recovery-index",
 		BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		ReadVectorSet: func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
@@ -293,9 +295,9 @@ func TestSearchUnavailableBackendPrecedesConsentPostgres(t *testing.T) {
 	availableService := f.service(t, availableProvider.Descriptor(), availableProvider)
 	for _, mode := range []string{"semantic", "hybrid"} {
 		_, err := availableService.Search(ctx, SearchRequest{
-			Profile: "current", Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{},
+			Profile: "current", Query: "synthetic", Mode: mode, AllLive: &querystore.SearchOptions{},
 		})
-		require.ErrorIs(t, err, store.ErrProcessingConsentRequired,
+		require.ErrorIs(t, err, processingstore.ErrProcessingConsentRequired,
 			"available backend with missing consent must still require consent in %s mode", mode)
 	}
 
@@ -309,18 +311,18 @@ func TestSearchUnavailableBackendPrecedesConsentPostgres(t *testing.T) {
 	fence := SourceFence{VaultUID: pgCatalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}}
 	for _, mode := range []string{"semantic", "hybrid"} {
 		_, err := unavailableService.Search(ctx, SearchRequest{
-			Profile: "current", Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{},
+			Profile: "current", Query: "synthetic", Mode: mode, AllLive: &querystore.SearchOptions{},
 		})
-		require.ErrorIs(t, err, store.ErrVectorIndexBackendUnavailable,
+		require.ErrorIs(t, err, processingstore.ErrVectorIndexBackendUnavailable,
 			"all-live %s search without pgvector must report unavailable backend before asking for consent", mode)
 		_, err = unavailableService.Search(ctx, SearchRequest{
 			Profile: "current", Query: "synthetic", Mode: mode, Fence: fence,
 		})
-		require.ErrorIs(t, err, store.ErrVectorIndexBackendUnavailable,
+		require.ErrorIs(t, err, processingstore.ErrVectorIndexBackendUnavailable,
 			"fenced %s search without pgvector must report unavailable backend before asking for consent", mode)
 	}
 	report, err := unavailableService.Search(ctx, SearchRequest{
-		Profile: "current", Query: "synthetic", Mode: "lexical", AllLive: &store.SearchOptions{},
+		Profile: "current", Query: "synthetic", Mode: "lexical", AllLive: &querystore.SearchOptions{},
 	})
 	require.NoError(t, err, "lexical search must stay independent of pgvector availability")
 	require.Equal(t, "lexical", string(report.ActualMode))
@@ -344,10 +346,13 @@ func TestFaceWorkersPostgres(t *testing.T) {
 		check func(*testing.T, faceEmbeddingFixtureFactory)
 	}{
 		{"FaceEmbeddingBoxesAndNilResults", checkFaceEmbeddingBoxesAndNilResults},
+		{"CaptureVectorIndexSourceRechecksFaces", checkCaptureVectorIndexSourceRechecksFaces},
 		{"FaceEmbeddingCompletionStorageError", checkFaceEmbeddingCompletionStorageError},
 		{"FaceMatchingInputsRejectTrashedPhoto", checkFaceMatchingInputsRejectTrashedPhoto},
+		{"FaceMatchingInputsFenceRepairedPhoto", checkFaceMatchingInputsFenceRepairedPhoto},
 		{"FaceProfileKeepsSourceEligibility", checkFaceProfileKeepsSourceEligibility},
 		{"FaceSuggestionBatchesPublishThenCatchUp", checkFaceSuggestionBatchesPublishThenCatchUp},
+		{"FaceSuggestionLaneCatchesUpAfterMidPassWrite", checkFaceSuggestionLaneCatchesUpAfterMidPassWrite},
 		{"FaceSuggestionsPublishDuringImports", checkFaceSuggestionsPublishDuringImports},
 		{"FaceMissingPreviewDoesNotBlockOtherPhotos", checkFaceMissingPreviewDoesNotBlockOtherPhotos},
 		{"FacePeopleRankingPrecedesPagingAndKeepsNamesakes", checkFacePeopleRankingPrecedesPagingAndKeepsNamesakes},

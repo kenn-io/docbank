@@ -16,6 +16,7 @@ import {
 } from "./generated/docbank.js";
 import { APIError } from "./api-transport.js";
 import { randomUUID } from "./crypto.js";
+import { plural } from "./format.js";
 import { uuidV4Pattern as uuid } from "./query.js";
 import type { HiddenAccess } from "./hiddenAccess.svelte.js";
 
@@ -494,7 +495,6 @@ export class FaceSetup {
 
 export const suggestionTitle = (candidate: FaceCandidate) =>
   candidate.suggested_person_id ? `Is this ${candidate.display_name}?` : "Who is this?";
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 export const suggestionCounts = (faces: readonly FaceSuggestionFace[]) =>
   `${plural(faces.length, "face")} · ${plural(new Set(faces.map((face) => face.preview.asset_id)).size, "photo")}`;
 
@@ -522,6 +522,7 @@ export async function readNamePage(
   options: {
     session: string;
     face?: string;
+    limit?: number;
     signal: AbortSignal;
     run: <T>(request: () => Promise<T>) => Promise<T>;
     failure: (cause: unknown) => string;
@@ -535,7 +536,7 @@ export async function readNamePage(
       return listPeople(
         {
           query: state.query.trim(),
-          limit: 100,
+          limit: options.limit ?? 100,
           recent_first: true,
           ...(options.face && options.face !== "mark" ? { face_id: options.face } : {}),
           ...(state.pendingCursor ? { cursor: state.pendingCursor } : {}),

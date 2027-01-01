@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/version"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -67,6 +68,9 @@ func registerBackupRoutes(api huma.API, d Deps, g *gate) {
 	}) (*initOutput, error) {
 		repoPath, err := backupRepoPath(ctx, d, in.Body.Repo)
 		if err != nil {
+			return nil, err
+		}
+		if err := d.requireBackupFolderOutsideVault(repoPath); err != nil {
 			return nil, err
 		}
 		repo, err := backup.Init(repoPath)
@@ -357,8 +361,12 @@ func openBackupForCapture(ctx context.Context, d Deps, request backupCreateReque
 	if err != nil {
 		return nil, err
 	}
-	if request.ExpectedBackupFolder != nil && filepath.Clean(*request.ExpectedBackupFolder) != filepath.Clean(repo.Root()) {
-		return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+	if request.ExpectedBackupFolder != nil {
+		// Settings show the path as written while its drive is not connected.
+		expected, err := home.AbsolutePath(*request.ExpectedBackupFolder)
+		if err != nil || expected != filepath.Clean(repo.Root()) {
+			return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+		}
 	}
 	return repo, nil
 }
@@ -386,7 +394,7 @@ func createBackupSnapshot(
 	if browserSessionRequest(ctx) && in.ForceUnlock {
 		return BackupSnapshot{}, NewError(http.StatusForbidden, "validation", "force unlock is unavailable in the browser")
 	}
-	return captureBackupSnapshot(ctx, g, func() (*backup.Manifest, error) {
+	snapshot, err := captureBackupSnapshot(ctx, g, func() (*backup.Manifest, error) {
 		return backupapp.Create(ctx, repo, version.Version, d.Store, d.Blobs,
 			backup.CreateOptions{
 				Tag: in.Tag, ZstdLevel: d.Cfg.Backup.ZstdLevel,
@@ -394,6 +402,10 @@ func createBackupSnapshot(
 				Progress: progress,
 			})
 	})
+	if err == nil {
+		snapshot.RepositoryWarning = d.backupFolderWarning(repo.Root())
+	}
+	return snapshot, err
 }
 
 func captureBackupSnapshot(ctx context.Context, g *gate, capture func() (*backup.Manifest, error)) (BackupSnapshot, error) {
@@ -423,6 +435,9 @@ func verifyBackupRepository(
 		return BackupVerifyReport{}, NewError(http.StatusUnprocessableEntity, "validation",
 			"snapshot_id and all are mutually exclusive")
 	}
+	if err := requireBackupSnapshot(repo, in.SnapshotID); err != nil {
+		return BackupVerifyReport{}, err
+	}
 	result, err := backupapp.Verify(ctx, repo, version.Version, backup.VerifyOptions{
 		SnapshotID: in.SnapshotID, All: in.All, Quick: in.Quick, Jobs: in.Jobs,
 		ForceUnlock: in.ForceUnlock, Progress: progress,
@@ -441,6 +456,24 @@ func verifyBackupRepository(
 		})
 	}
 	return report, nil
+}
+
+// requireBackupSnapshot answers not found for a snapshot ID the repository does
+// not hold. Kit reports a missing or malformed ID as an untyped failure.
+func requireBackupSnapshot(repo *backup.Repo, id string) error {
+	if id == "" {
+		return nil // the latest snapshot
+	}
+	entries, err := os.ReadDir(repo.Path("snapshots"))
+	if err != nil {
+		return fromBackupError(err)
+	}
+	if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		return strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())) == id
+	}) {
+		return NewError(http.StatusNotFound, "backup_snapshot_not_found", fmt.Sprintf("backup snapshot %q not found", id))
+	}
+	return nil
 }
 
 func prepareBackupRestore(
@@ -535,6 +568,9 @@ func restoreBackupSnapshot(
 		placement.Bindings = bindings
 		placement.ProtectedFilesystemRoots = protectedFilesystemRoots
 	}
+	if err := requireBackupSnapshot(repo, in.SnapshotID); err != nil {
+		return BackupRestoreReport{}, err
+	}
 	return restoreBackupSnapshotWith(
 		ctx, repo, target, in, coordinator, progress,
 		func(ctx context.Context, repo *backup.Repo, version string, opts backup.RestoreOptions) (
@@ -597,7 +633,7 @@ func restoreBackupSnapshotWith(
 
 func restoreTargetHasPayload(entries []os.DirEntry) bool {
 	for _, entry := range entries {
-		if entry.Name() != "vault.lock" {
+		if !backupapp.IsRestoreLockFile(entry.Name()) {
 			return true
 		}
 	}
@@ -645,7 +681,7 @@ func backupRestoreReport(
 // a not-yet-created suffix. This makes overlap checks meaningful for a new
 // restore target nested beneath a symlinked repository or vault path.
 func canonicalServerPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := home.AbsolutePath(path)
 	if err != nil {
 		return "", err
 	}
@@ -800,7 +836,11 @@ func backupRepoPath(ctx context.Context, d Deps, requested string) (string, erro
 		return "", NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("backup repository %q must be an absolute server path", repo))
 	}
-	return filepath.Clean(repo), nil
+	repo, err := home.AbsolutePath(repo)
+	if err != nil {
+		return "", NewError(http.StatusUnprocessableEntity, "backup_repository", err.Error())
+	}
+	return repo, nil
 }
 
 func backupSnapshot(manifest *backup.Manifest) (BackupSnapshot, error) {

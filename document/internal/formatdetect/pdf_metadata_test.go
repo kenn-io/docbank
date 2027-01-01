@@ -1,9 +1,11 @@
 package formatdetect_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -194,4 +196,59 @@ func TestInspectPDFImageStreams(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDetectLinearizedPDFWithBOM(t *testing.T) {
+	pdf, err := os.ReadFile("../../mistral/testdata/linearized-xref-stream.pdf")
+	require.NoError(t, err)
+	// Keep the xref offsets absolute by trading three padding bytes for the BOM.
+	data := append([]byte("\xef\xbb\xbf"), bytes.Replace(pdf, []byte("endobj\n   "), []byte("endobj\n"), 1)...)
+	require.Len(t, data, len(pdf))
+	_, err = formatdetect.DetectFormat(bytes.NewReader(data), int64(len(data)), "application/pdf")
+	require.NoError(t, err)
+}
+
+func TestDetectPDFLeadingBytes(t *testing.T) {
+	pdf := mediatest.PDFTextPages([]string{"synthetic text"}, false)
+	detect := func(data []byte) error {
+		_, err := formatdetect.DetectFormat(bytes.NewReader(data), int64(len(data)), "application/pdf")
+		return err
+	}
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf", strings.Repeat("x", 1019)} {
+		require.NoError(t, detect(append([]byte(prefix), pdf...)), "prefix length %d", len(prefix))
+	}
+	require.Error(t, detect(append(make([]byte, 1024), pdf...)))
+	// Move the header into the comment, keeping all file offsets intact.
+	copy(pdf, "\xef\xbb\xbf%PDF-1.4\n%")
+	require.NoError(t, detect(pdf))
+}
+
+func TestDetectTextMentioningPDF(t *testing.T) {
+	t.Parallel()
+	for mediaType, content := range map[string]string{
+		"text/markdown":    "# Header\nLook for %PDF-",
+		"text/plain":       "Look for %PDF-",
+		"text/csv":         "format,marker\npdf,%PDF-",
+		"application/json": `{"marker":"%PDF-"}`,
+		"message/rfc822":   "From: ada@example.test\r\nDate: Tue, 2 Jan 2024 03:04:05 GMT\r\n\r\nLook for %PDF-",
+	} {
+		t.Run(mediaType, func(t *testing.T) {
+			got, err := formatdetect.DetectFormat(strings.NewReader(content), int64(len(content)), mediaType)
+			require.NoError(t, err)
+			assert.Equal(t, mediaType, got.MediaType)
+		})
+	}
+}
+
+func TestDetectTarPDF(t *testing.T) {
+	t.Parallel()
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	pdf := mediatest.PDFTextPages([]string{"synthetic text"}, false)
+	require.NoError(t, w.WriteHeader(&tar.Header{Name: "report.pdf", Size: int64(len(pdf))}))
+	_, err := w.Write(pdf)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	_, err = formatdetect.DetectFormat(bytes.NewReader(archive.Bytes()), int64(archive.Len()), "application/pdf")
+	require.Error(t, err)
 }

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"database/sql"
@@ -8,11 +8,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
 
-func checkSecondaryBlobStoreLifecycle(t *testing.T, open func(*testing.T) *Store) {
+func checkSecondaryBlobStoreLifecycle(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -39,86 +43,81 @@ func checkSecondaryBlobStoreLifecycle(t *testing.T, open func(*testing.T) *Store
 	assert.Equal(t, "detached", detached.Lifecycle)
 	require.NoError(t, s.UnregisterBlobStore(t.Context(), secondary.ID))
 	_, err = s.BlobStoreBySelector(t.Context(), secondary.ID)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
-func checkBlobStoreRemovalRejectsActiveDestinationOperation(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreRemovalRejectsActiveDestinationOperation(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
 	secondary, err := s.PrepareSecondaryBlobStore("archive", "filesystem", "archive_nas")
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
-	operation, err := s.CreateStorageOperation(t.Context(), StorageOperationCreate{
-		Kind: "place", StoreReferences: []StorageOperationStoreReference{{
+	operation, err := s.CreateStorageOperation(t.Context(), store.StorageOperationCreate{
+		Kind: "place", StoreReferences: []store.StorageOperationStoreReference{{
 			StoreID: secondary.ID, Role: "destination",
 		}},
-		RequestDigest: fakeHash("91"), RequestJSON: `{}`, PlanJSON: `{}`,
+		RequestDigest: storetest.FakeHash("91"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
-	require.ErrorIs(t, s.DetachBlobStore(t.Context(), secondary.ID), ErrBlobStoreState)
+	require.ErrorIs(t, s.DetachBlobStore(t.Context(), secondary.ID), corestore.ErrBlobStoreState)
 	require.NoError(t, s.FinishStorageOperation(
-		t.Context(), operation.ID, StorageOperationCompleted, `{}`, "",
+		t.Context(), operation.ID, store.StorageOperationCompleted, `{}`, "",
 		time.Now().Add(time.Hour),
 	))
 
-	operation, err = s.CreateStorageOperation(t.Context(), StorageOperationCreate{
-		Kind: "repair", StoreReferences: []StorageOperationStoreReference{{
+	operation, err = s.CreateStorageOperation(t.Context(), store.StorageOperationCreate{
+		Kind: "repair", StoreReferences: []store.StorageOperationStoreReference{{
 			StoreID: secondary.ID, Role: "destination",
 		}},
-		RequestDigest: fakeHash("92"), RequestJSON: `{}`, PlanJSON: `{}`,
+		RequestDigest: storetest.FakeHash("92"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
-		blobStoreLifecycleDetached, secondary.ID,
+	storetest.MustExec(t, s.DB, `UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
+		store.BlobStoreLifecycleDetached, secondary.ID,
 	)
-	require.NoError(t, err)
-	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), ErrBlobStoreState)
+	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), corestore.ErrBlobStoreState)
 	_, err = s.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
 
 	_, err = s.ClaimStorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
-	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), ErrBlobStoreState)
+	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), corestore.ErrBlobStoreState)
 	require.NoError(t, s.FinishStorageOperation(
-		t.Context(), operation.ID, StorageOperationCompleted, `{}`, "",
+		t.Context(), operation.ID, store.StorageOperationCompleted, `{}`, "",
 		time.Now().Add(time.Hour),
 	))
 	require.NoError(t, s.UnregisterBlobStore(t.Context(), secondary.ID))
 }
 
-func checkBlobStoreRemovalRequiresEmptyDetachedSecondary(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreRemovalRequiresEmptyDetachedSecondary(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
 	primary, err := s.PrimaryBlobStore(t.Context())
 	require.NoError(t, err)
-	require.ErrorIs(t, s.DetachBlobStore(t.Context(), primary.ID), ErrBlobStorePrimary)
+	require.ErrorIs(t, s.DetachBlobStore(t.Context(), primary.ID), corestore.ErrBlobStorePrimary)
 
 	secondary, err := s.PrepareSecondaryBlobStore("archive", "filesystem", "archive_nas")
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
-	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), ErrBlobStoreState)
+	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), corestore.ErrBlobStoreState)
 
 	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	_, err = s.db.ExecContext(t.Context(),
-		`INSERT INTO blobs(hash, size, created_at) VALUES($1, 1, $2)`,
-		hash, nowRFC3339(),
+	storetest.MustExec(t, s.DB, `INSERT INTO blobs(hash, size, created_at) VALUES($1, 1, $2)`,
+		hash, corestore.NowRFC3339(),
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
 		) VALUES($1, $2, $3, 'loose', 'raw', 1, 1)`,
 		hash,
 		secondary.ID, "30000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
-	require.ErrorIs(t, s.DetachBlobStore(t.Context(), secondary.ID), ErrBlobStoreNotEmpty)
+	require.ErrorIs(t, s.DetachBlobStore(t.Context(), secondary.ID), corestore.ErrBlobStoreNotEmpty)
 }
 
-func checkBlobStoreDetachRequiresCompletedPhysicalCleanup(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreDetachRequiresCompletedPhysicalCleanup(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -128,26 +127,25 @@ func checkBlobStoreDetachRequiresCompletedPhysicalCleanup(t *testing.T, open fun
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
 	operation, err := s.CreateStorageOperation(
-		t.Context(), StorageOperationCreate{
-			Kind: "place", RequestDigest: fakeHash("91"),
+		t.Context(), store.StorageOperationCreate{
+			Kind: "place", RequestDigest: storetest.FakeHash("91"),
 			RequestJSON: `{}`, PlanJSON: `{}`,
 		},
 	)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO storage_operation_cleanup(
 			operation_id,store_id,loose_hash,loose_encoding,pack_id
 		) VALUES($1,$2,$3,$4,'')`,
-		operation.ID, secondary.ID, fakeHash("92"), packstore.LooseEncodingRaw,
+		operation.ID, secondary.ID, storetest.FakeHash("92"), packstore.LooseEncodingRaw,
 	)
-	require.NoError(t, err)
 
 	require.ErrorIs(
-		t, s.DetachBlobStore(t.Context(), secondary.ID), ErrBlobStoreNotEmpty,
+		t, s.DetachBlobStore(t.Context(), secondary.ID), corestore.ErrBlobStoreNotEmpty,
 	)
 }
 
-func checkEvacuationCleanupIncludesPackAfterMappingsAreRevoked(t *testing.T, open func(*testing.T) *Store) {
+func checkEvacuationCleanupIncludesPackAfterMappingsAreRevoked(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -156,25 +154,24 @@ func checkEvacuationCleanupIncludesPackAfterMappingsAreRevoked(t *testing.T, ope
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
-	_, err = s.db.ExecContext(t.Context(), `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_packs(
 			store_id,pack_id,entry_count,stored_bytes,created_at
 		) VALUES($1,$2,1,100,$3)`,
-		secondary.ID, "pack-after-mapping-revocation", nowRFC3339(),
+		secondary.ID, "pack-after-mapping-revocation", corestore.NowRFC3339(),
 	)
-	require.NoError(t, err)
-	tx, err := s.db.BeginTx(t.Context(), nil)
+	tx, err := s.DB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback()) }()
 
-	refs, err := blobStoreObjectRefsTx(t.Context(), tx, secondary.ID)
+	refs, err := store.BlobStoreObjectRefsTx(t.Context(), tx, secondary.ID)
 	require.NoError(t, err)
 	require.Equal(t, []packstore.ObjectRef{{
 		PackID: "pack-after-mapping-revocation",
 	}}, refs)
 }
 
-func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -190,19 +187,16 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, empty))
 
-	sharedHash := fakeHash("31")
-	soleHash := fakeHash("32")
-	_, err = s.CreateFile(ctx, s.RootID(), "shared.txt", sharedHash, 7, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "sole.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	sharedHash := storetest.FakeHash("31")
+	soleHash := storetest.FakeHash("32")
+	storetest.MustFile(t, s, s.RootID(), "shared.txt", sharedHash, 7, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "sole.txt", soleHash, 9, "text/plain")
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',7,1)`,
 		sharedHash, secondary.ID, "31000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
 
 	inventory, err := s.BlobStoreInventory(ctx)
 	require.NoError(t, err)
@@ -211,32 +205,25 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 	assert.Zero(t, inventory[secondary.ID].SoleAuthorityObjects)
 	assert.Zero(t, inventory[secondary.ID].AffectedDocuments)
 	assert.Contains(t, inventory, empty.ID)
-	assert.Equal(t, BlobStoreStats{}, inventory[empty.ID])
+	assert.Equal(t, store.BlobStoreStats{}, inventory[empty.ID])
 
 	// Shared content counts once in storage totals but once per live current
 	// document in the impact count. Historical and trashed references do not.
-	_, err = s.CreateFile(ctx, s.RootID(), "duplicate.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	historical, err := s.CreateFile(ctx, s.RootID(), "historical.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, historical.ID, historical.Revision, sharedHash, 7, "text/plain")
-	require.NoError(t, err)
-	trashed, err := s.CreateFile(ctx, s.RootID(), "trashed.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
-	require.NoError(t, err)
+	storetest.MustFile(t, s, s.RootID(), "duplicate.txt", soleHash, 9, "text/plain")
+	historical := storetest.MustFile(t, s, s.RootID(), "historical.txt", soleHash, 9, "text/plain")
+	storetest.MustReplace(t, s, historical.ID, historical.Revision, sharedHash, 7, "text/plain")
+	trashed := storetest.MustFile(t, s, s.RootID(), "trashed.txt", soleHash, 9, "text/plain")
+	storetest.MustTrash(t, s, trashed.ID, trashed.Revision)
 
-	remoteHash := fakeHash("33")
-	_, err = s.CreateFile(ctx, s.RootID(), "remote.txt", remoteHash, 11, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	remoteHash := storetest.FakeHash("33")
+	storetest.MustFile(t, s, s.RootID(), "remote.txt", remoteHash, 11, "text/plain")
+	storetest.MustExec(t, s.DB, `
 		UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, secondary.ID, remoteHash)
-	require.NoError(t, err)
 
 	hash, err := packstore.ParseHash(soleHash)
 	require.NoError(t, err)
 	packID := pack.NewPackID()
-	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
+	require.NoError(t, store.NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
 		PackID: packID, EntryCount: 1, StoredBytes: 10,
 		CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}, []packstore.Adoption{{Entry: packstore.IndexEntry{
@@ -246,7 +233,7 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 
 	inventory, err = s.BlobStoreInventory(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]BlobStoreStats{
+	assert.Equal(t, map[string]store.BlobStoreStats{
 		primary.ID: {
 			AuthoritativeObjects: 2, LogicalBytes: 16, StoredBytes: 11,
 			PackCount: 1, DeadPackedBytes: 6, SoleAuthorityObjects: 1, AffectedDocuments: 2,
@@ -259,16 +246,14 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 	}, inventory)
 
 	// Revoking a replica makes both current documents using it depend on primary.
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, sharedHash, secondary.ID)
-	require.NoError(t, err)
+	storetest.MustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, sharedHash, secondary.ID)
 	inventory, err = s.BlobStoreInventory(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), inventory[primary.ID].SoleAuthorityObjects)
 	assert.Equal(t, int64(4), inventory[primary.ID].AffectedDocuments)
 }
 
-func checkBlobStoreUnreadableObjectsAccountsForUnavailableReplicaSet(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreUnreadableObjectsAccountsForUnavailableReplicaSet(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -285,39 +270,28 @@ func checkBlobStoreUnreadableObjectsAccountsForUnavailableReplicaSet(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, empty))
 
-	hash := fakeHash("41")
-	_, err = s.CreateFile(ctx, s.RootID(), "remote.txt", hash, 7, "text/plain")
-	require.NoError(t, err)
+	hash := storetest.FakeHash("41")
+	storetest.MustFile(t, s, s.RootID(), "remote.txt", hash, 7, "text/plain")
 	for index, storeID := range []string{first.ID, second.ID} {
-		_, err = s.db.ExecContext(ctx, `
+		storetest.MustExec(t, s.DB, `
 			INSERT INTO blob_locations(
 				blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 			) VALUES($1,$2,$3,'loose','raw',7,1)`,
 			hash, storeID, fmt.Sprintf("41000000-0000-4000-8000-%012d", index+1),
 		)
-		require.NoError(t, err)
 	}
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, hash, primary.ID)
-	require.NoError(t, err)
+	storetest.MustExec(t, s.DB, `DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, hash, primary.ID)
 
-	_, err = s.CreateFile(ctx, s.RootID(), "local.txt", fakeHash("42"), 11, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "duplicate.txt", fakeHash("42"), 11, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "shared.txt", fakeHash("43"), 13, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	storetest.MustFile(t, s, s.RootID(), "local.txt", storetest.FakeHash("42"), 11, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "duplicate.txt", storetest.FakeHash("42"), 11, "text/plain")
+	storetest.MustFile(t, s, s.RootID(), "shared.txt", storetest.FakeHash("43"), 13, "text/plain")
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations
 		SELECT blob_hash, $1, generation, kind, encoding, stored_size, pack_eligible
 		FROM blob_locations WHERE blob_hash=$2 AND store_id=$3`,
-		first.ID, fakeHash("43"), primary.ID)
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "secondary.txt", fakeHash("44"), 17, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, second.ID, fakeHash("44"))
-	require.NoError(t, err)
+		first.ID, storetest.FakeHash("43"), primary.ID)
+	storetest.MustFile(t, s, s.RootID(), "secondary.txt", storetest.FakeHash("44"), 17, "text/plain")
+	storetest.MustExec(t, s.DB, `UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, second.ID, storetest.FakeHash("44"))
 
 	for _, tc := range []struct {
 		name   string
@@ -347,7 +321,7 @@ func checkBlobStoreUnreadableObjectsAccountsForUnavailableReplicaSet(t *testing.
 	}
 }
 
-func checkBlobStoreRegistrationRejectsConflicts(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreRegistrationRejectsConflicts(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -355,7 +329,7 @@ func checkBlobStoreRegistrationRejectsConflicts(t *testing.T, open func(*testing
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(t.Context(), first))
 
-	for _, candidate := range []BlobStore{
+	for _, candidate := range []corestore.BlobStore{
 		{
 			ID: first.ID, Name: "other", Kind: "filesystem", Role: "secondary",
 			Lifecycle: "active", Binding: "other", OwnershipEpoch: first.OwnershipEpoch,
@@ -369,11 +343,11 @@ func checkBlobStoreRegistrationRejectsConflicts(t *testing.T, open func(*testing
 			CreatedAt:      first.CreatedAt,
 		},
 	} {
-		require.ErrorIs(t, s.RegisterBlobStore(t.Context(), candidate), ErrExists)
+		require.ErrorIs(t, s.RegisterBlobStore(t.Context(), candidate), corestore.ErrExists)
 	}
 }
 
-func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -385,10 +359,10 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	require.ErrorIs(t, s.BeginBlobStoreEvacuation(ctx, primary.ID), ErrBlobStorePrimary)
+	require.ErrorIs(t, s.BeginBlobStoreEvacuation(ctx, primary.ID), corestore.ErrBlobStorePrimary)
 	require.NoError(t, s.BeginBlobStoreEvacuation(ctx, secondary.ID))
-	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, RequestDigest: fakeHash("e9"),
+	operation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: processingstore.StorageOperationKindEvacuate, RequestDigest: storetest.FakeHash("e9"),
 		SourceStoreID: secondary.ID,
 		RequestJSON:   `{"version":1}`, PlanJSON: `{"hashes":[]}`, TotalObjects: 1,
 	})
@@ -400,47 +374,41 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	require.NoError(t, err)
 	assert.Equal(t, "draining", draining.Lifecycle)
 
-	hash := fakeHash("d8")
-	_, err = s.db.ExecContext(t.Context(),
-		`INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`,
-		hash, nowRFC3339(),
+	hash := storetest.FakeHash("d8")
+	storetest.MustExec(t, s.DB, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`,
+		hash, corestore.NowRFC3339(),
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',4,1)`,
 		hash, secondary.ID, "40000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
 
 	_, err = s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,
 	)
-	require.ErrorIs(t, err, ErrBlobStoreNotEmpty)
+	require.ErrorIs(t, err, corestore.ErrBlobStoreNotEmpty)
 
-	_, err = s.db.ExecContext(t.Context(), `
+	storetest.MustExec(t, s.DB, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',4,1)`,
 		hash, primary.ID, "40000000-0000-4000-8000-000000000002",
 	)
-	require.NoError(t, err)
 
 	require.NoError(t, s.RequestStorageOperationCancel(ctx, operation.ID))
 	_, err = s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,
 	)
-	require.ErrorIs(t, err, ErrStorageOperationCancelled)
+	require.ErrorIs(t, err, store.ErrStorageOperationCancelled)
 	remaining, err := s.ResolveBlobLocations(ctx, packstore.Hash(hash))
 	require.NoError(t, err)
 	require.Len(t, remaining.Candidates, 2)
 
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE storage_operations SET cancel_requested=0 WHERE operation_id=$1`,
+	storetest.MustExec(t, s.DB, `UPDATE storage_operations SET cancel_requested=0 WHERE operation_id=$1`,
 		operation.ID,
 	)
-	require.NoError(t, err)
 	finalized, err := s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,
 	)
@@ -453,24 +421,24 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	require.NoError(t, err)
 	require.Len(t, cleanups, 1)
 	err = s.RequestStorageOperationCancel(ctx, operation.ID)
-	require.ErrorIs(t, err, ErrStorageOperationTerminal)
+	require.ErrorIs(t, err, corestore.ErrStorageOperationTerminal)
 
 	draining, err = s.BlobStoreBySelector(ctx, secondary.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "draining", draining.Lifecycle)
 	require.NoError(t, s.CompleteStorageOperationCleanup(ctx, operation.ID, cleanups[0]))
 
-	otherOperation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: "place", RequestDigest: fakeHash("ec"),
+	otherOperation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: "place", RequestDigest: storetest.FakeHash("ec"),
 		RequestJSON: `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 	})
 	require.NoError(t, err)
 	otherRef := packstore.ObjectRef{
-		LooseHash:     packstore.Hash(fakeHash("ed")),
+		LooseHash:     packstore.Hash(storetest.FakeHash("ed")),
 		LooseEncoding: packstore.LooseEncodingRaw,
 	}
-	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return recordStorageOperationCleanupTx(
+	require.NoError(t, s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+		return store.RecordStorageOperationCleanupTx(
 			ctx, tx, otherOperation.ID, secondary.ID, []packstore.ObjectRef{otherRef},
 		)
 	}))
@@ -484,11 +452,11 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	assert.Empty(t, otherCleanups)
 	evacuationCleanups, err := s.StorageOperationCleanups(ctx, operation.ID)
 	require.NoError(t, err)
-	require.Equal(t, []StorageOperationCleanup{{
+	require.Equal(t, []store.StorageOperationCleanup{{
 		StoreID: secondary.ID, Ref: otherRef,
 	}}, evacuationCleanups)
 	require.NoError(t, s.CompleteStorageOperationCleanup(
-		ctx, operation.ID, StorageOperationCleanup{
+		ctx, operation.ID, store.StorageOperationCleanup{
 			StoreID: secondary.ID, Ref: otherRef,
 		},
 	))
@@ -503,7 +471,7 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	assert.Equal(t, "detached", detached.Lifecycle)
 }
 
-func checkBlobStoreEvacuationBeginRejectsActiveDestinationOperation(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreEvacuationBeginRejectsActiveDestinationOperation(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -515,33 +483,33 @@ func checkBlobStoreEvacuationBeginRejectsActiveDestinationOperation(t *testing.T
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: "repair", StoreReferences: []StorageOperationStoreReference{
+	operation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: "repair", StoreReferences: []store.StorageOperationStoreReference{
 			{StoreID: primary.ID, Role: "source"},
 			{StoreID: secondary.ID, Role: "destination"},
 		},
-		RequestDigest: fakeHash("ee"), RequestJSON: `{}`, PlanJSON: `{}`,
+		RequestDigest: storetest.FakeHash("ee"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
 
 	require.ErrorIs(
-		t, s.BeginBlobStoreEvacuation(ctx, secondary.ID), ErrBlobStoreState,
+		t, s.BeginBlobStoreEvacuation(ctx, secondary.ID), corestore.ErrBlobStoreState,
 	)
 	active, err := s.BlobStoreBySelector(ctx, secondary.ID)
 	require.NoError(t, err)
-	assert.Equal(t, blobStoreLifecycleActive, active.Lifecycle)
+	assert.Equal(t, corestore.BlobStoreLifecycleActive, active.Lifecycle)
 
 	require.NoError(t, s.FinishStorageOperation(
-		ctx, operation.ID, StorageOperationCompleted, `{}`, "",
+		ctx, operation.ID, store.StorageOperationCompleted, `{}`, "",
 		time.Now().Add(time.Hour),
 	))
 	require.NoError(t, s.BeginBlobStoreEvacuation(ctx, secondary.ID))
 	draining, err := s.BlobStoreBySelector(ctx, secondary.ID)
 	require.NoError(t, err)
-	assert.Equal(t, blobStoreLifecycleDraining, draining.Lifecycle)
+	assert.Equal(t, corestore.BlobStoreLifecycleDraining, draining.Lifecycle)
 }
 
-func checkBlobStoreEvacuationFinalizationRejectsActiveSourceOperation(t *testing.T, open func(*testing.T) *Store) {
+func checkBlobStoreEvacuationFinalizationRejectsActiveSourceOperation(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -554,22 +522,22 @@ func checkBlobStoreEvacuationFinalizationRejectsActiveSourceOperation(t *testing
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
 	require.NoError(t, s.BeginBlobStoreEvacuation(ctx, secondary.ID))
-	evacuation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, SourceStoreID: secondary.ID,
-		StoreReferences: []StorageOperationStoreReference{{
+	evacuation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: processingstore.StorageOperationKindEvacuate, SourceStoreID: secondary.ID,
+		StoreReferences: []store.StorageOperationStoreReference{{
 			StoreID: primary.ID, Role: "destination",
 		}},
-		RequestDigest: fakeHash("ef"), RequestJSON: `{}`, PlanJSON: `{}`,
+		RequestDigest: storetest.FakeHash("ef"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
 	_, err = s.ClaimStorageOperation(ctx, evacuation.ID)
 	require.NoError(t, err)
-	other, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: "repair", StoreReferences: []StorageOperationStoreReference{
+	other, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: "repair", StoreReferences: []store.StorageOperationStoreReference{
 			{StoreID: secondary.ID, Role: "source"},
 			{StoreID: primary.ID, Role: "destination"},
 		},
-		RequestDigest: fakeHash("f0"), RequestJSON: `{}`, PlanJSON: `{}`,
+		RequestDigest: storetest.FakeHash("f0"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
 	_, err = s.ClaimStorageOperation(ctx, other.ID)
@@ -578,13 +546,13 @@ func checkBlobStoreEvacuationFinalizationRejectsActiveSourceOperation(t *testing
 	_, err = s.FinalizeBlobStoreEvacuation(
 		ctx, evacuation.ID, secondary.ID, primary.ID,
 	)
-	require.ErrorIs(t, err, ErrBlobStoreState)
+	require.ErrorIs(t, err, corestore.ErrBlobStoreState)
 	draining, err := s.BlobStoreBySelector(ctx, secondary.ID)
 	require.NoError(t, err)
-	assert.Equal(t, blobStoreLifecycleDraining, draining.Lifecycle)
+	assert.Equal(t, corestore.BlobStoreLifecycleDraining, draining.Lifecycle)
 
 	require.NoError(t, s.FinishStorageOperation(
-		ctx, other.ID, StorageOperationCompleted, `{}`, "",
+		ctx, other.ID, store.StorageOperationCompleted, `{}`, "",
 		time.Now().Add(time.Hour),
 	))
 	finalized, err := s.FinalizeBlobStoreEvacuation(
@@ -594,7 +562,7 @@ func checkBlobStoreEvacuationFinalizationRejectsActiveSourceOperation(t *testing
 	assert.True(t, finalized.Detached)
 }
 
-func checkEmptyBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.T, open func(*testing.T) *Store) {
+func checkEmptyBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -607,8 +575,8 @@ func checkEmptyBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.T, 
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
 	require.NoError(t, s.BeginBlobStoreEvacuation(ctx, secondary.ID))
-	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, RequestDigest: fakeHash("ea"),
+	operation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: processingstore.StorageOperationKindEvacuate, RequestDigest: storetest.FakeHash("ea"),
 		SourceStoreID: secondary.ID,
 		RequestJSON:   `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 	})
@@ -622,10 +590,10 @@ func checkEmptyBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.T, 
 	require.NoError(t, err)
 	assert.True(t, finalized.Detached)
 	err = s.RequestStorageOperationCancel(ctx, operation.ID)
-	require.ErrorIs(t, err, ErrStorageOperationTerminal)
+	require.ErrorIs(t, err, corestore.ErrStorageOperationTerminal)
 }
 
-func checkDetachedBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.T, open func(*testing.T) *Store) {
+func checkDetachedBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -637,19 +605,17 @@ func checkDetachedBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	operation, err := s.CreateStorageOperation(ctx, StorageOperationCreate{
-		Kind: storageOperationKindEvacuate, RequestDigest: fakeHash("eb"),
+	operation, err := s.CreateStorageOperation(ctx, store.StorageOperationCreate{
+		Kind: processingstore.StorageOperationKindEvacuate, RequestDigest: storetest.FakeHash("eb"),
 		SourceStoreID: secondary.ID,
 		RequestJSON:   `{"version":1}`, PlanJSON: `{"hashes":[]}`,
 	})
 	require.NoError(t, err)
 	_, err = s.ClaimStorageOperation(ctx, operation.ID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
-		blobStoreLifecycleDetached, secondary.ID,
+	storetest.MustExec(t, s.DB, `UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
+		store.BlobStoreLifecycleDetached, secondary.ID,
 	)
-	require.NoError(t, err)
 
 	finalized, err := s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,
@@ -657,5 +623,5 @@ func checkDetachedBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.
 	require.NoError(t, err)
 	assert.True(t, finalized.Detached)
 	err = s.RequestStorageOperationCancel(ctx, operation.ID)
-	require.ErrorIs(t, err, ErrStorageOperationTerminal)
+	require.ErrorIs(t, err, corestore.ErrStorageOperationTerminal)
 }

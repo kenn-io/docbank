@@ -30,6 +30,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/formatdetect"
+	"go.kenn.io/docbank/document/internal/mhtmlparse"
 )
 
 const (
@@ -61,14 +62,21 @@ const (
 	CapabilityReasonExternalReference   CapabilityReason = "external_reference"
 	CapabilityReasonSemanticUnits       CapabilityReason = "semantic_units_exceeded"
 	CapabilityReasonVisualBounds        CapabilityReason = "visual_bounds_exceeded"
+	// CapabilityReasonOfficeExternalReference requires a decision for this run.
+	CapabilityReasonOfficeExternalReference CapabilityReason = "office_external_reference"
 	// CapabilityReasonEmptySource marks a zero-byte source. InspectCapability
 	// rejects such a policy outright; callers report this reason instead.
 	CapabilityReasonEmptySource CapabilityReason = "empty_source"
+	// CapabilityReasonNoReadableText marks nonempty text that yields no rendition.
+	CapabilityReasonNoReadableText CapabilityReason = "no_readable_text"
 )
 
 // InspectionPolicy binds finite preflight limits and downstream authority to
 // one exact source. Every supported family must have an enforceable bound.
 type InspectionPolicy struct {
+	// AllowOfficeExternalReferences permits external Office relationships for this source.
+	AllowOfficeExternalReferences bool `json:"allow_office_external_references,omitzero"`
+
 	PDFTextOnly       bool     `json:"pdf_text_only,omitzero"`
 	PDFImageStreams   bool     `json:"pdf_image_streams,omitzero"`
 	PDFPasswords      []string `json:"-"`
@@ -170,6 +178,10 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	if err := validateInspectionPolicy(policy); err != nil {
 		return CapabilityRecord{}, err
 	}
+	// Only seal approval when inspection actually requires it. A worker
+	// inspecting an ordinary file must reproduce the same checksum without it.
+	allowOfficeReferences := policy.AllowOfficeExternalReferences
+	policy.AllowOfficeExternalReferences = false
 	baseType, _, _ := mime.ParseMediaType(policy.DeclaredMediaType)
 	ext := strings.ToLower(filepath.Ext(policy.Filename))
 	if quickTimeAudioCandidate(policy, baseType, ext) || streamingAudio(baseType, ext) || policy.VideoAudioTrack && baseType == "video/mp4" && ext == ".mp4" {
@@ -195,11 +207,21 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	}
 
 	record := CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnsupported}
+	textFamily := isTextFamily(ext, baseType)
 	switch {
-	case isTextFamily(ext, baseType):
+	case baseType == mhtmlparse.MediaType:
+		record = inspectMHTML(ctx, data, policy)
+		if record.Eligible && !IsMHTMLFilename(policy.Filename) {
+			record.Eligible, record.Reason = false, CapabilityReasonMalformed
+		}
+	case textFamily:
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
 		record = inspectZIP(data, ext, baseType, policy)
+		if record.Reason == CapabilityReasonOfficeExternalReference && allowOfficeReferences {
+			policy.AllowOfficeExternalReferences = true
+			record.Eligible, record.Reason = true, CapabilityReasonEligible
+		}
 	case strings.HasPrefix(baseType, "image/") || strings.HasPrefix(baseType, "video/"):
 		record = inspectVisualCapability(data, baseType, policy)
 	case baseType == "application/pdf" || ext == ".pdf":
@@ -212,7 +234,7 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 		record = CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnboundedFamily,
 			MediaFamily: "document", MediaType: baseType, Format: strings.TrimPrefix(ext, ".")}
 	}
-	if record.Eligible && requiresDocumentFormatDetection(record.MediaFamily) {
+	if (record.Eligible || record.Reason == CapabilityReasonOfficeExternalReference) && baseType != mhtmlparse.MediaType && requiresDocumentFormatDetection(record.MediaFamily) {
 		detected, detectErr := formatdetect.DetectFormat(
 			bytes.NewReader(data), int64(len(data)), baseType)
 		if detectErr != nil || !filenameAllowsFormat(ext, detected.ID) {
@@ -222,6 +244,9 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 			record.MediaFamily = detected.Family
 			record.MediaType = detected.MediaType
 			record.Format = detected.ID
+			if textFamily && !document.HasReadableText(data, record.Format == "markdown") {
+				record.Eligible, record.Reason = false, CapabilityReasonNoReadableText
+			}
 		}
 	}
 	if record.Eligible && (record.MediaFamily == string(KindImage) ||
@@ -379,13 +404,55 @@ func validateInspectionPolicy(policy InspectionPolicy) error {
 			return errors.New("media: every finite inspection limit must be positive")
 		}
 	}
-	if policy.MaxNestingDepth != 1 {
+	if baseType != mhtmlparse.MediaType && policy.MaxNestingDepth != 1 {
 		return errors.New("media: the registered container inspector requires max nesting depth one")
 	}
 	if policy.MaxDurationMS < 0 || policy.MaxFrames < 0 || policy.MaxPixels < 0 || policy.MaxRecords < 0 {
 		return errors.New("media: optional inspection limits must not be negative")
 	}
 	return nil
+}
+
+// MHTMLMaxDepth bounds MIME nesting independently of other container formats.
+const MHTMLMaxDepth = mhtmlparse.MaxDepth
+
+func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
+	record := CapabilityRecord{MediaFamily: "text", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
+	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
+		MaxDepth: policy.MaxNestingDepth, MaxPageBytes: min(policy.MaxEntryBytes, policy.MaxExpandedBytes),
+	})
+	record.Measurements = CapabilityMeasurements{
+		CompressedBytes: int64(len(data)), ExpandedBytes: archive.PageBytes,
+		Entries: archive.Parts, MaxEntryBytes: archive.PageBytes, NestingDepth: archive.Depth,
+	}
+	switch {
+	case errors.Is(err, mhtmlparse.ErrNotArchive):
+		record.Reason = CapabilityReasonUnsupported
+	case archive.Parts > policy.MaxEntries:
+		record.Reason = CapabilityReasonEntryCount
+	case errors.Is(err, mhtmlparse.ErrDepth):
+		record.Reason = CapabilityReasonNestedContainer
+	case errors.Is(err, mhtmlparse.ErrPageBytes):
+		record.Reason = CapabilityReasonEntryBytes
+	case err != nil:
+		record.Reason = CapabilityReasonMalformed
+	default:
+		text, err := document.RenditionMarkdownFromHTML(ctx, archive.HTML, archive.XHTML, int(min(policy.MaxCharacters, math.MaxInt)))
+		record.Measurements.Characters = int64(utf8.RuneCountInString(text))
+		record.Measurements.TextLines = int64(strings.Count(text, "\n"))
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			record.Measurements.TextLines++
+		}
+		switch {
+		case errors.Is(err, document.ErrRenditionXHTMLBudget), record.Measurements.TextLines > policy.MaxTextLines:
+			record.Reason = CapabilityReasonSemanticUnits
+		case err != nil || text == "":
+			record.Reason = CapabilityReasonMalformed
+		default:
+			record.Eligible, record.Reason = true, CapabilityReasonEligible
+		}
+	}
+	return record
 }
 
 func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) CapabilityRecord {
@@ -425,7 +492,7 @@ func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) Ca
 		record.Measurements.Records = 1
 	}
 	if mediaType == "application/xml" {
-		external, err := inspectXML(data, &record.Measurements, xmlMeasureNone, "")
+		external, err := inspectXML(bytes.TrimPrefix(data, []byte("\ufeff")), &record.Measurements, xmlMeasureNone, "", nil)
 		if err != nil {
 			record.Reason = CapabilityReasonMalformed
 			return record
@@ -448,11 +515,13 @@ func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) Ca
 func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) CapabilityRecord {
 	record := CapabilityRecord{MediaType: mediaType, Format: strings.TrimPrefix(ext, ".")}
 	switch ext {
-	case ".pptx":
+	case ".docx", ".odt":
+		record.MediaFamily = "word"
+	case ".pptx", ".odp":
 		record.MediaFamily = "presentation"
 	case ".xlsx", ".ods":
 		record.MediaFamily = "spreadsheet"
-	case ".epub":
+	case extensionEPUB:
 		record.MediaFamily = "ebook"
 	default:
 		record.Reason = CapabilityReasonUnboundedFamily
@@ -470,16 +539,21 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		return record
 	}
 	var archiveNames map[string]bool
-	if ext == ".epub" {
+	if ext == extensionEPUB || isODFExtension(ext) {
+		policy.MaxNestingDepth = 0
 		archiveNames = make(map[string]bool, len(zr.File))
 	}
 	if reason := boundZIPEntries(zr.File, policy, archiveNames, &record.Measurements); reason != "" {
 		record.Reason = reason
 		return record
 	}
+	if isODFExtension(ext) && !archiveNames["content.xml"] {
+		record.Reason = CapabilityReasonMalformed
+		return record
+	}
 	var epubPackages map[string]bool
 	var declaredTypes contentDeclarations
-	if ext == ".epub" {
+	if ext == extensionEPUB {
 		var err error
 		epubPackages, declaredTypes, err = epubPackageManifest(zr.File, policy.MaxEntryBytes)
 		if err != nil {
@@ -495,8 +569,11 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		ext: ext, epubPackages: epubPackages,
 		declaredTypes: declaredTypes, archiveNames: archiveNames,
 	}
+	if ext == ".pptx" || ext == ".xlsx" || ext == ".docx" {
+		container.links = make(officeLinks)
+	}
 	for _, file := range zr.File {
-		reason := container.inspectEntry(file, policy.MaxEntryBytes, &record.Measurements)
+		reason := container.inspectEntry(file, policy, &record.Measurements)
 		if reason == "" {
 			continue
 		}
@@ -506,11 +583,16 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		record.Reason = reason
 		return record
 	}
-	if record.Measurements.Slides > policy.MaxSlides ||
+	if record.Measurements.Characters > policy.MaxCharacters || record.Measurements.TextLines > policy.MaxTextLines ||
+		record.Measurements.Slides > policy.MaxSlides ||
 		record.Measurements.Sheets > policy.MaxSheets || record.Measurements.Cells > policy.MaxCells ||
 		record.Measurements.SpineItems > policy.MaxSpineItems ||
 		record.Measurements.Resources > policy.MaxResources {
 		record.Reason = CapabilityReasonSemanticUnits
+		return record
+	}
+	if container.odfReview || container.links.needsReview() {
+		record.Reason = CapabilityReasonOfficeExternalReference
 		return record
 	}
 	record.Eligible, record.Reason = true, CapabilityReasonEligible
@@ -522,7 +604,9 @@ type xmlMeasurement uint8
 const (
 	xmlMeasureNone xmlMeasurement = iota
 	xmlMeasureOOXMLSheet
+	xmlMeasureWord
 	xmlMeasureODSSheet
+	xmlMeasureODPSlides
 	xmlMeasureEPUBPackage
 )
 
@@ -560,7 +644,7 @@ func boundZIPEntries(
 			return CapabilityReasonExpandedBytes
 		}
 		measurements.ExpandedBytes += size
-		if looksNestedContainer(file.Name) {
+		if looksNestedContainer(file.Name) && !embeddedOfficeFile(file.Name, policy) {
 			measurements.NestingDepth = 2
 			return CapabilityReasonNestedContainer
 		}
@@ -571,6 +655,8 @@ func boundZIPEntries(
 // zipContainer is what one entry needs to know about the container holding it:
 // which format it is, and what that format declares about its parts.
 type zipContainer struct {
+	odfReview     bool
+	links         officeLinks
 	ext           string
 	epubPackages  map[string]bool
 	declaredTypes contentDeclarations
@@ -580,20 +666,24 @@ type zipContainer struct {
 // inspectEntry scans one entry for references that leave the document and
 // counts it toward its semantic limit. It returns the reason the entry
 // disqualifies the container, or an empty reason.
-func (container zipContainer) inspectEntry(
-	file *zip.File, limit int64, measurements *CapabilityMeasurements,
+func (container *zipContainer) inspectEntry(
+	file *zip.File, policy InspectionPolicy, measurements *CapabilityMeasurements,
 ) CapabilityReason {
-	body, err := readZIPEntry(file, limit)
+	body, err := readZIPEntry(file, policy.MaxEntryBytes)
 	if err != nil {
 		return CapabilityReasonMalformed
 	}
-	if hasZIPSignature(body) {
+	if embeddedOfficeFile(file.Name, policy) {
+		if reason := container.inspectEmbedding(file.Name, body, policy, measurements); reason != "" {
+			return reason
+		}
+	} else if hasZIPSignature(body) {
 		return CapabilityReasonNestedContainer
 	}
 	isWorksheet, isSlide := container.countsAs(file.Name)
 	if container.isMarkup(file.Name) {
 		external, err := inspectXML(body, measurements, container.measurement(file.Name, isWorksheet),
-			referenceOrigin(file.Name))
+			file.Name, container)
 		if err != nil {
 			return CapabilityReasonMalformed
 		}
@@ -619,6 +709,42 @@ func (container zipContainer) inspectEntry(
 	return ""
 }
 
+func embeddedOfficeFile(name string, policy InspectionPolicy) bool {
+	if policy.MaxNestingDepth <= 0 {
+		return false
+	}
+	switch path.Dir(name) {
+	case "word/embeddings", "ppt/embeddings", "xl/embeddings":
+		return strings.EqualFold(path.Ext(name), ".xlsx")
+	}
+	return false
+}
+
+func (container *zipContainer) inspectEmbedding(
+	name string, body []byte, policy InspectionPolicy, measurements *CapabilityMeasurements,
+) CapabilityReason {
+	ext := strings.ToLower(path.Ext(name))
+	format, _ := formatdetect.CandidateFormatByID(strings.TrimPrefix(ext, "."))
+	policy.MaxNestingDepth = 0
+	policy.MaxEntries -= measurements.Entries
+	policy.MaxExpandedBytes -= measurements.ExpandedBytes
+	measurements.NestingDepth = max(measurements.NestingDepth, 1)
+	inner := inspectZIP(body, ext, format.MediaType, policy)
+	measurements.Entries += inner.Measurements.Entries
+	measurements.MaxEntryBytes = max(measurements.MaxEntryBytes, inner.Measurements.MaxEntryBytes)
+	measurements.ExpandedBytes += inner.Measurements.ExpandedBytes
+	if !inner.Eligible && inner.Reason != CapabilityReasonOfficeExternalReference {
+		return inner.Reason
+	}
+	if _, err := formatdetect.DetectFormat(bytes.NewReader(body), int64(len(body)), format.MediaType); err != nil {
+		return CapabilityReasonMalformed
+	}
+	if inner.Reason == CapabilityReasonOfficeExternalReference {
+		container.links[officeLinkID{part: name}] = officeLink{external: true}
+	}
+	return ""
+}
+
 // referenceOrigin is the directory an entry's references resolve from. A
 // relationship part describes another part, and its targets resolve from that
 // part's directory rather than from the _rels directory holding the file.
@@ -634,7 +760,11 @@ func referenceOrigin(name string) string {
 // because of what it is, not where it sits. The package states that, so a
 // declared part counts on its declaration alone and an undeclared one falls
 // back to its name.
-func (container zipContainer) countsAs(name string) (worksheet, slide bool) {
+func (container *zipContainer) countsAs(name string) (worksheet, slide bool) {
+	if container.ext == ".odp" {
+		// Impress stores slides together in content.xml, never in OOXML parts.
+		return false, false
+	}
 	lowered := strings.ToLower(name)
 	worksheet = container.declaredTypes.decides(name, ooxmlWorksheetType,
 		strings.HasPrefix(lowered, "xl/worksheets/") && strings.HasSuffix(lowered, ".xml"))
@@ -644,41 +774,61 @@ func (container zipContainer) countsAs(name string) (worksheet, slide bool) {
 }
 
 // isMarkup reports whether a consumer parses the entry as XML.
-func (container zipContainer) isMarkup(name string) bool {
+func (container *zipContainer) isMarkup(name string) bool {
 	lowered := strings.ToLower(name)
 	return strings.HasSuffix(lowered, ".xml") || strings.HasSuffix(lowered, ".rels") ||
 		strings.HasSuffix(lowered, ".opf") || container.declaredTypes.anyXML(name) ||
-		container.ext == ".epub" && (strings.HasSuffix(lowered, ".xhtml") ||
+		container.ext == extensionEPUB && (strings.HasSuffix(lowered, ".xhtml") ||
 			strings.HasSuffix(lowered, ".html") || strings.HasSuffix(lowered, ".htm") ||
 			strings.HasSuffix(lowered, ".svg") || container.epubPackages[name])
 }
 
 // isStylesheet reports whether a consumer parses the entry as CSS.
-func (container zipContainer) isStylesheet(name string) bool {
-	return container.ext == ".epub" && (strings.HasSuffix(strings.ToLower(name), ".css") ||
+func (container *zipContainer) isStylesheet(name string) bool {
+	return container.ext == extensionEPUB && (strings.HasSuffix(strings.ToLower(name), ".css") ||
 		container.declaredTypes.contains(name, "text/css"))
 }
 
 // measurement reports which semantic units the entry's markup carries.
-func (container zipContainer) measurement(name string, isWorksheet bool) xmlMeasurement {
+func (container *zipContainer) measurement(name string, isWorksheet bool) xmlMeasurement {
 	switch {
+	case container.ext == ".docx" && (strings.HasPrefix(name, "word/") ||
+		slices.ContainsFunc(container.declaredTypes[name], func(kind string) bool {
+			return strings.HasPrefix(kind, "application/vnd.openxmlformats-officedocument.wordprocessingml.")
+		})):
+		return xmlMeasureWord
+	case container.ext == ".odt" && (name == "content.xml" || name == "styles.xml"):
+		return xmlMeasureWord
+	case container.ext == ".odp" && name == "content.xml":
+		return xmlMeasureODPSlides
 	case isWorksheet:
 		return xmlMeasureOOXMLSheet
 	case strings.ToLower(name) == "content.xml" && container.ext == ".ods":
 		return xmlMeasureODSSheet
-	case container.ext == ".epub" && container.epubPackages[name]:
+	case container.ext == extensionEPUB && container.epubPackages[name]:
 		return xmlMeasureEPUBPackage
 	}
 	return xmlMeasureNone
 }
 
 func inspectXML(
-	data []byte, measurements *CapabilityMeasurements, mode xmlMeasurement, home string,
+	data []byte, measurements *CapabilityMeasurements, mode xmlMeasurement, name string, container *zipContainer,
 ) (bool, error) {
+	home := ""
+	if name != "" {
+		home = referenceOrigin(name)
+	}
+	var links officeLinks
+	odf := container != nil && isODFExtension(container.ext)
+	if container != nil {
+		links = container.links
+	}
+	relationships := false
 	entryHome := home
 	home = documentBaseOrigin(data, home)
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	depth, roots := 0, 0
+	var odpBody, odpPresentation bool
 	styleDepth := 0
 	var styleText []byte
 	bases := make([]xmlScope, 0, 8)
@@ -690,6 +840,9 @@ func inspectXML(
 		token, err := decoder.Token()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if mode == xmlMeasureODPSlides && measurements.Slides == 0 {
+					return false, errors.New("OpenDocument presentation has no slides")
+				}
 				if roots != 1 || depth != 0 {
 					return false, errors.New("XML document must contain exactly one root element")
 				}
@@ -719,6 +872,9 @@ func inspectXML(
 				}
 			}
 		case xml.CharData:
+			if mode == xmlMeasureWord && depth > 0 {
+				measurements.Characters = saturatingAdd(measurements.Characters, int64(utf8.RuneCount(value)))
+			}
 			if depth == 0 && len(bytes.TrimSpace(value)) != 0 {
 				return false, errors.New("XML document contains text outside its root element")
 			}
@@ -727,6 +883,13 @@ func inspectXML(
 			}
 		case xml.StartElement:
 			if depth == 0 {
+				if mode == xmlMeasureWord && name == "word/document.xml" && (value.Name.Local != "document" ||
+					value.Name.Space != wordNamespace && value.Name.Space != strictWordNamespace) {
+					return false, errors.New("invalid Word document root")
+				}
+				if odf && name == "content.xml" && value.Name != (xml.Name{Space: odfOfficeNamespace, Local: "document-content"}) {
+					return false, errors.New("invalid OpenDocument content root")
+				}
 				roots++
 				if roots > 1 {
 					return false, errors.New("XML document contains multiple root elements")
@@ -743,7 +906,19 @@ func inspectXML(
 				// the document sits rather than from its own answer.
 				inherited.home = entryHome
 			}
-			scope, external, attrErr := inspectXMLAttributes(value.Attr, inherited)
+			if links != nil {
+				if depth == 0 {
+					inherited.sheetData = container.declaredTypes.sheetData(name, value.Name)
+					relationships = path.Base(path.Dir(name)) == "_rels" && strings.HasSuffix(name, ".rels") &&
+						value.Name == (xml.Name{Space: packageRelationships, Local: "Relationships"})
+				}
+				if relationships && depth == 1 && links.externalRelationship(name, value) {
+					value.Attr = nil
+				} else {
+					value.Attr = links.inspectUse(name, value)
+				}
+			}
+			scope, external, attrErr := inspectXMLAttributes(value, inherited, container, name)
 			if attrErr != nil {
 				return false, attrErr
 			}
@@ -765,18 +940,38 @@ func inspectXML(
 				styleText = styleText[:0]
 			}
 			switch {
+			case mode == xmlMeasureWord && odf && value.Name == (xml.Name{Space: odfTextNamespace, Local: "s"}):
+				repeat, err := xmlPositiveRepeat(value.Attr, odfTextNamespace, "c")
+				if err != nil {
+					return false, err
+				}
+				measurements.Characters = saturatingAdd(measurements.Characters, repeat)
+			case mode == xmlMeasureWord && (name == "p" || name == "h"):
+				measurements.TextLines = saturatingAdd(measurements.TextLines, 1)
+			case mode == xmlMeasureODPSlides:
+				switch {
+				case value.Name == (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0", Local: "page"}):
+					if depth != 4 || !odpPresentation {
+						return false, errors.New("misplaced OpenDocument slide")
+					}
+					measurements.Slides++
+				case depth == 2:
+					odpBody = value.Name == (xml.Name{Space: odfOfficeNamespace, Local: "body"})
+				case depth == 3:
+					odpPresentation = odpBody && value.Name == (xml.Name{Space: odfOfficeNamespace, Local: "presentation"})
+				}
 			case mode == xmlMeasureOOXMLSheet && name == "c":
 				measurements.Cells = saturatingAdd(measurements.Cells, 1)
 			case mode == xmlMeasureODSSheet && name == "table":
 				measurements.Sheets = saturatingAdd(measurements.Sheets, 1)
 			case mode == xmlMeasureODSSheet && name == "table-row":
-				repeat, repeatErr := xmlPositiveRepeat(value.Attr, "number-rows-repeated")
+				repeat, repeatErr := xmlPositiveRepeat(value.Attr, odfTableNamespace, "number-rows-repeated")
 				if repeatErr != nil {
 					return false, repeatErr
 				}
 				rows = append(rows, odsRow{depth: int64(depth), repeat: repeat})
 			case mode == xmlMeasureODSSheet && (name == "table-cell" || name == "covered-table-cell"):
-				repeat, repeatErr := xmlPositiveRepeat(value.Attr, "number-columns-repeated")
+				repeat, repeatErr := xmlPositiveRepeat(value.Attr, odfTableNamespace, "number-columns-repeated")
 				if repeatErr != nil {
 					return false, repeatErr
 				}
@@ -878,9 +1073,8 @@ func procInstAttributes(instruction []byte, name string) ([]string, bool) {
 	}
 }
 
-func inspectXMLAttributes(attributes []xml.Attr, inherited xmlScope) (xmlScope, bool, error) {
-	scope := inherited
-	for _, attribute := range attributes {
+func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *zipContainer, part string) (xmlScope, bool, error) {
+	for _, attribute := range element.Attr {
 		// XML names are case-sensitive, so "xml:Base" is not xml:base and states
 		// nothing. Matching it loosely honoured a base no renderer applies: one
 		// that descends gave every later reference room to climb that it does
@@ -908,7 +1102,12 @@ func inspectXMLAttributes(attributes []xml.Attr, inherited xmlScope) (xmlScope, 
 		}
 		scope.url = parsed
 	}
-	for _, attribute := range attributes {
+	// Resolve embedded images against both inherited and element-local XML Base.
+	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml" || part == "meta.xml") {
+		element.Attr = container.inspectODFLinks(part, scope, element)
+	}
+	office := container != nil && container.links != nil
+	for _, attribute := range element.Attr {
 		value := strings.TrimSpace(attribute.Value)
 		switch name := strings.ToLower(attribute.Name.Local); {
 		case name == "targetmode":
@@ -930,7 +1129,13 @@ func inspectXMLAttributes(attributes []xml.Attr, inherited xmlScope) (xmlScope, 
 					return xmlScope{}, true, nil
 				}
 			}
-		case nonLocatorXMLAttribute(attribute):
+		case office && threadedCommentURL(element.Name, attribute.Name):
+			// Excel stores this click target directly. Non-web targets need the
+			// same explicit approval as external hyperlink relationships.
+			if !formatdetect.OfficeHyperlinkTarget(value) {
+				container.links[officeLinkID{part: part}] = officeLink{external: true, review: true}
+			}
+		case nonLocatorXMLAttribute(attribute), office && officeMetadata(part, scope.sheetData, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
 				return xmlScope{}, true, nil
@@ -943,8 +1148,9 @@ func inspectXMLAttributes(attributes []xml.Attr, inherited xmlScope) (xmlScope, 
 // xmlScope is where references in one element resolve from: the archive
 // directory that containment is measured against, and any xml:base in effect.
 type xmlScope struct {
-	url  *url.URL
-	home string
+	url       *url.URL
+	home      string
+	sheetData bool
 }
 
 // resolveArchiveDir moves an archive directory by a base reference. A rooted
@@ -970,8 +1176,8 @@ func nonLocatorXMLAttribute(attribute xml.Attr) bool {
 	switch strings.ToLower(attribute.Name.Local) {
 	// alttext holds the alternative text for a MathML formula, which is
 	// commonly TeX and therefore full of backslashes. It names no resource.
-	case "about", "alttext", "datatype", "prefix", "property", "rel", "resource",
-		"type", "typeof", "vocab":
+	case "about", "alttext", "datatype", "descr", "prefix", "property", "rel", "resource",
+		"title", "type", "typeof", "vocab":
 		return true
 	}
 	return false
@@ -1233,10 +1439,14 @@ func dereferenceableScheme(scheme string) bool {
 	return false
 }
 
+const odfOfficeNamespace = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+
 // odfTableNamespace is where ODF states how many times a row or cell repeats.
 const odfTableNamespace = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
 
-// xmlPositiveRepeat reads how many times an ODS row or cell repeats.
+const odfTextNamespace = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+
+// xmlPositiveRepeat reads how many times an ODF row, cell or space repeats.
 //
 // XML attribute names are case-sensitive and belong to a namespace, so an
 // attribute that differs in either is a different attribute and states nothing
@@ -1247,19 +1457,19 @@ const odfTableNamespace = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
 //
 // A document that repeats the attribute is invalid and a consumer need not
 // agree which one it takes, so the largest is counted.
-func xmlPositiveRepeat(attributes []xml.Attr, name string) (int64, error) {
+func xmlPositiveRepeat(attributes []xml.Attr, namespace, name string) (int64, error) {
 	repeat := int64(1)
 	for _, attribute := range attributes {
 		// An unqualified attribute is taken as the table's own: a producer that
 		// omits the declaration still means the repeat, and reading it as
 		// foreign would leave those cells uncounted.
 		if attribute.Name.Local != name ||
-			(attribute.Name.Space != odfTableNamespace && attribute.Name.Space != "") {
+			(attribute.Name.Space != namespace && attribute.Name.Space != "") {
 			continue
 		}
 		value, err := strconv.ParseInt(strings.TrimSpace(attribute.Value), 10, 64)
 		if err != nil || value <= 0 {
-			return 0, fmt.Errorf("ODS %s must be a positive integer", name)
+			return 0, fmt.Errorf("ODF %s must be a positive integer", name)
 		}
 		repeat = max(repeat, value)
 	}
@@ -1411,6 +1621,11 @@ type PDFMetadataIssue struct {
 // Docbank recognizes.
 type PDFInfoMetadata struct {
 	Title, Author, Subject, Keywords, CreationDate, ModDate string
+}
+
+// HasPDFHeader accepts a leading PDF marker or a structurally valid prefixed PDF.
+func HasPDFHeader(data []byte) bool {
+	return formatdetect.HasPDFHeader(data)
 }
 
 // ReadPDFMetadata resolves PDF metadata from the validated object graph.
@@ -1743,7 +1958,7 @@ func inspectEPUBCSS(data []byte, stylesheet string, archiveNames map[string]bool
 		return false, err
 	}
 	for _, reference := range references {
-		if !cssReferenceInArchive(reference, stylesheet, archiveNames) {
+		if !referenceInArchive(reference, stylesheet, path.Dir(stylesheet), archiveNames) {
 			return true, nil
 		}
 	}
@@ -1924,7 +2139,7 @@ func decodeCSSEscapes(data []byte) (string, error) {
 	return decoded.String(), nil
 }
 
-// cssReferenceInArchive reports whether a stylesheet reference names an entry of
+// referenceInArchive reports whether a reference names an entry of
 // the archive holding it, which is what makes it local.
 //
 // The reference is reduced the way a consumer reduces it before resolving, as
@@ -1932,7 +2147,7 @@ func decodeCSSEscapes(data []byte) (string, error) {
 // hide the "//" that makes a reference protocol-relative, and the space then
 // became part of a directory name: with an entry crafted to carry that name,
 // url(" //host/x") named an archive entry here and a host to a renderer.
-func cssReferenceInArchive(reference, stylesheet string, archiveNames map[string]bool) bool {
+func referenceInArchive(reference, part, home string, archiveNames map[string]bool) bool {
 	reference = stripReferenceWhitespace(reference)
 	parsed, err := url.Parse(reference)
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || strings.HasPrefix(reference, "//") {
@@ -1943,9 +2158,9 @@ func cssReferenceInArchive(reference, stylesheet string, archiveNames map[string
 		return false
 	}
 	if referencePath == "" {
-		return archiveNames[stylesheet]
+		return archiveNames[part]
 	}
-	resolved := path.Clean(path.Join(path.Dir(stylesheet), referencePath))
+	resolved := path.Clean(path.Join(home, referencePath))
 	if resolved == "." || path.IsAbs(resolved) || leavesArchiveRoot(resolved) {
 		return false
 	}
@@ -2230,28 +2445,37 @@ func isTextFamily(ext, mediaType string) bool {
 func isZIPFamily(ext, mediaType string, data []byte) bool {
 	return len(data) >= 4 && bytes.Equal(data[:4], []byte("PK\x03\x04")) ||
 		strings.Contains(mediaType, "officedocument") || mediaType == "application/epub+zip" ||
-		slices.Contains([]string{".pptx", ".xlsx", ".ods", ".epub"}, ext)
+		slices.Contains([]string{".docx", ".pptx", ".xlsx", ".odt", ".ods", ".odp", extensionEPUB}, ext)
 }
 
 // isODFExtension reports whether a container states its part types in
 // META-INF/manifest.xml rather than in [Content_Types].xml.
 func isODFExtension(ext string) bool {
-	return slices.Contains([]string{".ods", ".odp"}, ext)
+	return slices.Contains([]string{".odt", ".ods", ".odp"}, ext)
 }
 
 func looksNestedContainer(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	return slices.Contains([]string{".zip", ".epub", ".pptx", ".xlsx", ".docx", ".ods", ".odp"}, ext)
+	return slices.Contains([]string{".zip", extensionEPUB, ".pptx", ".xlsx", ".docx", ".odt", ".ods", ".odp"}, ext)
 }
 
 func requiresDocumentFormatDetection(family string) bool {
-	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "presentation", "spreadsheet", "ebook"}, family)
+	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook"}, family)
+}
+
+// IsMHTMLFilename reports whether a saved page can be read under this name.
+func IsMHTMLFilename(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case extensionMHTML, ".mht", ".doc":
+		return true
+	}
+	return false
 }
 
 func filenameAllowsFormat(extension, format string) bool {
 	allowed := map[string][]string{
-		"pdf": {".pdf"}, "pptx": {".pptx"}, "xlsx": {".xlsx"}, "ods": {".ods"},
-		"epub": {".epub"}, "csv": {".csv"}, "txt": {".txt"},
+		"pdf": {".pdf"}, "docx": {".docx"}, "odt": {".odt"}, "pptx": {".pptx"}, "odp": {".odp"}, "xlsx": {".xlsx"}, "ods": {".ods"},
+		"epub": {extensionEPUB}, "csv": {".csv"}, "txt": {".txt"},
 		"markdown": {".md", ".markdown"}, "rst": {".rst"}, "latex": {".tex", ".latex"},
 		"json": {".json"}, "jsonl": {".jsonl", ".ndjson"}, "xml": {".xml"},
 		"yaml": {".yaml", ".yml"}, "go": {".go"}, "python": {".py"},

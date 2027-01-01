@@ -27,6 +27,11 @@ import type { Query } from "./query.js";
 import * as snapshots from "./snapshots.js";
 import { parseQuery, queryFingerprint } from "./query.js";
 
+// The Map holds 20,000 located photos. A small ceiling with two rows a page reaches it in the
+// same 20 pages.
+vi.mock("./photoMapLimit.js", () => ({ mapPhotoLimit: 40 }));
+const pageRows = 2;
+
 beforeEach(() => {
   stubPhotoTimeline();
 });
@@ -42,20 +47,18 @@ const response = (
   cursor?: string,
   mapProjection = items.some((row) => !("content_version_id" in row)),
 ) =>
-  new Response(
-    JSON.stringify({
-      ...(mapProjection ? { items: [], map_items: items } : { items }),
-      total: 3,
-      next_cursor: cursor,
-    }),
-  );
+  Response.json({
+    ...(mapProjection ? { items: [], map_items: items } : { items }),
+    total: 3,
+    next_cursor: cursor,
+  });
 const stubPhotoFetch = (
   fetcher: (url: string, init: RequestInit) => Promise<Response>,
   facets: unknown[] = [],
 ) =>
   vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
     url.endsWith("/photos/assets/query") && JSON.parse(init.body as string).facets?.length
-      ? Promise.resolve(new Response(JSON.stringify({ facets })))
+      ? Promise.resolve(Response.json({ facets }))
       : fetcher(url, init),
   );
 const savedSmartSet = async (revision = 1, id = "00000000-0000-4000-8000-000000000001") => {
@@ -362,9 +365,9 @@ it("stops Map loadMore and resume at the located photo limit", async () => {
     const start = Number(request.cursor ?? 0);
     return Response.json({
       items: [],
-      map_items: Array.from({ length: 1000 }, (_, index) => mapPhoto(start + index + 1)),
-      total: mapPhotoLimit + 1000,
-      next_cursor: String(start + 1000),
+      map_items: Array.from({ length: pageRows }, (_, index) => mapPhoto(start + index + 1)),
+      total: mapPhotoLimit + pageRows,
+      next_cursor: String(start + pageRows),
     });
   });
   stubPhotoFetch(fetcher);
@@ -372,7 +375,7 @@ it("stops Map loadMore and resume at the located photo limit", async () => {
   await photos.loadMore();
   expect(photos.items).toHaveLength(mapPhotoLimit);
   expect(photos.items.at(-1)?.asset_id).toBe(`photo-${mapPhotoLimit}`);
-  expect(photos.total).toBe(mapPhotoLimit + 1000);
+  expect(photos.total).toBe(mapPhotoLimit + pageRows);
   expect(photos.cursor).toBe(String(mapPhotoLimit));
   expect(photos.mapCapped).toBe(true);
   await photos.loadMore();
@@ -391,19 +394,19 @@ it.each(["initial", "refresh", "expiry"])(
         return Response.json({ code: "cursor_expired" }, { status: 410 });
       cursors.push(request.cursor);
       const start = Number(request.cursor ?? 0);
-      const rows = Array.from({ length: 1000 }, (_, index) => mapPhoto(start + index + 1));
-      if (start === 1000) rows[0] = mapPhoto(1);
+      const rows = Array.from({ length: pageRows }, (_, index) => mapPhoto(start + index + 1));
+      if (start === pageRows) rows[0] = mapPhoto(1);
       return Response.json({
         items: [],
         map_items: rows,
-        total: mapPhotoLimit + 2000,
-        next_cursor: String(start + 1000),
+        total: mapPhotoLimit + 2 * pageRows,
+        next_cursor: String(start + pageRows),
       });
     });
     stubPhotoFetch(fetcher);
     const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
     if (mode !== "initial") {
-      photos.items = [mapPhoto(99_999)];
+      photos.items = [mapPhoto(999)];
       photos.started = true;
     }
     if (mode === "refresh") await photos.refresh();
@@ -428,45 +431,42 @@ it.each(["initial", "refresh", "expiry"])(
   },
 );
 
-it.each(["trash", "hide"])(
-  "refills a capped Map with 20,001 located photos after confirmed %s",
-  async (action) => {
-    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
-      if (!url.endsWith("/query")) return Response.json({ id: "photo-1", revision: 2 });
-      const request = JSON.parse(init.body as string);
-      const start = Number(request.cursor ?? 0);
-      const count = Math.min(request.page_size, mapPhotoLimit + 1 - start);
-      return Response.json({
-        items: [],
-        map_items: Array.from({ length: count }, (_, index) => mapPhoto(start + index + 1)),
-        total: mapPhotoLimit + 1,
-        next_cursor: start + count <= mapPhotoLimit ? String(start + count) : undefined,
-      });
+it.each(["trash", "hide"])("refills a capped Map after confirmed %s", async (action) => {
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    if (!url.endsWith("/query")) return Response.json({ id: "photo-1", revision: 2 });
+    const request = JSON.parse(init.body as string);
+    const start = Number(request.cursor ?? 0);
+    const count = Math.min(pageRows, mapPhotoLimit + 1 - start);
+    return Response.json({
+      items: [],
+      map_items: Array.from({ length: count }, (_, index) => mapPhoto(start + index + 1)),
+      total: mapPhotoLimit + 1,
+      next_cursor: start + count <= mapPhotoLimit ? String(start + count) : undefined,
     });
-    stubPhotoFetch(fetcher);
-    const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
-    await photos.loadMore();
-    expect(photos.items).toHaveLength(mapPhotoLimit);
-    expect(photos.cursor).toBe(String(mapPhotoLimit));
-    expect(photos.mapCapped).toBe(true);
-    photos.selectLoaded(["photo-1"]);
-    if (action === "trash") expect(await photos.trashSelected()).toBe(true);
-    else await photos.setHidden("photo-1");
-    await vi.waitFor(() => expect(photos.loading).toBe(false));
-    expect(photos.items).toHaveLength(mapPhotoLimit);
-    expect(photos.items[0].asset_id).toBe("photo-2");
-    expect(photos.items.at(-1)?.asset_id).toBe(`photo-${mapPhotoLimit + 1}`);
-    expect(photos.total).toBe(mapPhotoLimit);
-    expect(photos.cursor).toBeUndefined();
-    expect(photos.mapCapped).toBe(false);
-    expect(JSON.parse(fetcher.mock.calls.at(-1)![1].body as string)).toMatchObject({
-      cursor: String(mapPhotoLimit),
-      page_size: 1000,
-    });
-    expect(fetcher).toHaveBeenCalledTimes(22);
-    photos.dispose();
-  },
-);
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
+  await photos.loadMore();
+  expect(photos.items).toHaveLength(mapPhotoLimit);
+  expect(photos.cursor).toBe(String(mapPhotoLimit));
+  expect(photos.mapCapped).toBe(true);
+  photos.selectLoaded(["photo-1"]);
+  if (action === "trash") expect(await photos.trashSelected()).toBe(true);
+  else await photos.setHidden("photo-1");
+  await vi.waitFor(() => expect(photos.loading).toBe(false));
+  expect(photos.items).toHaveLength(mapPhotoLimit);
+  expect(photos.items[0].asset_id).toBe("photo-2");
+  expect(photos.items.at(-1)?.asset_id).toBe(`photo-${mapPhotoLimit + 1}`);
+  expect(photos.total).toBe(mapPhotoLimit);
+  expect(photos.cursor).toBeUndefined();
+  expect(photos.mapCapped).toBe(false);
+  expect(JSON.parse(fetcher.mock.calls.at(-1)![1].body as string)).toMatchObject({
+    cursor: String(mapPhotoLimit),
+    page_size: 1000,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(22);
+  photos.dispose();
+});
 
 it("retains a partly consumed Map page when refilling the ceiling", async () => {
   const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
@@ -507,9 +507,9 @@ it.each(["refresh", "expiry"])(
       const start = Number(request.cursor ?? 0);
       return Response.json({
         items: [],
-        map_items: Array.from({ length: 1000 }, (_, index) => mapPhoto(start + index + 2)),
-        total: mapPhotoLimit + 1000,
-        next_cursor: String(start + 1000),
+        map_items: Array.from({ length: pageRows }, (_, index) => mapPhoto(start + index + 2)),
+        total: mapPhotoLimit + pageRows,
+        next_cursor: String(start + pageRows),
       });
     });
     stubPhotoFetch(fetcher);
@@ -525,7 +525,7 @@ it.each(["refresh", "expiry"])(
     expect(photos.items).toHaveLength(mapPhotoLimit);
     expect(photos.items[0].asset_id).toBe("photo-2");
     expect(photos.items.at(-1)?.asset_id).toBe(`photo-${mapPhotoLimit + 1}`);
-    expect(photos.total).toBe(mapPhotoLimit + 1000);
+    expect(photos.total).toBe(mapPhotoLimit + pageRows);
     expect(photos.cursor).toBe(String(mapPhotoLimit));
     expect(photos.mapCapped).toBe(true);
     expect(photos.error).toBe("");
@@ -694,17 +694,15 @@ it.each(["confirmed", "stack member", "partial", "lost response", "rejected"])(
           .fn()
           .mockResolvedValueOnce(
             rejected
-              ? new Response(JSON.stringify({ detail: "Photo changed" }), { status: 412 })
-              : new Response(JSON.stringify({ id: "photo-1", revision: 2 })),
+              ? Response.json({ detail: "Photo changed" }, { status: 412 })
+              : Response.json({ id: "photo-1", revision: 2 }),
           );
     if (partial || rejected)
-      fetcher.mockResolvedValueOnce(
-        new Response(JSON.stringify({ detail: "Photo changed" }), { status: 412 }),
-      );
+      fetcher.mockResolvedValueOnce(Response.json({ detail: "Photo changed" }, { status: 412 }));
     fetcher.mockResolvedValueOnce(
       lost
         ? response([photo(1), photo(2)])
-        : new Response(JSON.stringify({ detail: "Refresh unavailable" }), { status: 503 }),
+        : Response.json({ detail: "Refresh unavailable" }, { status: 503 }),
     );
     stubPhotoFetch(fetcher);
     const photos = new Photos("scoped", vi.fn());
@@ -982,13 +980,11 @@ it.each(["loaded", "prepared"])("binds retries to captured revisions: %s", async
   const revision = mode === "loaded" ? 1 : 7;
   const fetcher = vi
     .fn()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "photo-1", revision: revision + 1 })))
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Photo changed" }), { status: 412 }),
-    )
+    .mockResolvedValueOnce(Response.json({ id: "photo-1", revision: revision + 1 }))
+    .mockResolvedValueOnce(Response.json({ detail: "Photo changed" }, { status: 412 }))
     .mockResolvedValueOnce(response([photo(3)]))
     .mockResolvedValueOnce(response([photo(2)]))
-    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "photo-2", revision: revision + 1 })))
+    .mockResolvedValueOnce(Response.json({ id: "photo-2", revision: revision + 1 }))
     .mockResolvedValueOnce(response([photo(3)]));
   stubPhotoFetch(fetcher);
   const photos = new Photos("scoped", vi.fn());
@@ -1024,13 +1020,9 @@ it("binds retries to displayed revisions", async () => {
   const updated = { ...photo(1), revision: 2 };
   const loadedFetcher = vi
     .fn()
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Photo changed" }), { status: 412 }),
-    )
+    .mockResolvedValueOnce(Response.json({ detail: "Photo changed" }, { status: 412 }))
     .mockResolvedValueOnce(response([updated]))
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Photo changed again" }), { status: 412 }),
-    )
+    .mockResolvedValueOnce(Response.json({ detail: "Photo changed again" }, { status: 412 }))
     .mockResolvedValueOnce(response([{ ...updated, revision: 3 }]));
   stubPhotoFetch(loadedFetcher);
   const loaded = new Photos("scoped", vi.fn());
@@ -1050,9 +1042,7 @@ it.each(["replace", "checkbox", "loaded", "add"])(
   async (mode) => {
     const fetcher = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ detail: "Photo changed" }), { status: 412 }),
-      )
+      .mockResolvedValueOnce(Response.json({ detail: "Photo changed" }, { status: 412 }))
       .mockResolvedValueOnce(response(mode === "checkbox" ? [photo(1), photo(2)] : [photo(2)]));
     if (mode !== "checkbox") fetcher.mockResolvedValueOnce(response([photo(1)]));
     stubPhotoFetch(fetcher);
@@ -1069,8 +1059,7 @@ it.each(["replace", "checkbox", "loaded", "add"])(
     if (mode === "loaded") photos.selectLoaded();
     if (mode === "add") photos.check("photo-2", true, false, ["photo-2"]);
     const expected = mode === "add" ? ["photo-1", "photo-2"] : ["photo-2"];
-    for (const id of expected)
-      fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ id, revision: 2 })));
+    for (const id of expected) fetcher.mockResolvedValueOnce(Response.json({ id, revision: 2 }));
     fetcher.mockResolvedValueOnce(response([]));
     expect(await photos.trashSelected()).toBe(true);
     expect(
@@ -1186,9 +1175,7 @@ it("keeps earlier pages on failure, waits for Retry, and reuses the failed curso
   let release!: () => void;
   fetcher
     .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Temporary read failure" }), { status: 503 }),
-    )
+    .mockResolvedValueOnce(Response.json({ detail: "Temporary read failure" }, { status: 503 }))
     .mockResolvedValueOnce(response([photo(2), photo(3)]));
   const restore = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
   const preserve = vi.fn(() => restore);
@@ -1254,9 +1241,7 @@ it("stages multiple replacement pages and preserves accepted rows on a failed re
   expect(photos.cursor).toBe("new-tail");
   expect(restore).toHaveBeenCalledTimes(1);
   fetcher
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ code: "cursor_expired" }), { status: 422 }),
-    )
+    .mockResolvedValueOnce(Response.json({ code: "cursor_expired" }, { status: 422 }))
     .mockResolvedValueOnce(response([photo(4), photo(1), photo(2), photo(3)], "renewed"))
     .mockResolvedValueOnce(response([photo(5)], "newer-tail"));
   await photos.loadMore();
@@ -1307,9 +1292,7 @@ it("stages multiple replacement pages and preserves accepted rows on a failed re
   await interruptedRefresh;
   expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-10", "photo-11"]);
   fetcher
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ code: "cursor_expired" }), { status: 422 }),
-    )
+    .mockResolvedValueOnce(Response.json({ code: "cursor_expired" }, { status: 422 }))
     .mockImplementationOnce(() => new Promise((resolve) => (finishReplacement = resolve)))
     .mockResolvedValueOnce(response([photo(10), photo(11)], "resumed-expiry"))
     .mockResolvedValueOnce(response([photo(12)], "forward"));
@@ -1689,11 +1672,9 @@ it.each([
         return Response.json({ id: "photo-1", revision: 2 });
       });
     if (partial)
-      fetcher.mockResolvedValueOnce(
-        new Response(JSON.stringify({ detail: "Photo changed" }), { status: 412 }),
-      );
+      fetcher.mockResolvedValueOnce(Response.json({ detail: "Photo changed" }, { status: 412 }));
     fetcher.mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Listing unavailable" }), { status: 503 }),
+      Response.json({ detail: "Listing unavailable" }, { status: 503 }),
     );
     stubPhotoFetch(fetcher);
     const photos = new Photos("scoped", vi.fn());
@@ -1857,9 +1838,7 @@ it.each([
   async ({ hidden, status, calls }) => {
     const fetcher = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ state: "ready", generation_id: "fit-generation" })),
-      );
+      .mockResolvedValueOnce(Response.json({ state: "ready", generation_id: "fit-generation" }));
     stubPhotoFetch(fetcher);
     const onauth = vi.fn();
     const photos = new Photos("scoped", onauth, hidden);
@@ -1874,9 +1853,7 @@ it.each([
       () => photos.lookup(item.asset_id, signal),
       () => photos.preview(item, "large", signal),
     ]) {
-      fetcher.mockResolvedValueOnce(
-        new Response(JSON.stringify({ detail: "Session expired" }), { status }),
-      );
+      fetcher.mockResolvedValueOnce(Response.json({ detail: "Session expired" }, { status }));
       await expect(operation()).rejects.toMatchObject({ status });
     }
     fetcher.mockClear().mockImplementation(async (url: string) =>
@@ -1957,20 +1934,17 @@ it.each([
   else if (scenario === "version") lookup.mockResolvedValue(old);
   else
     lookup.mockRejectedValue(new APIError("This photo is no longer in Library.", 404, "not_found"));
-  const fetcher = vi.fn(
-    async () =>
-      new Response(
-        JSON.stringify({
-          id: 1,
-          kind: "file",
-          current_version_id: old.content_version_id,
-          blob_hash: "a".repeat(64),
-          size: 10,
-          mime_type: "image/jpeg",
-          revision: 1,
-          name: old.name,
-        }),
-      ),
+  const fetcher = vi.fn(async () =>
+    Response.json({
+      id: 1,
+      kind: "file",
+      current_version_id: old.content_version_id,
+      blob_hash: "a".repeat(64),
+      size: 10,
+      mime_type: "image/jpeg",
+      revision: 1,
+      name: old.name,
+    }),
   );
   stubPhotoFetch(fetcher);
   const read = vi
@@ -1994,9 +1968,7 @@ it.each([
     else if (scenario === "download-error") lookup.mockRejectedValue(new Error("Lookup failed"));
     else if (scenario === "download-auth") {
       lookup.mockRestore();
-      fetcher.mockResolvedValue(
-        new Response(JSON.stringify({ detail: "Session expired" }), { status: 401 }),
-      );
+      fetcher.mockResolvedValue(Response.json({ detail: "Session expired" }, { status: 401 }));
     } else if (scenario === "download-abort") controller.abort();
     const settled =
       scenario === "download-success"
@@ -2020,7 +1992,7 @@ it.each([
     return;
   }
   if (scenario === "version")
-    fetcher.mockResolvedValue(new Response(JSON.stringify({ current_version_id: "changed" })));
+    fetcher.mockResolvedValue(Response.json({ current_version_id: "changed" }));
   await expect(photos.original(old, new AbortController().signal)).rejects.toMatchObject({
     status: 409,
     code: "photo_display_changed",
@@ -2030,18 +2002,16 @@ it.each([
   expect(read).not.toHaveBeenCalled();
   if (scenario === "display") {
     fetcher.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          id: 2,
-          kind: "file",
-          current_version_id: current.content_version_id,
-          blob_hash: "b".repeat(64),
-          size: 10,
-          mime_type: "image/jpeg",
-          revision: 1,
-          name: current.name,
-        }),
-      ),
+      Response.json({
+        id: 2,
+        kind: "file",
+        current_version_id: current.content_version_id,
+        blob_hash: "b".repeat(64),
+        size: 10,
+        mime_type: "image/jpeg",
+        revision: 1,
+        name: current.name,
+      }),
     );
     expect(await photos.original(current, new AbortController().signal)).toBe("blob:original");
     expect(read.mock.calls[0]![1].nodeID).toBe(2);
@@ -2178,21 +2148,21 @@ it("routes Map Reload authentication failures through the store handler", async 
 });
 
 it("refreshes the complete GPS query when its accepted population grows", async () => {
-  const rows = Array.from({ length: 250 }, (_, index) => mapPhoto(index + 1));
+  const rows = Array.from({ length: 30 }, (_, index) => mapPhoto(index + 1));
   const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
   photos.items = rows;
   photos.started = true;
-  photos.total = 250;
+  photos.total = 30;
   const fetcher = vi.fn();
   fetcher
     .mockResolvedValueOnce(
-      Response.json({ items: [], map_items: rows, total: 251, next_cursor: "last" }),
+      Response.json({ items: [], map_items: rows, total: 31, next_cursor: "last" }),
     )
-    .mockResolvedValueOnce(Response.json({ items: [], map_items: [mapPhoto(251)], total: 251 }));
+    .mockResolvedValueOnce(Response.json({ items: [], map_items: [mapPhoto(31)], total: 31 }));
   vi.stubGlobal("fetch", fetcher);
   await photos.refresh();
-  expect(photos.items).toHaveLength(251);
-  expect(photos.total).toBe(251);
+  expect(photos.items).toHaveLength(31);
+  expect(photos.total).toBe(31);
   expect(photos.cursor).toBeUndefined();
   expect(photos.loading).toBe(false);
   photos.dispose();
@@ -2549,11 +2519,9 @@ it("publishes and pages rows before optional counts, and isolates count retry, c
   expect(counts[0].signal.aborted).toBe(true);
   photos.resume();
   expect(counts).toHaveLength(2);
-  counts[0].finish(new Response(JSON.stringify({ facets: [{ ...facet, total: 99 }] })));
+  counts[0].finish(Response.json({ facets: [{ ...facet, total: 99 }] }));
   counts[1].finish(
-    new Response(
-      JSON.stringify({ items: [photo(99)], total: 99, next_cursor: "wrong", facets: [facet] }),
-    ),
+    Response.json({ items: [photo(99)], total: 99, next_cursor: "wrong", facets: [facet] }),
   );
   await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
   expect(photos.total).toBe(3);
@@ -2562,7 +2530,7 @@ it("publishes and pages rows before optional counts, and isolates count retry, c
   rows.mockResolvedValueOnce(response([photo(3), photo(6)], "refresh-tail"));
   await photos.refresh();
   expect(photos.items[0].asset_id).toBe("photo-3");
-  counts[2].finish(new Response(JSON.stringify({ detail: "Counts unavailable" }), { status: 503 }));
+  counts[2].finish(Response.json({ detail: "Counts unavailable" }, { status: 503 }));
   await vi.waitFor(() => expect(photos.facetsError).toBe("Counts unavailable"));
   expect(photos.error).toBe("");
   rows.mockResolvedValueOnce(response([photo(4)], "stale-tail"));
@@ -2583,7 +2551,7 @@ it("publishes and pages rows before optional counts, and isolates count retry, c
   await staleRows;
   expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-5"]);
   expect(counts[3].signal.aborted).toBe(true);
-  counts[3].finish(new Response(JSON.stringify({ facets: [facet] })));
+  counts[3].finish(Response.json({ facets: [facet] }));
   await retry;
   expect(photos.facets).toEqual([]);
   expect(counts[4].request.facets).toEqual([
@@ -2605,12 +2573,12 @@ it("publishes and pages rows before optional counts, and isolates count retry, c
   expect(new Photos("other", vi.fn()).query.text).toBe("");
   photos.dispose();
   expect(counts.at(-1)!.signal.aborted).toBe(true);
-  counts.at(-1)!.finish(new Response(JSON.stringify({ facets: [facet] })));
+  counts.at(-1)!.finish(Response.json({ facets: [facet] }));
   await vi.waitFor(() => expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-5"]));
 });
 
 describe("counts overlapping the first page", () => {
-  const facetResponse = () => new Response(JSON.stringify({ facets: [facet] }));
+  const facetResponse = () => Response.json({ facets: [facet] });
 
   it("sends counts before the first page lands and sends them once", async () => {
     const { rows, counts } = stubDeferredPhotoFetch();
@@ -2724,8 +2692,7 @@ describe("counts overlapping the first page", () => {
       photos.filtersOpen = true;
       const load = photos.loadMore();
       await vi.waitFor(() => expect(counts).toHaveLength(1));
-      const failCounts = () =>
-        counts[0](new Response(JSON.stringify({ detail: "nope" }), { status: 503 }));
+      const failCounts = () => counts[0](Response.json({ detail: "nope" }, { status: 503 }));
       if (order === "counts first") {
         failCounts();
         await vi.waitFor(() => expect(photos.facetsError).toBeTruthy());
@@ -2736,7 +2703,7 @@ describe("counts overlapping the first page", () => {
         await load;
         photos.reloadCounts();
         await vi.waitFor(() => expect(counts).toHaveLength(2));
-        counts[1](new Response(JSON.stringify({ detail: "nope" }), { status: 503 }));
+        counts[1](Response.json({ detail: "nope" }, { status: 503 }));
         await vi.waitFor(() => expect(photos.facetsError).toBeTruthy());
       }
       expect(photos.error).toBe("page failed");
@@ -2800,9 +2767,9 @@ it.each([
   const counts = vi
     .fn()
     .mockResolvedValueOnce(
-      new Response(JSON.stringify({ facets: [{ dimension: "camera", available: false, reason }] })),
+      Response.json({ facets: [{ dimension: "camera", available: false, reason }] }),
     )
-    .mockResolvedValueOnce(new Response(JSON.stringify({ facets: [facet] })));
+    .mockResolvedValueOnce(Response.json({ facets: [facet] }));
   const rows = vi.fn(async () => response([photo(1)]));
   vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
     JSON.parse(init.body as string).page_size === 1 ? counts() : rows(),

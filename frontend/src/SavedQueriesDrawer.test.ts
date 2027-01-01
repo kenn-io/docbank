@@ -1,7 +1,10 @@
+import type { ComponentProps } from "svelte";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import SavedQueriesDrawer from "./SavedQueriesDrawer.svelte";
+import { drawerPage } from "./drawerNavigation.js";
+import { subscribeSavedQueries } from "./savedQueries.js";
 import { canonicalHighlightSet, parseQuery } from "./query.js";
 import { clearToasts, getToasts } from "./toast.svelte.js";
 
@@ -19,18 +22,10 @@ const record = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 const json = (value: unknown, revision = 2) =>
-  new Response(JSON.stringify(value), { headers: { ETag: `"${revision}"` } });
+  Response.json(value, { headers: { ETag: `"${revision}"` } });
 
 beforeEach(() => {
   localStorage.clear();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
 });
 afterEach(() => {
   cleanup();
@@ -40,15 +35,38 @@ afterEach(() => {
 });
 
 function open(onload = vi.fn()) {
-  render(SavedQueriesDrawer, {
-    session: "session",
-    initialQuery: parseQuery("{}"),
-    onload,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountSavedQueriesDrawer({ initialQuery: parseQuery("{}"), onload });
   return onload;
 }
+
+type SavedQueriesDrawerProps = ComponentProps<typeof SavedQueriesDrawer>;
+const mountSavedQueriesDrawer = (
+  props: Omit<SavedQueriesDrawerProps, "session" | "onload" | "onclose" | "onauthfailure"> &
+    Partial<SavedQueriesDrawerProps>,
+) =>
+  render(SavedQueriesDrawer, {
+    session: "session",
+    onload: vi.fn(),
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+
+it("refreshes other definition views when refreshing searches", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ items: [record], total: 1, limit: 100, offset: 0 }),
+  );
+  open();
+  await screen.findByText("Review PDFs");
+  const refresh = vi.fn();
+  const unsubscribe = subscribeSavedQueries(refresh);
+  try {
+    await fireEvent.click(screen.getByRole("button", { name: "Refresh searches" }));
+    expect(refresh).toHaveBeenCalledWith("session");
+  } finally {
+    unsubscribe();
+  }
+});
 
 it("loads a complete definition and saves it without silently executing it", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
@@ -134,11 +152,11 @@ it.each(["Save as new", "Save changes"])(
 it("keeps stale rename and named revision-bound deletion failures visible", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
     if (request?.method && request.method !== "GET")
-      return new Response(
-        JSON.stringify({
+      return Response.json(
+        {
           detail: "Changed elsewhere; reload the definition",
           code: "stale_revision",
-        }),
+        },
         { status: 412 },
       );
     return json({ items: [record], total: 1, limit: 100, offset: 0 });
@@ -181,14 +199,7 @@ it("opens the exact saved payload through the explicit query-editor action", asy
     json({ items: [record], total: 1, limit: 100, offset: 0 }),
   );
   const onopenquery = vi.fn();
-  render(SavedQueriesDrawer, {
-    session: "session",
-    initialQuery: parseQuery("{}"),
-    onload: vi.fn(),
-    onopenquery,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountSavedQueriesDrawer({ initialQuery: parseQuery("{}"), onopenquery });
   await fireEvent.click(await screen.findByRole("button", { name: "Run Review PDFs" }));
   expect(onopenquery).toHaveBeenCalledWith(JSON.parse(canonical));
 });
@@ -202,19 +213,16 @@ it("reports a change that finishes after the Searches page is left", async () =>
       : json({ items: [record], total: 1, limit: 100, offset: 0 }),
   );
   for (const response of [
-    new Response(JSON.stringify({ detail: "Changed elsewhere", code: "stale_revision" }), {
-      status: 412,
-    }),
+    Response.json(
+      { detail: "Changed elsewhere", code: "stale_revision" },
+      {
+        status: 412,
+      },
+    ),
     json({ ...record, name: "Renamed", revision: 3 }, 3),
-    new Response(JSON.stringify({ detail: "Session expired" }), { status: 401 }),
+    Response.json({ detail: "Session expired" }, { status: 401 }),
   ]) {
-    const view = render(SavedQueriesDrawer, {
-      session: "session",
-      initialQuery: parseQuery("{}"),
-      onload: vi.fn(),
-      onclose: vi.fn(),
-      onauthfailure,
-    });
+    const view = mountSavedQueriesDrawer({ initialQuery: parseQuery("{}"), onauthfailure });
     await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
     await fireEvent.input(screen.getByLabelText("Definition name"), {
       target: { value: "Renamed" },
@@ -253,13 +261,7 @@ it("refreshes a reopened Searches page when an earlier change finishes", async (
     }
     return json({ items: [saved ? renamed : record], total: 1, limit: 100, offset: 0 });
   });
-  const first = render(SavedQueriesDrawer, {
-    session: "session",
-    initialQuery: parseQuery("{}"),
-    onload: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const first = mountSavedQueriesDrawer({ initialQuery: parseQuery("{}") });
   await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
   await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Renamed" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -278,17 +280,10 @@ it("refreshes a reopened Searches page when an earlier change finishes", async (
 });
 
 function openCreate(query = parseQuery("{}")) {
-  render(SavedQueriesDrawer, {
-    session: "session",
-    initialQuery: query,
-    createSearch: true,
-    onload: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountSavedQueriesDrawer({ initialQuery: query, createSearch: true });
 }
 
-it("restores typed text per form after reopening, and clears it on save or Cancel", async () => {
+it("restores typed text per form after reopening, and clears it on save or Discard", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
     if (request?.method === "POST") {
       const body = JSON.parse(String(request.body));
@@ -325,8 +320,13 @@ it("restores typed text per form after reopening, and clears it on save or Cance
   await screen.findByText("Saved Draft highlights.");
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(name().value).toBe("");
-  await fireEvent.input(name(), { target: { value: "Dropped" } });
+  expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  await fireEvent.input(name(), { target: { value: "Second thoughts" } });
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByLabelText("Definition name")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(name().value).toBe("Second thoughts");
+  await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(name().value).toBe("");
 });
@@ -387,13 +387,7 @@ it("keeps text typed after a reopened form's earlier save started", async () => 
       });
     return json({ items: [record], total: 1, limit: 100, offset: 0 });
   });
-  const first = render(SavedQueriesDrawer, {
-    session: "session",
-    initialQuery: parseQuery("{}"),
-    onload: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const first = mountSavedQueriesDrawer({ initialQuery: parseQuery("{}") });
   await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
   await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "First" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -448,3 +442,43 @@ it("warns that a restored edit replaces a newer version, then saves against the 
   await screen.findByText("Saved Mine.");
   expect(screen.queryByText(/Saving replaces the newer one/)).toBeNull();
 });
+
+it.each([false, true])(
+  "returns from the delete question to the list on Escape (page: %s)",
+  async (page) => {
+    let finish!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation((_url, request) =>
+      request?.method === "DELETE"
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(json({ items: [record], total: 1, limit: 100, offset: 0 })),
+    );
+    const onclose = vi.fn();
+    render(SavedQueriesDrawer, {
+      props: {
+        session: "session",
+        initialQuery: parseQuery('{"text":"same"}'),
+        onload: vi.fn(),
+        onclose,
+        onauthfailure: vi.fn(),
+      },
+      context: page ? new Map([[drawerPage, true]]) : undefined,
+    });
+    const escape = () => fireEvent.keyDown(document.body, { key: "Escape" });
+    const ask = async () =>
+      fireEvent.click(await screen.findByRole("button", { name: "Delete Review PDFs" }));
+    const question = () => screen.queryByRole("button", { name: "Confirm deletion" });
+    await ask();
+    await escape();
+    expect(question()).toBeNull();
+    expect(onclose).not.toHaveBeenCalled();
+    await escape();
+    expect(onclose).toHaveBeenCalledTimes(page ? 0 : 1);
+
+    // A running deletion keeps its question, as the disabled Cancel does.
+    await ask();
+    await fireEvent.click(question()!);
+    await escape();
+    expect(question()).toBeTruthy();
+    finish(Response.json({ code: "stale_revision", detail: "stale" }, { status: 412 }));
+  },
+);

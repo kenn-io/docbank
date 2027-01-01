@@ -5,8 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/auditstore"
 )
 
 func TestAuditPreviewRegistryExpiresPlans(t *testing.T) {
@@ -16,7 +15,7 @@ func TestAuditPreviewRegistryExpiresPlans(t *testing.T) {
 	registry.now = func() time.Time { return now }
 	registry.ttl = time.Minute
 
-	plan := new(store.AuditEnrollmentPlan)
+	plan := new(auditstore.AuditEnrollmentPlan)
 	token, expiresAt, err := registry.issue(plan)
 	require.NoError(t, err)
 	require.Equal(t, now.Add(time.Minute), expiresAt)

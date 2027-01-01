@@ -7,9 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -19,44 +17,14 @@ import (
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
-
-func visionProcessingConfig(t *testing.T, endpoint, task string) config.Config {
-	t.Helper()
-	descriptor, err := vision.Descriptor(task, "synthetic-vision", document.RenditionTrustOperatorNetwork)
-	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.CredentialBindings["vision"] = config.CredentialBindingConfig{EnvironmentVariable: "DOCBANK_TEST_VISION_KEY"}
-	cfg.RenditionProfiles["vision"] = config.RenditionProfileConfig{
-		AdapterContract: vision.AdapterContract, Model: "synthetic-vision",
-		AuthorizationFingerprint: strings.Repeat("1", 64), CredentialBinding: "credential:vision",
-		DeploymentFingerprint: strings.Repeat("2", 64), DescriptorID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint,
-		DisclosureFingerprint: vision.DisclosureFingerprint(descriptor, endpoint, strings.Repeat("2", 64)),
-		MaxDocumentBytes:      1 << 20, MaxResponseBytes: 1 << 20, MaxUnits: 100,
-		RequestedArtifacts: []string{string(document.EvidenceArtifactStructured)},
-		TrustBoundary:      string(document.RenditionTrustOperatorNetwork), UploadOptionsFingerprint: strings.Repeat("4", 64),
-		Runtime: &config.RenditionRuntimeConfig{
-			Endpoint: endpoint, RequestTimeout: config.Duration(10 * time.Second),
-			AllowedCIDRs: []string{"127.0.0.0/8"}, ProxyMode: "disabled",
-			ConnectTimeout: config.Duration(time.Second), KeepAlive: config.Duration(time.Second), TLSHandshakeTimeout: config.Duration(time.Second),
-		},
-	}
-	cfg.RetrievalProfiles["lexical"] = config.RetrievalProfileConfig{LexicalLimit: 20, VectorLimit: 20}
-	cfg.ProcessingProfiles["vision"] = config.ProcessingProfileConfig{
-		Rendition: "vision", Retrieval: "lexical", AttachmentPolicyFingerprint: strings.Repeat("5", 64),
-		CompletenessFingerprint: strings.Repeat("6", 64), ConsentFingerprint: strings.Repeat("7", 64),
-		LexicalSegmenterFingerprint: strings.Repeat("8", 64), MaxDocumentChars: 100_000, MaxSegmentRunes: 2000, MaxUnitRunes: 100_000,
-		NormalizerFingerprint: strings.Repeat("9", 64), SanitizerFingerprint: strings.Repeat("a", 64), TrustBoundary: "vault-primary",
-	}
-	require.NoError(t, cfg.Validate())
-	return cfg
-}
 
 func TestDaemonDescribesAPhotoWithAConfiguredVisionProfile(t *testing.T) {
 	daemon, _, asset := startVisionDaemonWithPhoto(t, vision.ProviderID, `{"caption":"A white panorama.","tags":["panorama"],"visible_text":""}`)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	prepared, err := daemon.API().PreparePhotoAuthored(t.Context(), &apiclient.PreparePhotoAuthoredRequestOptions{Body: &api.PhotoAuthoredPrepareRequest{AssetIDs: []string{asset.ID}}})
 	require.NoError(t, err)
 	require.Len(t, prepared.Suggestions, 1)
@@ -64,7 +32,7 @@ func TestDaemonDescribesAPhotoWithAConfiguredVisionProfile(t *testing.T) {
 
 func TestDaemonFindsFacesWithAConfiguredDetectionProfile(t *testing.T) {
 	daemon, node, _ := startVisionDaemonWithPhoto(t, document.FaceDetectionProviderID, `{"faces":[{"box":{"x":0.25,"y":0.2,"width":0.2,"height":0.3},"roll":0,"facing":0.9,"eyes_open":true,"smile":false}]}`)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	page, err := daemon.API().ListPhotoFaces(t.Context(), &apiclient.ListPhotoFacesRequestOptions{PathParams: &apiclient.ListPhotoFacesPath{ContentVersionID: uuid.MustParse(node.CurrentVersionID)}})
 	require.NoError(t, err)
 	require.Len(t, page.Faces, 1)
@@ -91,33 +59,31 @@ func startVisionDaemonWithPhoto(t *testing.T, task, reply string) (*daemonconn.C
 		_, _ = w.Write(mediatest.VisionCompletion(answer))
 	}))
 	t.Cleanup(provider.Close)
-	cfg := visionProcessingConfig(t, provider.URL, task)
+	cfg := modelruntimetest.VisionProcessingConfig(t, provider.URL, task)
 	cfg.Server.APIKey = "synthetic-vision-daemon-key"
 	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
 	root := t.TempDir()
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	t.Setenv("DOCBANK_HOME", root)
-	startServe(t)
-	runtime := waitForDaemon(t, root)
+	daemonservertest.Start(t)
+	runtime := daemonservertest.WaitFor(t, root)
 	daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 
 	path := filepath.Join(t.TempDir(), "harbor.jpg")
 	require.NoError(t, os.WriteFile(path, mediatest.JPEG(1024, 768, color.White), 0o600))
-	_, err := runCLI(t, "add", path, "--dest", "/photos")
-	require.NoError(t, err)
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/photos/harbor.jpg"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/photos")
+	node := daemonservertest.ResolveNode(t, daemon, "/photos/harbor.jpg")
 	asset, err := daemon.API().GetPhotoAssetByNode(t.Context(), &apiclient.GetPhotoAssetByNodeRequestOptions{PathParams: &apiclient.GetPhotoAssetByNodePath{NodeID: node.ID}})
 	require.NoError(t, err)
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "vision"}
 	// The photo can be sent once its grid preview exists. Settling the
 	// preview worker first keeps the plan from changing before the enqueue.
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
 	require.Empty(t, plan.RenditionIneligibleReason)
 	_, err = daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, plan.ProfileFingerprint)
 	require.NoError(t, err)
-	return daemon, node, asset
+	return daemon, &node, asset
 }

@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/photostore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -25,7 +27,7 @@ func TestPhotoCheckoutRoutes(t *testing.T) {
 	t.Parallel()
 	supervisor := jobs.New(t.Context(), nil)
 	ts, catalog := newTestServer(t, func(d *api.Deps) { d.Jobs = supervisor })
-	_, err := catalog.SetLaneControl(t.Context(), store.LaneControl{Lane: store.StorageOperationKindPhotoCheckout, Paused: true, Concurrency: 1}, 1)
+	_, err := catalog.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: processingstore.StorageOperationKindPhotoCheckout, Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
 	hash, size, err := catalog.Blobs.WriteContext(t.Context(), strings.NewReader("photo bytes"))
 	require.NoError(t, err)
@@ -35,23 +37,19 @@ func TestPhotoCheckoutRoutes(t *testing.T) {
 	require.NoError(t, err)
 	_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "second.jpg", hash, size, "image/jpeg")
 	require.NoError(t, err)
-	selection := store.PhotoCheckoutSelection{All: true}
+	selection := photostore.PhotoCheckoutSelection{All: true}
 	expectedEstimate, err := catalog.EstimatePhotoCheckout(t.Context(), selection)
 	require.NoError(t, err)
 	if expectedEstimate.SkippedPhotos == nil {
-		expectedEstimate.SkippedPhotos = []store.PhotoCheckoutSkip{}
+		expectedEstimate.SkippedPhotos = []photostore.PhotoCheckoutSkip{}
 	}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/checkouts/estimate", nil, selection)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var estimate store.PhotoCheckoutEstimate
-	require.NoError(t, json.Unmarshal([]byte(body), &estimate))
+	estimate := decodeReply[photostore.PhotoCheckoutEstimate](t, http.StatusOK, response, body)
 	require.Equal(t, expectedEstimate, estimate)
 	request := api.PhotoCheckoutCreateRequest{Selection: selection, Destination: t.TempDir(), ByteLimit: 100}
 	t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.Background())) })
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/checkouts", nil, request)
-	require.Equal(t, http.StatusAccepted, response.StatusCode, body)
-	var raw map[string]jsontext.Value
-	require.NoError(t, json.Unmarshal([]byte(body), &raw))
+	raw := decodeReply[map[string]jsontext.Value](t, http.StatusAccepted, response, body)
 	require.NotContains(t, raw, "skipped_photos")
 	require.NotContains(t, raw, "skipped_photo_count")
 	var checkout map[string]jsontext.Value
@@ -75,9 +73,7 @@ func TestPhotoCheckoutRoutes(t *testing.T) {
 	registered := supervisor.Snapshot()
 	require.Len(t, registered, 1)
 	response, body = do(t, ts, http.MethodGet, "/api/v1/photos/checkouts/"+created.Checkout.ID, nil, nil)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var status api.PhotoCheckoutStatus
-	require.NoError(t, json.Unmarshal([]byte(body), &status))
+	status := decodeReply[api.PhotoCheckoutStatus](t, http.StatusOK, response, body)
 	expectedStatus, err := catalog.PhotoCheckoutStatus(t.Context(), created.Checkout.ID, "", 100)
 	require.NoError(t, err)
 	require.NotEmpty(t, expectedStatus.Checkout.DestinationIdentity)
@@ -86,14 +82,10 @@ func TestPhotoCheckoutRoutes(t *testing.T) {
 	expectedStatus.Checkout.DestinationReserved = false
 	require.Equal(t, expectedStatus, status)
 	response, body = do(t, ts, http.MethodGet, "/api/v1/photos/checkouts/"+created.Checkout.ID+"?limit=1", nil, nil)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var firstPage api.PhotoCheckoutStatus
-	require.NoError(t, json.Unmarshal([]byte(body), &firstPage))
+	firstPage := decodeReply[api.PhotoCheckoutStatus](t, http.StatusOK, response, body)
 	require.Len(t, firstPage.Entries, 1)
 	response, body = do(t, ts, http.MethodGet, "/api/v1/photos/checkouts/"+created.Checkout.ID+"?limit=1&after="+firstPage.Entries[0].FileID, nil, nil)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var lastPage api.PhotoCheckoutStatus
-	require.NoError(t, json.Unmarshal([]byte(body), &lastPage))
+	lastPage := decodeReply[api.PhotoCheckoutStatus](t, http.StatusOK, response, body)
 	require.Len(t, lastPage.Entries, 1)
 	expected, err := catalog.PhotoCheckoutStatus(t.Context(), created.Checkout.ID, firstPage.Entries[0].FileID, 1)
 	require.NoError(t, err)
@@ -105,9 +97,7 @@ func TestPhotoCheckoutRoutes(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 	}
 	response, body = do(t, ts, http.MethodGet, "/api/v1/photos/checkouts", nil, nil)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var list api.PhotoCheckoutList
-	require.NoError(t, json.Unmarshal([]byte(body), &list))
+	list := decodeReply[api.PhotoCheckoutList](t, http.StatusOK, response, body)
 	expectedList, err := catalog.ListPhotoCheckouts(t.Context())
 	require.NoError(t, err)
 	for i := range expectedList {
@@ -147,7 +137,7 @@ func TestPhotoCheckoutRoutesStartFailure(t *testing.T) {
 	cfg.Server.APIKey = testAPIKey
 	server := api.NewServer(api.Deps{Store: catalog, Blobs: blobs, VaultRoot: dir, Cfg: cfg, Jobs: supervisor})
 	t.Cleanup(server.Close)
-	payload, err := json.Marshal(api.PhotoCheckoutCreateRequest{Selection: store.PhotoCheckoutSelection{All: true}, Destination: t.TempDir(), ByteLimit: 100})
+	payload, err := json.Marshal(api.PhotoCheckoutCreateRequest{Selection: photostore.PhotoCheckoutSelection{All: true}, Destination: t.TempDir(), ByteLimit: 100})
 	require.NoError(t, err)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/api/v1/photos/checkouts", strings.NewReader(string(payload)))
 	request.RemoteAddr = "127.0.0.1:12345"
@@ -155,9 +145,7 @@ func TestPhotoCheckoutRoutesStartFailure(t *testing.T) {
 	request.Header.Set("X-Api-Key", testAPIKey)
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
-	require.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
-	var problem api.Error
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &problem))
+	problem := decodeRecorded[api.Error](t, http.StatusInternalServerError, response)
 	require.Equal(t, "internal", problem.Code)
 }
 
@@ -172,13 +160,10 @@ func TestPhotoCheckoutOperationRoutesStartFailure(t *testing.T) {
 				service = api.NewPhotoCheckoutService(*d)
 			})
 			require.NoError(t, supervisor.Shutdown(context.Background()))
-			hash, size, err := catalog.Blobs.WriteContext(t.Context(), strings.NewReader("photo"))
-			require.NoError(t, err)
-			node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "photo.jpg", hash, size, "image/jpeg")
-			require.NoError(t, err)
+			node := createStoredFile(t, catalog, catalog.RootID(), "photo.jpg", "photo", "image/jpeg")
 			asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
 			require.NoError(t, err)
-			c, _, _, root, err := service.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 100)
+			c, _, _, root, err := service.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), 100)
 			require.NoError(t, err)
 			require.NoError(t, service.Run(t.Context(), c, root))
 			require.NoError(t, root.Close())
@@ -186,10 +171,7 @@ func TestPhotoCheckoutOperationRoutesStartFailure(t *testing.T) {
 			if action == "rebind" {
 				payload = api.PhotoCheckoutRebindRequest{Destination: c.Destination}
 			}
-			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/checkouts/"+c.ID+"/"+action, nil, payload)
-			require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
-			var problem api.Error
-			require.NoError(t, json.Unmarshal([]byte(body), &problem))
+			problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/photos/checkouts/"+c.ID+"/"+action, nil, payload, http.StatusInternalServerError)
 			require.Equal(t, "internal", problem.Code)
 			current, err := catalog.PhotoCheckout(t.Context(), c.ID)
 			require.NoError(t, err)
@@ -219,7 +201,7 @@ func TestPhotoCheckoutJobsProjectLaneProgressResultsAndPausedCommit(t *testing.T
 		require.NoError(t, err)
 		secondAsset, err := catalog.PhotoAssetForNode(t.Context(), second.ID)
 		require.NoError(t, err)
-		c, _, _, root, err := service.Prepare(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID, secondAsset.ID}}, t.TempDir(), 100)
+		c, _, _, root, err := service.Prepare(t.Context(), photostore.PhotoCheckoutSelection{AssetIDs: []string{asset.ID, secondAsset.ID}}, t.TempDir(), 100)
 		require.NoError(t, err)
 		require.NoError(t, service.Run(t.Context(), c, root))
 		require.NoError(t, root.Close())
@@ -232,9 +214,7 @@ func TestPhotoCheckoutJobsProjectLaneProgressResultsAndPausedCommit(t *testing.T
 			require.Contains(t, body, "invalid_photo_checkout")
 		}()
 		response, body := do(t, ts, http.MethodPost, "/api/v1/photos/checkouts/"+c.ID+"/scan", nil, nil)
-		require.Equal(t, http.StatusAccepted, response.StatusCode, body)
-		var inspected api.PhotoCheckoutCreateResult
-		require.NoError(t, json.Unmarshal([]byte(body), &inspected))
+		inspected := decodeReply[api.PhotoCheckoutCreateResult](t, http.StatusAccepted, response, body)
 		// The scan runs as a supervisor job; Wait returns once it has finished
 		// or is durably blocked.
 		synctest.Wait()
@@ -255,16 +235,12 @@ func TestPhotoCheckoutJobsProjectLaneProgressResultsAndPausedCommit(t *testing.T
 		require.Contains(t, body, `"checkout_results":{"clean":2}`)
 		require.NotContains(t, body, `"entries":[`)
 
-		_, err = catalog.SetLaneControl(t.Context(), store.LaneControl{Lane: "photo_checkout", Paused: true, Concurrency: 1}, 1)
+		_, err = catalog.SetLaneControl(t.Context(), processingstore.LaneControl{Lane: "photo_checkout", Paused: true, Concurrency: 1}, 1)
 		require.NoError(t, err)
 		response, body = do(t, ts, http.MethodPost, "/api/v1/photos/checkouts/"+c.ID+"/commit", nil, nil)
-		require.Equal(t, http.StatusAccepted, response.StatusCode, body)
-		var committed api.PhotoCheckoutCreateResult
-		require.NoError(t, json.Unmarshal([]byte(body), &committed))
+		committed := decodeReply[api.PhotoCheckoutCreateResult](t, http.StatusAccepted, response, body)
 		response, body = do(t, ts, http.MethodGet, "/api/v1/jobs", nil, nil)
-		require.Equal(t, http.StatusOK, response.StatusCode, body)
-		var list api.JobList
-		require.NoError(t, json.Unmarshal([]byte(body), &list))
+		list := decodeReply[api.JobList](t, http.StatusOK, response, body)
 		found := false
 		for _, job := range list.Items {
 			if job.OperationID == committed.Operation.ID {

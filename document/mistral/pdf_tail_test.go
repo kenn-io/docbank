@@ -47,8 +47,7 @@ func TestDetectFormatAcceptsBoundedPDFTrailingData(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			content := append(bytes.Clone(test.pdf), test.suffix...)
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 			pages, err := formatdetect.CountPDFPages(t.Context(), content)
 			require.NoError(t, err)
@@ -59,8 +58,7 @@ func TestDetectFormatAcceptsBoundedPDFTrailingData(t *testing.T) {
 	// compressed page tree is a separate parser contract.
 	t.Run("linearized stream missing final marker", func(t *testing.T) {
 		content := bytes.TrimSuffix(linearizedStream, []byte("%%EOF\n"))
-		format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-		require.NoError(t, err)
+		format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 		require.Equal(t, "pdf", format.ID)
 	})
 }
@@ -68,8 +66,7 @@ func TestDetectFormatAcceptsBoundedPDFTrailingData(t *testing.T) {
 func TestDetectFormatUsesLastStandaloneStartXRef(t *testing.T) {
 	t.Run("accepts metadata with embedded keyword", func(t *testing.T) {
 		content := append(testPDF("scanner-metadata"), []byte("scanner_last_startxref=123\n")...)
-		format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-		require.NoError(t, err)
+		format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 		require.Equal(t, "pdf", format.ID)
 		pages, err := formatdetect.CountPDFPages(t.Context(), content)
 		require.NoError(t, err)
@@ -90,8 +87,7 @@ func TestDetectFormatAcceptsPlusPrefixedIndirectPDFStreamLength(t *testing.T) {
 	content = bytes.Replace(content, lengthObject, []byte("5 0 obj\n+42\nendobj\n"), 1)
 	content = append(content, []byte("\r\nscanner padding\x00\xff\x01\r\nEND SCAN\n")...)
 
-	format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-	require.NoError(t, err)
+	format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 	require.Equal(t, "pdf", format.ID)
 	pages, err := formatdetect.CountPDFPages(t.Context(), content)
 	require.NoError(t, err)
@@ -107,8 +103,7 @@ func TestDetectFormatAcceptsEOFMentionInCommentBeforeStartXRef(t *testing.T) {
 			comment := []byte("% producer note: %%EOF follows" + lineEnding)
 			content = bytes.Join([][]byte{content[:startXRef], comment, content[startXRef:]}, nil)
 
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 			pages, err := formatdetect.CountPDFPages(t.Context(), content)
 			require.NoError(t, err)
@@ -171,8 +166,7 @@ func TestDetectFormatAcceptsPDFXRefStreamClosureVariants(t *testing.T) {
 		{"object before startxref", streamVariant("endobj\nstartxref", "endobj\n9 0 obj\n<< /Producer (x) >>\nendobj\nstartxref")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			format, err := DetectFormat(bytes.NewReader(test.content), int64(len(test.content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(test.content), int64(len(test.content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 		})
 	}
@@ -226,8 +220,7 @@ func TestDetectFormatLinearizedXRefOutsideTail(t *testing.T) {
 	for _, padding := range []int{0, 8 << 20} {
 		t.Run(strconv.Itoa(padding), func(t *testing.T) {
 			content := pdfTailLinearizedStream(padding)
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 			pages, err := formatdetect.CountPDFPages(t.Context(), content)
 			require.NoError(t, err)
@@ -246,8 +239,7 @@ func TestDetectFormatAcceptsPlusPrefixedLinearizedPrev(t *testing.T) {
 			require.Equal(t, byte('0'), content[previous])
 			content[previous] = '+' // Keep the numeric value and every byte offset unchanged.
 
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 			pages, err := formatdetect.CountPDFPages(t.Context(), content)
 			require.NoError(t, err)
@@ -352,8 +344,7 @@ func TestDetectFormatPDFTableAtXRefReadBoundary(t *testing.T) {
 		for count := 200; count <= 206; count++ {
 			t.Run(fmt.Sprintf("%d/%d", padding, count), func(t *testing.T) {
 				content := pdfTailTable(count, strings.Repeat("\n", padding))
-				format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-				require.NoError(t, err)
+				format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 				require.Equal(t, "pdf", format.ID)
 				if padding == 0 {
 					pages, err := formatdetect.CountPDFPages(t.Context(), content)
@@ -371,8 +362,7 @@ func TestDetectFormatPDFTableWithComments(t *testing.T) {
 	for _, count := range []int{4, 204} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			content := pdfTailTable(count, "% producer note\n")
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 		})
 	}
@@ -396,8 +386,7 @@ func TestDetectFormatLinearizedTableTrailerBoundaries(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			content := pdfTailLinearizedTable(t, test.trailer, test.anchor, test.at)
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 		})
 	}
@@ -406,8 +395,7 @@ func TestDetectFormatLinearizedTableTrailerBoundaries(t *testing.T) {
 		const padding = "/Prev 861                   /ID"
 		require.Equal(t, 1, bytes.Count(content, []byte(padding)))
 		content = bytes.Replace(content, []byte(padding), []byte("/Prev 861 % startxref\n     /ID"), 1)
-		format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-		require.NoError(t, err)
+		format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 		require.Equal(t, "pdf", format.ID)
 	})
 }
@@ -422,8 +410,7 @@ func TestDetectFormatAcceptsPaddedStreamLineEndBeforeTail(t *testing.T) {
 			require.Equal(t, 1, bytes.Count(content, []byte(">>\nstream\n")))
 			content = bytes.Replace(content, []byte(">>\nstream\n"), []byte(">>\nstream"+lineEnd), 1)
 
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			require.Equal(t, "pdf", format.ID)
 		})
 	}

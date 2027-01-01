@@ -11,7 +11,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/pdftext"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const PDFTextProfileName = "docbank-pdf-text"
@@ -76,36 +77,36 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}
-	sourceBinding := store.LengthPrefixedSHA256("docbank/pdf-text-source/v1")
+	sourceBinding := processingstore.LengthPrefixedSHA256("docbank/pdf-text-source/v1")
 	descriptor := provider.Descriptor()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
 		Rendition: &document.RenditionBindingV1{ //nolint:gosec // Contains a stable non-secret local binding identity.
 			Name: "docbank-pdf-text", AdapterContract: pdftext.AdapterContract,
 			Descriptor:               document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint},
-			AuthorizationFingerprint: store.LengthPrefixedSHA256("docbank/pdf-text-authorization/v1", sourceBinding),
+			AuthorizationFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-authorization/v1", sourceBinding),
 			CredentialBinding:        "credential:local-pdf-text",
-			DeploymentFingerprint:    sourceBinding, DisclosureFingerprint: store.LengthPrefixedSHA256(
+			DeploymentFingerprint:    sourceBinding, DisclosureFingerprint: processingstore.LengthPrefixedSHA256(
 				"docbank/pdf-text-disclosure/v1", sourceBinding),
 			TrustBoundary: string(descriptor.TrustBoundary), MaxDocumentBytes: PDFTextMaxDocumentBytes,
 			MaxResponseBytes: 16 << 20, MaxUnits: 5_000,
 			RequestedArtifacts:       []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
-			UploadOptionsFingerprint: store.LengthPrefixedSHA256("docbank/pdf-text-upload/v1", sourceBinding),
+			UploadOptionsFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-upload/v1", sourceBinding),
 		},
 		EvidenceLexical: document.EvidenceLexicalPolicyV1{
-			CompletenessFingerprint:     store.LengthPrefixedSHA256("docbank/pdf-text-completeness/v1"),
-			LexicalSegmenterFingerprint: store.LengthPrefixedSHA256("docbank/pdf-text-segmenter/v1"),
+			CompletenessFingerprint:     processingstore.LengthPrefixedSHA256("docbank/pdf-text-completeness/v1"),
+			LexicalSegmenterFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-segmenter/v1"),
 			MaxDocumentChars:            16 << 20, MaxSegmentRunes: 1 << 20, MaxUnitRunes: 1 << 20,
 			NormalizedEvidenceContract: document.NormalizedEvidenceContractV1,
-			NormalizerFingerprint:      store.LengthPrefixedSHA256("docbank/pdf-text-normalizer/v1"),
+			NormalizerFingerprint:      processingstore.LengthPrefixedSHA256("docbank/pdf-text-normalizer/v1"),
 			RenditionContract:          document.RenditionContractV1,
-			SanitizerFingerprint:       store.LengthPrefixedSHA256("docbank/pdf-text-sanitizer/v1"),
+			SanitizerFingerprint:       processingstore.LengthPrefixedSHA256("docbank/pdf-text-sanitizer/v1"),
 			SourceEvidenceContract:     document.SourceEvidenceContractV1,
 		},
 		Retrieval: document.RetrievalPolicyV1{LexicalLimit: 100, VectorLimit: 100},
 		RetentionDisclosure: document.RetentionDisclosurePolicyV1{
-			AttachmentPolicyFingerprint: store.LengthPrefixedSHA256("docbank/pdf-text-attachments/v1"),
-			ConsentFingerprint:          store.LengthPrefixedSHA256("docbank/pdf-text-consent/v1", sourceBinding),
+			AttachmentPolicyFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-attachments/v1"),
+			ConsentFingerprint:          processingstore.LengthPrefixedSHA256("docbank/pdf-text-consent/v1", sourceBinding),
 			RetainSanitizedMarkdown:     true, RetainTypedArtifacts: true,
 			TrustBoundary: string(descriptor.TrustBoundary),
 		},
@@ -115,6 +116,10 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 
 // PDFPagesWithoutText reads omissions from one retained build.
 func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string) ([]int, error) {
+	return service.pdfOmittedPages(ctx, buildID, "no_text_layer")
+}
+
+func (service *Service) pdfOmittedPages(ctx context.Context, buildID, reason string) ([]int, error) {
 	build, err := service.catalog.RenditionBuild(ctx, buildID)
 	if err != nil {
 		return nil, err
@@ -126,7 +131,7 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string)
 	var pages []int
 	if evidence.Family == "pdf" {
 		for _, omission := range evidence.Omissions {
-			if omission.Reason == "no_text_layer" && omission.Locator != nil {
+			if omission.Reason == reason && omission.Locator != nil {
 				pages = append(pages, int(omission.Locator.Start))
 			}
 		}
@@ -188,7 +193,8 @@ func (r *PDFTextRunner) maxSkips() int {
 	return localTextSkipLimit
 }
 
-// Initialize grants local consent only when no prior decision exists.
+// Initialize grants local consent only when no prior decision exists. A new
+// version of the built-in profile keeps an earlier revocation or end date.
 func (r *PDFTextRunner) Initialize(ctx context.Context) error {
 	if r.profileName() != PDFTextProfileName {
 		return nil
@@ -201,24 +207,40 @@ func (r *PDFTextRunner) Initialize(ctx context.Context) error {
 			return err
 		}
 		if state == "required" {
-			return r.Service.grantProfileConsent(ctx, p, nil)
+			earlier, err := r.Service.catalog.LastDisclosureDecision(ctx, request.Principal, request.Scope, request.DisclosureFingerprint)
+			if err != nil || earlier.Decided && !earlier.Allowed {
+				return err
+			}
+			return r.Service.gate.MutateContext(ctx, func() error {
+				grants := r.Service.profileConsentGrants(p, nil)
+				if earlier.Decided {
+					// Recheck the source grant and its expiry in the transaction
+					// that copies it to the upgraded profile.
+					request.ProfileFingerprint = earlier.ActiveProfileFingerprint
+					request.PriorAuthorization = earlier.ActiveGrant
+					_, err := r.Service.catalog.GrantInheritedConsentSet(ctx, []processingstore.ProviderOperationAuthorizationRequest{request}, grants)
+					return err
+				}
+				_, err := r.Service.catalog.GrantConsentSetIfUndecided(ctx, grants)
+				return err
+			})
 		}
 	}
 	return nil
 }
 
-func (r *PDFTextRunner) targets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
+func (r *PDFTextRunner) targets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 	return r.listTargets(ctx, after, limit, false)
 }
 
-func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int, includeWaiting bool) ([]store.DocumentSummary, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
+func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int, includeWaiting bool) ([]processingstore.DocumentSummary, error) {
+	active, err := r.Service.readerConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}
 	r.checkPasswordFile()
 	p := r.Service.profiles[r.profileName()]
-	var out []store.DocumentSummary
+	var out []processingstore.DocumentSummary
 	for len(out) < limit {
 		const pageSize = 1000
 		items, err := r.Service.catalog.PDFTextTargetsAfter(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
@@ -272,7 +294,7 @@ func (r *PDFTextRunner) checkPasswordFile() uint64 {
 	return 0
 }
 
-func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary) error {
+func (r *PDFTextRunner) process(ctx context.Context, item processingstore.DocumentSummary) error {
 	s := r.Service
 	p := s.profiles[r.profileName()]
 	r.mu.Lock()
@@ -283,7 +305,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 		if node.TrashedAt != nil {
 			return nil
 		}
-		var version store.ContentVersion
+		var version corestore.ContentVersion
 		version, err = s.catalog.ContentVersionByID(ctx, item.ContentVersionID)
 		if err == nil {
 			if node.CurrentVersionID != version.ID {
@@ -295,13 +317,13 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
-				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, &prepared)
+				err = s.enqueueAutomaticPDF(ctx, node, version, p, &prepared)
 			}
 		}
 	}
-	if errors.Is(err, store.ErrRenditionJobStaleAuthority) {
+	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) {
 		current, readErr := s.catalog.NodeByID(ctx, item.NodeID)
-		if errors.Is(readErr, store.ErrNotFound) {
+		if errors.Is(readErr, corestore.ErrNotFound) {
 			return nil
 		}
 		if readErr != nil {
@@ -311,7 +333,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 			return nil
 		}
 	}
-	if errors.Is(err, store.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentExpired) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, processingstore.ErrRenditionJobStaleAuthority) || errors.Is(err, ErrSourceIneligible) || errors.Is(err, ErrPDFPasswordRequired) || errors.Is(err, ErrPlanChanged) || errors.Is(err, ErrRenditionFailed) || errors.Is(err, ErrRenditionOperatorRequired) || errors.Is(err, ErrConsentRequired) || errors.Is(err, processingstore.ErrProcessingConsentExpired) || errors.Is(err, corestore.ErrNotFound) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if revision != r.passwordRevision {
@@ -332,9 +354,28 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 	return err
 }
 
+func (service *Service) enqueueAutomaticPDF(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
+	// Bind the enqueue to the grant from before discovery was checked. A later
+	// manual build can renew rendition consent without enabling discovery.
+	request := service.renditionConsentRequest(p)
+	grant, err := service.catalog.AuthorizeProviderOperation(ctx, request)
+	if active, checkErr := service.consentRequestsActive(ctx, service.readerConsentRequests(p)); checkErr != nil || !active {
+		return checkErr
+	}
+	if err != nil {
+		return err
+	}
+	request.PriorAuthorization = &grant
+	_, _, err = service.enqueuePreparedRendition(ctx, node, version, p, request, "", false, false, prepared)
+	if errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
+		return nil
+	}
+	return err
+}
+
 // UnqueuedPending reports which eligible sources the runner has yet to queue.
 func (r *PDFTextRunner) UnqueuedPending(ctx context.Context) (func(string, int64) bool, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
+	active, err := r.Service.readerConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}
@@ -353,6 +394,14 @@ func (r *PDFTextRunner) Pending(ctx context.Context) (bool, error) {
 }
 
 func (r *PDFTextRunner) Backfill(ctx context.Context, logger *slog.Logger) error {
-	lane := Backfill[store.DocumentSummary]{Name: r.profileName(), Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	lane := Backfill[processingstore.DocumentSummary]{Name: r.profileName(), Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v processingstore.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	lane.Wake = r.wake()
 	return lane.Run(ctx)
+}
+
+func (r *PDFTextRunner) wake() <-chan struct{} {
+	if r.profileName() == PDFTextProfileName {
+		return r.Service.catalog.PDFAdded()
+	}
+	return r.Service.catalog.ScannedPDFAdded()
 }

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-29
+last_edited: 2026-12-30
 title: Embed in Go
 description: Run Docbank vaults inside a Go application with SQLite or PostgreSQL metadata.
 ---
@@ -20,8 +20,8 @@ HTTP API instead.
 You can back an embedded vault with PostgreSQL 16 or 18 using UTF-8 encoding,
 while the standalone daemon and `New` use SQLite. For each PostgreSQL vault,
 provision a dedicated schema owner and a separate runtime login, give the
-process a private local directory for its vault files, and run one owning
-process per vault catalog.
+process a private local directory, and run one owning process per vault
+catalog.
 
 Docbank's numbered PostgreSQL catalog starts at version 1. See the
 [schema lifecycle and runtime grants](https://github.com/kenn-io/docbank/blob/main/docs/internal/development.md#postgresql-schema-lifecycle)
@@ -88,6 +88,81 @@ close the vault.
 Run `SetupPostgres` and `GrantPostgresRuntime` with the new build and the
 owner connection, then reopen. For data written by a fingerprint-only
 development build, restore a portable backup into a fresh numbered catalog.
+
+### Keep content in an object store
+
+By default, a PostgreSQL vault keeps document bytes in its local vault
+directory. You can store them in an object store instead, for example when a
+local disk does not outlive a container.
+
+To set up and open a vault with object storage:
+
+1. Call `InitializePostgresObjects(ctx, owner, catalog, objects)` to create
+   the vault.
+2. Call `GrantPostgresRuntime` as usual.
+3. Call `OpenPostgresObjects(ctx, config, catalog, runtime, objects)` to open
+   it.
+
+The `objects` argument takes an `ObjectStore`, which Kit provides in
+`go.kenn.io/kit/objectstore/gcs` (Google Cloud Storage), `objectstore/s3`
+(Amazon S3), and `objectstore/local`. Your application opens the store and
+supplies credentials for the store; Docbank does not read cloud settings.
+
+```go
+objects, err := gcs.New(ctx, gcs.Config{
+    Bucket: "example-documents", Prefix: "vaults/studio", Credentials: creds,
+})
+if err != nil {
+    return err
+}
+defer objects.Close()
+vault, err := docbank.OpenPostgresObjects(
+    ctx, docbank.Config{Root: workDir}, catalog, runtime, objects,
+)
+if err != nil {
+    return err
+}
+defer vault.Close()
+```
+
+Give each vault its own empty prefix. Docbank writes one ownership object there
+and refuses a prefix that holds anything else or belongs to another catalog. If
+initialization is interrupted after claiming the prefix, a retry returns
+`ErrPostgresPrimaryUnbound`; use a fresh prefix instead.
+
+With object storage, `Config.Root` serves as a private local directory for work
+in progress. It holds nothing durable, Docbank creates it if it is missing, and
+you can start with a new directory every time.
+
+A PostgreSQL session lock limits each vault to one owning process at a time,
+and your runtime connection must reach PostgreSQL directly or through a pooler
+in session mode. While another process owns the vault, `OpenPostgresObjects`
+waits for that owner to close until `ctx` ends. If the lock's connection
+drops, operations that already started may finish, while later ones return
+`ErrOwnershipLost`. When that happens, close the vault and open it again.
+
+Docbank never replaces or deletes objects in the store. Your credentials need
+permission to create, read, and list objects, and they do not need permission
+to delete them. On Amazon S3, create permission includes
+`s3:AbortMultipartUpload`.
+
+Docbank publishes content to the object store only after checking the declared
+size and checksum, and for an HTTP upload, after `CommitUpload` allows the
+upload. A refused write stores nothing. If a write fails after publication, for
+example because the database connection drops, the object stays in the store
+with nothing referring to it, and storing the same content again reuses it.
+
+The object store holds only document content; everything else, such as folders,
+names, and search, comes from PostgreSQL. Adding a new document takes one
+upload to the store, opening a document takes one download, and an HTTP request
+for a byte range fetches only that range. Within one vault, HTTP uploads can
+run at the same time, while calls to `Create` and `Put` still run one after
+another.
+
+`Pack`, `Repack`, `GarbageCollect`, `RepairContent`, and loose compression need
+local files: those four methods return `ErrObjectStorageUnsupported`, and
+opening the vault fails if you enable loose compression. `CreateBackup` works,
+and `RestorePostgres` restores into a local vault directory.
 
 ## Run native MCP reads
 
@@ -222,8 +297,8 @@ the uploaded bytes:
 
 ```go
 CommitUpload: func(ctx context.Context, commit func() error) error {
-    mu.Lock()
-    defer mu.Unlock()
+    mu.RLock()
+    defer mu.RUnlock()
     allowed, err := canStillUpload(ctx)
     if err != nil {
         return err
@@ -234,6 +309,11 @@ CommitUpload: func(ctx context.Context, commit func() error) error {
     return commit()
 },
 ```
+
+Here `mu` is a `sync.RWMutex`, and code that withdraws access takes `mu.Lock()`.
+When a vault keeps its content in an object store, uploads can run at the same
+time and `commit` includes sending the content to the store. An exclusive lock
+here would make uploads wait for each other.
 
 The service marks every response as a download a browser may not sniff or run
 by setting `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
@@ -509,10 +589,14 @@ reranking match `docbank.ErrMediaSearchInvalid`.
 ## Read exact evidence windows
 
 Call `ReadEvidenceWindow` to read a bounded excerpt from a rendition you have
-already identified. Keep the file's vault, node, content-version, and content
-SHA-256 alongside the attachment, build, and sanitized-Markdown SHA-256
-returned by `Rendition` or document detail metadata, then pass all seven
-identities in an `EvidenceWindowRequest`:
+already identified. To find whether a compatible Markdown rendition already
+exists without starting processing, call `Vault.ResolveRenditions` with a
+profile and either a node and version or a SHA-256 and byte size (see
+[Reuse Markdown across applications](agents/integration.md#reuse-markdown-across-applications)).
+Keep the file's vault, node, content-version, and content SHA-256 alongside the
+attachment, build, and sanitized-Markdown SHA-256 returned by
+`ResolveRenditions`, `Rendition`, or document detail metadata, then pass all
+seven identities in an `EvidenceWindowRequest`:
 
 ```go
 window, err := vault.ReadEvidenceWindow(ctx, docbank.EvidenceWindowRequest{
@@ -611,9 +695,10 @@ if err != nil {
 
 Import a caption or transcript only after you bind the original. Captions use
 `application/x-subrip` with the built-in `supplied-captions` profile; they
-preserve cue timing and supplied provenance and support lexical and auto
-search, while semantic and hybrid search are not configured for supplied
-captions. Transcripts use the built-in `supplied-transcript` profile after a
+preserve supplied provenance and cue timing, except that a cue running past the
+end of the recording is cut to end with it, and support lexical and auto search,
+while semantic and hybrid search are not configured for supplied captions.
+Transcripts use the built-in `supplied-transcript` profile after a
 plan and consent grant.
 
 ```go
@@ -739,7 +824,9 @@ attached email becomes a child email, whose own attachments can be published
 separately. An explicitly attached single-part root also becomes a child.
 Each child takes its declared media type. A part declared as
 `application/octet-stream`, or with no declared type, takes the type Docbank
-detected from its bytes.
+detected from its bytes. A `.csv` file declared as
+`application/vnd.ms-excel`, as Windows mail programs often label it, becomes
+`text/csv`.
 Parts inside encrypted containers stay encrypted relations without child files.
 The receipt says whether the MIME inventory is `complete` or `partial`. It
 records unavailable, unsupported, failed, or encrypted parts and does not
@@ -910,6 +997,10 @@ raw loose content. Enabling compression does not migrate or rewrite existing
 objects. `RepairContent` preserves an existing loose object's raw or zstd
 encoding and applies this policy only when trusted bytes replace a packed or
 missing physical copy. The zero value writes new loose content as raw.
+New files stay raw regardless of either threshold if Docbank detects
+`video/*` or `application/zip` from the header.
+ZIP files detected as other formats, such as Word documents, still follow the thresholds, as do
+repairs of packed or missing copies, videos and ZIPs included.
 [Backup restore](usage/backup.md#where-does-restored-content-go) applies its own
 managed packing and compression policy, independently of these write options.
 Mixed raw, zstd, and packed content all stay readable through the same verified
@@ -1016,6 +1107,8 @@ _, err = io.Copy(dst, part.Reader)
 
 Range-read costs depend on how the object is stored:
 
+- When the vault's primary storage is an object store, Docbank downloads only
+  the requested range.
 - Raw loose content uses filesystem offsets.
 - Compressed loose content is decoded to a temporary file first.
 - Packed content is decoded in full into memory, so reading a small range can
@@ -1218,6 +1311,8 @@ To include your application's catalog in the same backup:
 3. Keep the file unchanged until `CreateBackup` returns.
 
 `RecordAs` sets the file's relative location beneath the restored vault root.
+No two files can share a name, ignoring case, and one name can't be another's
+folder, such as `app` and `app/b`.
 Coordinate your application's own writes during `Prepare`; Docbank's freeze
 pauses Docbank mutations, not changes to an unrelated application database. Do
 not call vault mutations from `Prepare` while that lock is held.
@@ -1465,6 +1560,13 @@ CGO adapter explicitly. Docbank selects the adapter when opening the vault, and 
 transaction operations run directly on that driver's `database/sql` pool.
 Standalone backup and restore paths use the same adapter boundary rather than
 silently switching SQLite implementations.
+
+If you use the CGO adapter with `github.com/mattn/go-sqlite3` v1.14.55,
+copy the `replace` line from Docbank's `go.mod` into your own to avoid slow
+writes with foreign keys enabled. The replacement applies only to v1.14.55.
+If Go selects a newer version, it ignores the replacement. Remove the line
+when you upgrade to a release that includes the
+[write performance fix](https://github.com/mattn/go-sqlite3/pull/1520).
 
 Docbank's adapters register their own `database/sql` drivers. Connection hooks
 your application registers with `modernc.org/sqlite`, such as with its

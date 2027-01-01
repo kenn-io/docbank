@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/http2/hpack"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 const testProvider = Provider("Synthetic")
@@ -58,7 +59,12 @@ func TestStatusErrorUsesOneTableForEveryStage(t *testing.T) {
 		want      document.RenditionErrorCode
 		wantCause document.RenditionErrorCode
 		retry     time.Duration
+		refused   bool
 	}{
+		{name: "submission 400", stage: StageSubmission, status: http.StatusBadRequest, want: document.RenditionErrorPolicyRejected, refused: true},
+		{name: "submission 413", stage: StageSubmission, status: http.StatusRequestEntityTooLarge, want: document.RenditionErrorPolicyRejected, refused: true},
+		{name: "result 422", stage: StageResult, status: http.StatusUnprocessableEntity, want: document.RenditionErrorPolicyRejected, refused: true},
+		{name: "job 422", stage: StageJob, status: http.StatusUnprocessableEntity, want: document.RenditionErrorMalformedEvidence},
 		{name: "submission 503", stage: StageSubmission, status: http.StatusServiceUnavailable,
 			want: document.RenditionErrorAmbiguousSubmission, wantCause: document.RenditionErrorCapacity, retry: 3 * time.Second},
 		{name: "job 503", stage: StageJob, status: http.StatusServiceUnavailable, want: document.RenditionErrorCapacity, retry: 3 * time.Second},
@@ -76,6 +82,7 @@ func TestStatusErrorUsesOneTableForEveryStage(t *testing.T) {
 			providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
 			require.True(t, ok)
 			assert.Equal(t, testCase.want, providerErr.Code())
+			assert.Equal(t, testCase.refused, errors.Is(err, document.ErrRenditionRequestRefused))
 			if testCase.wantCause != "" {
 				cause, ok := errors.AsType[*document.RenditionProviderError](errors.Unwrap(providerErr))
 				require.True(t, ok)
@@ -243,7 +250,7 @@ func TestExecutorCountsPartialBodyAndClassifiesReadFailure(t *testing.T) {
 	payload := []byte("partial provider response")
 	executor := &Executor{
 		Provider: testProvider, Origin: "http://127.0.0.1", RequestTimeout: time.Second, MaxResponseBytes: 1 << 20,
-		HTTP: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		HTTP: &http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{JSONMediaType}},
@@ -316,12 +323,6 @@ type resolverFunc func(context.Context, string) (string, error)
 
 func (resolver resolverFunc) ResolveSecret(ctx context.Context, name string) (string, error) {
 	return resolver(ctx, name)
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
 }
 
 type readerFunc func([]byte) (int, error)

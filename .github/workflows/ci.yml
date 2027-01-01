@@ -57,12 +57,17 @@ jobs:
               - scripts/install.sh
               - scripts/install.ps1
               - scripts/docs/**
-              - docs/**
+              # The job never reads docs/internal or the changelog. Exclude the
+              # changelog twice: a trailing /** also matches the file itself.
+              - docs/!(changelog.md)
+              - docs/!(internal|changelog.md)/**
               - website/**
 
+  # This compares docs with the latest release, so a new release can change the
+  # result. Run it only on pull requests that touch those docs.
   release-commands:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'release-commands')) }}
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'release-commands')) }}
     name: Released commands
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -93,7 +98,7 @@ jobs:
   postgres:
     needs: changes
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
-    name: PostgreSQL ${{ matrix.version }} metadata
+    name: PostgreSQL ${{ matrix.version }} ${{ matrix.suite }}
     runs-on: ubuntu-26.04
     # Cold builds and all test suites share this job's budget.
     timeout-minutes: 24
@@ -101,10 +106,11 @@ jobs:
       fail-fast: false
       matrix:
         version: [16, 18]
+        # The Store suite takes as long as all the others together.
+        suite: [store, other]
         # Use pgvector images so vector-index tests can install the extension.
         # Pin by version and digest so a moving tag cannot change pgvector
-        # under CI. The job name uses only the version, and a renovate.json
-        # custom manager updates these images.
+        # under CI. A renovate.json custom manager updates these images.
         include:
           - version: 16
             image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
@@ -115,7 +121,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: $/.github/actions/docker-mirror
       - uses: $/.github/actions/start-postgres
         with:
@@ -128,9 +134,10 @@ jobs:
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: linux-cgo
+          group: linux-race
+          save-owner: ${{ matrix.version == 18 && matrix.suite == 'other' }}
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -138,16 +145,26 @@ jobs:
         env:
           DOCBANK_REQUIRE_EVERYSTATE: "1"
           DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
-        run: make test-pg PG_SUITE=postgres-${{ matrix.version }}
+          PG_SUITE: postgres-${{ matrix.version }}
+        run: make ${{ matrix.suite == 'store' && 'test-pg-store' || 'test-pg PG_SKIP=store' }}
 
       - name: Upload Go test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-postgres-${{ matrix.version }}-attempt-${{ github.run_attempt }}
+          name: gotestsum-postgres-${{ matrix.version }}-${{ matrix.suite }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
+
+      # The other suites' packages are already compiled here.
+      - name: Compile the Store tests for the Go cache
+        if: matrix.version == 18 && matrix.suite == 'other' && github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
+        run: go test -race -tags fts5 -exec true ./internal/store ./internal/corestore ./internal/auditstore ./internal/processingstore ./internal/photostore ./internal/querystore ./internal/peoplestore ./internal/productionstore
+
+      - name: Save Go caches
+        if: matrix.version == 18 && matrix.suite == 'other'
+        uses: $/.github/actions/go-cache-save
 
   postgres-no-pgvector:
     needs: changes
@@ -160,7 +177,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: $/.github/actions/docker-mirror
       - uses: $/.github/actions/start-postgres
         with:
@@ -179,13 +196,13 @@ jobs:
           DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
         run: >-
           go test -tags fts5 -count=1 ./internal/store/pgschema ./docbank -run 'TestSetup|TestRuntimeCannotChangeSchema|TestGrantRuntimePostgres' &&
-          go test -tags fts5 -count=1 ./internal/store -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
+          go test -tags fts5 -count=1 ./internal/processingstore -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
 
   docs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'docs')) }}
     name: Public documentation
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 16
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
@@ -214,7 +231,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - uses: astral-sh/setup-uv@v10.3.3
 
@@ -235,7 +252,7 @@ jobs:
             echo "::error::Could not pull $image. Microsoft may not have published the image for this @playwright/test version yet."
             exit 1
           fi
-          cid=$(docker run -d --name playwright-browser-server --init --ipc=host --network host \
+          cid=$(docker run -d --user pwuser --name playwright-browser-server --init --ipc=host --network host \
             -v "$PWD:$PWD:ro" -w "$PWD" \
             "$image" \
             node node_modules/@playwright/test/cli.js run-server \
@@ -289,7 +306,7 @@ jobs:
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
     name: Web application
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 12
     steps:
       - name: Check out repository
@@ -304,7 +321,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Check and build web application
         run: make frontend-test
@@ -320,7 +337,7 @@ jobs:
 
   released-schemas:
     name: Released storage schemas
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - name: Check out full repository history
@@ -329,18 +346,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Restore Go caches
-        uses: $/.github/actions/go-cache-restore
-        with:
-          group: linux-cgo
-
-      - name: Check every release tag's storage schema
+      - name: Compare release schema fixtures with their tags
         run: bash scripts/check-released-schemas.sh
 
   report-export-browser:
@@ -348,8 +354,13 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go') || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
-    name: Browser reports and original exports
-    runs-on: ubuntu-26.04
+    name: Browser ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part takes about half of the test time.
+        part: [reports and photo tabs, contrast and photo map]
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -375,7 +386,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Install pinned Chromium
         run: |
@@ -383,18 +394,24 @@ jobs:
           kit-retry 3 5 node frontend/node_modules/@playwright/test/cli.js install chromium
 
       - name: Qualify browser workflow with both SQLite builds
-        run: make report-export-browser-test theme-contrast-browser-test similar-documents-browser-test email-search-browser-test
+        if: matrix.part == 'reports and photo tabs'
+        run: make report-export-browser-test
+
+      - name: Qualify contrast, similar documents and email search
+        if: matrix.part == 'contrast and photo map'
+        run: make theme-contrast-browser-test similar-documents-browser-test email-search-browser-test
 
       - name: Upload Playwright report-export results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report-export-attempt-${{ github.run_attempt }}
+          name: playwright-report-export-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
           path: frontend/test-results/playwright/report-export-*.json
           retention-days: 14
           if-no-files-found: ignore
 
       - name: Qualify photo map in Chromium
+        if: matrix.part == 'contrast and photo map'
         env:
           CGO_ENABLED: "0"
         run: make photo-map-browser-test
@@ -408,7 +425,19 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      # Playwright clears this directory at the start of the next suite.
+      - name: Upload photo-map failure page snapshots
+        if: always() && matrix.part == 'contrast and photo map'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: photo-map-failure-context-attempt-${{ github.run_attempt }}
+          path: .superpowers/playwright/**/error-context.md
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Qualify live photo tabs in Chromium
+        if: matrix.part == 'reports and photo tabs'
         env:
           CGO_ENABLED: "0"
         run: make photo-tabs-browser-test
@@ -436,9 +465,18 @@ jobs:
   test:
     needs: changes
     if: &go-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
-    name: Linux tests
-    runs-on: ubuntu-26.04
+    name: Linux tests shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/test-go-ci.sh assigns packages to shards.
+        shard: [1, 2, 3]
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 38
+    env:
+      # Go tests one package per CPU by default. Eight at once run out of memory
+      # on the Namespace linux-8cpu profile; four match the hosted runner.
+      GOFLAGS: -trimpath -p=4
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
@@ -455,25 +493,32 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: linux-cgo
-          save-owner: "true"
+          save-owner: ${{ matrix.shard == 1 }}
 
       - name: Check Unix installer
+        if: matrix.shard == 1
         run: sh -n scripts/install.sh
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
       - name: Check Huma API contract
+        if: matrix.shard == 1
         run: |
-          huma=go.kenn.io/kit/cmd/huma-check@3e1f59e9011e878ec595aa04aebc8a77c5292c4d
+          huma=go.kenn.io/kit/cmd/huma-check@v0.86.0
           kit-retry 3 5 go run -n "$huma"
           go run "$huma" -fix=false -tags fts5 ./...
 
       - name: Vet
+        # Pull requests skip this step: lint runs govet for each system, and go
+        # test compiles every package. On main it also fills the Go caches.
+        if: &main-shard-1 ${{ matrix.shard == 1 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: go vet -tags fts5 ./...
 
       - uses: $/.github/actions/docker-mirror
+        if: matrix.shard == 1
 
       - name: Start S3-compatible test service
+        if: matrix.shard == 1
         env:
           RUSTFS_ACCESS_KEY: docbank-test
           RUSTFS_SECRET_KEY: docbank-test-secret
@@ -481,7 +526,7 @@ jobs:
           set -eu
           name="docbank-s3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           # MinIO no longer publishes images, so tests run against RustFS 1.0.0.
-          image="docker.io/rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff"
+          image="docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff"
           if ! docker image inspect "$image" >/dev/null 2>&1; then
             kit-retry 3 5 docker pull "$image"
           fi
@@ -508,7 +553,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -516,9 +561,11 @@ jobs:
       - name: Test
         env:
           DOCBANK_REQUIRE_EVERYSTATE: "1"
+          DOCBANK_TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-go-ci.sh
 
       - name: Embedded modernc restore without FTS5 build tags
+        if: matrix.shard == 1
         env:
           CGO_ENABLED: "1"
         run: >-
@@ -531,7 +578,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-linux-amd64-cgo-attempt-${{ github.run_attempt }}
+          name: gotestsum-linux-amd64-cgo-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
@@ -558,13 +605,22 @@ jobs:
             docker rm -f "$DOCBANK_S3_CONTAINER" >/dev/null 2>&1 || true
           fi
 
+      - name: Compile the other shards' tests for the Go cache
+        if: &fill-cache ${{ matrix.shard == 1 && github.event_name == 'push' && env.GO_CACHE_HIT != 'true' }}
+        run: go test -tags fts5 -exec true ./...
+
       - name: Save Go caches
+        if: matrix.shard == 1
         uses: $/.github/actions/go-cache-save
 
   purego:
     needs: changes
     if: *go-changed-outside-queue
-    name: Pure-Go SQLite
+    name: Pure-Go SQLite shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 36
     env:
@@ -585,13 +641,14 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: linux-purego
-          save-owner: "true"
+          save-owner: ${{ matrix.shard == 1 }}
 
       - name: Vet
+        if: *main-shard-1
         run: go vet -tags fts5 ./...
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -599,27 +656,37 @@ jobs:
       - name: Test
         env:
           DOCBANK_REQUIRE_EVERYSTATE: "1"
+          DOCBANK_TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-go-ci.sh
 
       - name: Upload Go test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-linux-amd64-purego-attempt-${{ github.run_attempt }}
+          name: gotestsum-linux-amd64-purego-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
 
       - *slowest-tests
 
+      - name: Compile the other shards' tests for the Go cache
+        if: *fill-cache
+        run: go test -tags fts5 -exec true ./...
+
       - name: Save Go caches
+        if: matrix.shard == 1
         uses: $/.github/actions/go-cache-save
 
   macos:
     needs: changes
     if: *go-changed-outside-queue
     # Exercises the kqueue watch backend and other darwin-only code paths.
-    name: macOS tests
+    name: macOS tests shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -638,12 +705,15 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: macos-arm64
-          save-owner: "true"
+          save-owner: ${{ matrix.shard == 1 }}
 
       - name: Vet
+        if: *main-shard-1
         run: go vet -tags fts5 ./...
 
       - name: Test
+        env:
+          DOCBANK_TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-go-ci.sh
 
       - name: Upload Go test results
@@ -651,21 +721,27 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-darwin-arm64-cgo-attempt-${{ github.run_attempt }}
+          name: gotestsum-darwin-arm64-cgo-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
 
       - *slowest-tests
 
+      - name: Compile the other shards' tests for the Go cache
+        if: *fill-cache
+        run: go test -tags fts5 -exec true ./...
+
       - name: Save Go caches
+        if: matrix.shard == 1
         uses: $/.github/actions/go-cache-save
 
   lint:
     needs: changes
     if: *go-changed
     name: golangci-lint
-    runs-on: ubuntu-26.04
+    # Lint runs out of memory on the Namespace linux-4cpu profile.
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 23
     steps:
       - name: Check out repository
@@ -682,30 +758,24 @@ jobs:
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: linux-lint
+          # Another linter version cannot use the old results, so it needs a key of its own.
+          group: linux-lint-${{ hashFiles('.custom-gcl.yml') }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           save-owner: "true"
           extra-path: ~/.cache/golangci-lint
 
-      - name: Reject timing suppressions
-        run: make check-timing-suppressions
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
-      - name: Run golangci-lint
-        uses: step-security/golangci-lint-action@v9.3.0
+      - uses: jdx/mise-action@v5.6.2
         with:
-          version: v2.15.0
-          # The job's Go cache group carries the analysis cache; the action's own key never refreshes.
-          skip-cache: true
+          install: false
 
-      # Reuse the binary the action built; a second action step would build it for Windows.
-      - name: Run golangci-lint for Windows
-        env:
-          GOOS: windows
-        run: ./custom-gcl run ./...
+      - name: Build golangci-lint
+        run: kit-retry 3 5 make custom-gcl lint-workflow-retries
 
-      - name: Run golangci-lint for macOS
-        env:
-          GOOS: darwin
-        run: ./custom-gcl run ./...
+      - name: Run golangci-lint for Linux, Windows, and macOS
+        run: make lint-ci LINT_GOOS=linux,windows,darwin
 
       - name: Save Go caches
         uses: $/.github/actions/go-cache-save
@@ -714,6 +784,8 @@ jobs:
     needs: changes
     if: *go-changed-outside-queue
     env:
+      # After an update, change the name and the checksum below too.
+      # renovate: datasource=github-releases depName=mstorsjo/llvm-mingw versioning=loose
       LLVM_MINGW_VERSION: "20260602"
       LLVM_MINGW_NAME: llvm-mingw-20260602-ucrt-aarch64
       LLVM_MINGW_SHA256: cb5c20fbe1808e31ada5cbe4efd9daa2fee19c91dac6ec5ca1ac46a9c7247e37
@@ -778,7 +850,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [scriptblock]::Create((Get-Content -Raw scripts/install.ps1)) | Out-Null
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
         if: matrix.goarch == 'arm64'
 
       - name: Restore pinned ARM64 compiler archive
@@ -819,14 +891,14 @@ jobs:
           key: ${{ steps.llvm_mingw_archive.outputs.cache-primary-key }}
 
       - name: Build
-        if: matrix.shard == 4
+        if: ${{ matrix.shard == 4 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         env:
           CGO_ENABLED: "1"
           GOARCH: ${{ matrix.goarch }}
         run: go build -tags fts5 ./...
 
       - name: Vet
-        if: matrix.shard == 4
+        if: ${{ matrix.shard == 4 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         env:
           CGO_ENABLED: "1"
           GOARCH: ${{ matrix.goarch }}

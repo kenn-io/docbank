@@ -45,33 +45,6 @@ func TestClientAgainstLocalService(t *testing.T) {
 	}
 }
 
-func TestLlamaClientAgainstLocalService(t *testing.T) {
-	endpoint := os.Getenv("GLMOCR_LLAMA_INTEGRATION_ENDPOINT")
-	fixture := os.Getenv("GLMOCR_INTEGRATION_FIXTURE")
-	if endpoint == "" || fixture == "" {
-		t.Skip("set GLMOCR_LLAMA_INTEGRATION_ENDPOINT and GLMOCR_INTEGRATION_FIXTURE")
-	}
-	source, normalize := integrationSource(t, fixture)
-	policy, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{Endpoint: endpoint, MaxDocumentBytes: glmocr.MaxDocumentBytes, MaxResponseBytes: glmocr.MaxResponseBytes, NormalizePolicy: normalize})
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := glmocr.NewLlamaClient(policy, glmocr.ClientConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := client.Health(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	result, err := client.Process(t.Context(), source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Document.Units) == 0 || result.Document.Units[0].Text == "" {
-		t.Fatal("empty normalized result")
-	}
-}
-
 func integrationSource(t *testing.T, fixture string) (ocr.Source, document.NormalizePolicy) {
 	t.Helper()
 	content, err := os.ReadFile(fixture)

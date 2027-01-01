@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestAddURLImportsEvidence(t *testing.T) {
@@ -30,6 +34,7 @@ func TestAddURLImportsEvidence(t *testing.T) {
 	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), home) })
 	content := "synthetic filing\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "synthetic-token", r.URL.Query().Get("signature"))
 		// Stop the daemon the CLI started before downloading, so the upload must start a new one.
 		stopped, err := daemonconn.Stop(r.Context(), home)
 		assert.NoError(t, err)
@@ -37,7 +42,7 @@ func TestAddURLImportsEvidence(t *testing.T) {
 		_, _ = io.WriteString(w, content)
 	}))
 	defer server.Close()
-	requested := server.URL + "/filing.txt"
+	requested := server.URL + "/filing.txt?signature=synthetic-token"
 	command := exec.CommandContext(t.Context(), binary, "document", "add", requested, "--allow-http", "--dest", "/cases/filings", "--json")
 	out, err := command.CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -53,6 +58,21 @@ func TestAddURLImportsEvidence(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, ingestID, page.Items[0].IngestID)
 	require.NotNil(t, page.Items[0].URLFetch)
+	assert.Equal(t, server.URL+"/filing.txt", page.Items[0].OriginalPath)
+	assert.NotContains(t, string(evidence), "synthetic-token")
+}
+
+func checkURLSpoolCleanup(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	t.Cleanup(func() {
+		files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
+		require.NoError(t, err)
+		assert.Empty(t, files)
+	})
 }
 
 func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
@@ -63,7 +83,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 		chunked                                               bool
 	}{
 		{name: "boundary", target: "/files/report%20one.txt?q=1", bytes: 4, cap: 4, want: "report one.txt"},
-		{name: "redirect evidence", target: "/download?id=7", finalTarget: "/files/filing.txt", bytes: 4, cap: 4, want: "filing.txt", etag: "W/\"edition-\xff\"", lastModified: "Wed, 21 Oct 2015 07:28:00 GMT"},
+		{name: "redirect evidence", target: "/download?id=7", finalTarget: "/files/filing.txt?signature=private", bytes: 4, cap: 4, want: "filing.txt", etag: "W/\"edition-\xff\"", lastModified: "Wed, 21 Oct 2015 07:28:00 GMT"},
 		{name: "disposition", disposition: `attachment; filename="server.txt"`, target: "/", bytes: 4, cap: 4, want: "server.txt"},
 		{name: "newline path", target: "/report%0Aone.txt", bytes: 4, cap: 4, want: "download"},
 		{name: "backslash path", target: "/report%5Cone.txt", bytes: 4, cap: 4, want: "download"},
@@ -80,10 +100,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.ErrorContains(t, err, tc.message)
 				return
 			}
-			tmp := t.TempDir()
-			t.Setenv("TMPDIR", tmp)
-			t.Setenv("TMP", tmp)
-			t.Setenv("TEMP", tmp)
+			checkURLSpoolCleanup(t)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "identity", r.Header.Get("Accept-Encoding"))
 				if tc.finalTarget != "" && r.URL.Path == "/download" {
@@ -113,7 +130,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.NoError(t, err)
 				assert.EqualValues(t, tc.bytes, download.size)
 				assert.Equal(t, tc.want, download.name)
-				assert.Equal(t, server.URL+tc.target, download.fetch.RequestedURL)
+				assert.Equal(t, server.URL+strings.Split(tc.target, "?")[0], download.fetch.RequestedURL)
 				final := tc.target
 				if tc.finalTarget != "" {
 					final = tc.finalTarget
@@ -121,17 +138,21 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 					assert.Equal(t, []byte(tc.lastModified), download.fetch.LastModified)
 					assert.NotEmpty(t, download.fetch.FetchedAt)
 				}
-				assert.Equal(t, server.URL+final, download.fetch.FinalURL)
+				assert.Equal(t, server.URL+strings.Split(final, "?")[0], download.fetch.FinalURL)
 				require.NoError(t, download.file.Close())
 				require.NoError(t, os.Remove(download.file.Name()))
 			}
-			files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
-			require.NoError(t, err)
-			assert.Empty(t, files)
 		})
 	}
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	defer plain.Close()
+	credentialURL := strings.Replace(plain.URL, "://", "://user:password@", 1)
+	download, err := fetchURL(t.Context(), *plain.Client(), credentialURL, true, 4)
+	if download != nil {
+		_ = download.file.Close()
+		_ = os.Remove(download.file.Name())
+	}
+	require.ErrorContains(t, err, "credentials")
 	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.URL, http.StatusFound) }))
 	defer redirect.Close()
 	for _, raw := range []string{plain.URL, redirect.URL} {
@@ -142,6 +163,17 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 		_ = download.file.Close()
 		_ = os.Remove(download.file.Name())
 	}
+}
+
+func TestAddURLValidatesBeforeVaultProbe(t *testing.T) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.NotEqual(t, "/api/v1/vault", r.URL.Path)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := runCLI(t, "document", "add", "http://example.com/filing.txt")
+	require.ErrorContains(t, err, "--allow-http")
+	_, err = runCLI(t, "document", "add", "https://example.com/filing.txt", "--max-bytes", "0")
+	require.ErrorContains(t, err, "--max-bytes must be between")
 }
 
 func TestAddURLValidatesUsage(t *testing.T) {
@@ -182,7 +214,13 @@ func TestAddURLInterruptRemovesSpool(t *testing.T) {
 	defer server.Close()
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	setupFakeDaemon(t, http.NotFound)
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/vault" {
+			assert.NoError(t, json.MarshalWrite(w, api.VaultInfo{VaultID: "test"}))
+			return
+		}
+		http.NotFound(w, r)
+	})
 	tmp, home := t.TempDir(), os.Getenv("DOCBANK_HOME")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -215,4 +253,75 @@ func TestAddURLInterruptRemovesSpool(t *testing.T) {
 
 func TestIsURLSourcePreservesLocalColonFile(t *testing.T) {
 	assert.False(t, isURLSource("https:2026.txt"))
+}
+
+func TestFetchURLContentEncoding(t *testing.T) {
+	plain := bytes.Repeat([]byte("name,count\napple,3\n"), 64)
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	_, err := writer.Write(plain)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	compressed := buf.Bytes()
+	limit := int64(len(plain))
+	require.Less(t, int64(len(compressed)), limit)
+	var empty bytes.Buffer
+	writer.Reset(&empty)
+	require.NoError(t, writer.Close())
+	emptyMember := empty.Bytes()
+
+	for _, tc := range []struct {
+		name, filename string
+		headers        []string
+		body           []byte
+		maxBytes       int64
+		want           []byte
+		message        string
+	}{
+		{"csv", "data.csv", []string{"gzip"}, compressed, limit, plain, ""},
+		{"alias", "data.csv", []string{"identity, X-GZip"}, compressed, limit, plain, ""},
+		{"gzip file", "data.csv.gz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"archive", "data.TGZ", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed SVG", "logo.svgz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"long gzip extension", "data.gzip", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"taz archive", "data.taz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed EMF", "drawing.emz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed WMF", "drawing.wmz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed VGM", "track.vgz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"brotli file", "asset.data.br", []string{"br"}, plain, limit, plain, ""},
+		{"zstd file", "asset.zst", []string{"zstd"}, plain, limit, plain, ""},
+		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "could not be decompressed"},
+		{"unsupported", "data.csv", []string{"identity", "br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
+		{"compressed size", "data.csv", []string{"gzip"}, bytes.Repeat(emptyMember, 2), int64(len(emptyMember)), nil, fmt.Sprintf("download exceeds %d bytes", len(emptyMember))},
+		{"compressed header size", "data.csv", []string{"gzip"}, compressed, 5, nil, "download exceeds 5 bytes"},
+		{"decoded size", "data.csv", []string{"gzip"}, compressed, limit - 1, nil, "download exceeds"},
+		{"truncated", "data.csv", []string{"gzip"}, compressed[:len(compressed)-1], limit, nil, "downloading:"},
+		{"bad header", "data.csv", []string{"gzip"}, plain, limit, nil, "downloading:"},
+		{"stacked", "data.csv", []string{"gzip", "br"}, compressed, limit, nil, "gzip, br"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkURLSpoolCleanup(t)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, header := range tc.headers {
+					w.Header().Add("Content-Encoding", header)
+				}
+				_, _ = w.Write(tc.body)
+			}))
+			defer server.Close()
+			download, err := fetchURL(t.Context(), *server.Client(), server.URL+"/"+tc.filename, false, tc.maxBytes)
+			if tc.message != "" {
+				require.ErrorContains(t, err, tc.message)
+				assert.Nil(t, download)
+				return
+			}
+			require.NoError(t, err)
+			got, err := io.ReadAll(download.file)
+			require.NoError(t, download.file.Close())
+			require.NoError(t, os.Remove(download.file.Name()))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.EqualValues(t, len(tc.want), download.size)
+			assert.Equal(t, modelruntimetest.SHA256HexBytes(tc.want), download.digest)
+		})
+	}
 }

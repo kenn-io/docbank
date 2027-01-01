@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,9 +25,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/processing"
-	storepkg "go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/sqlite"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -36,8 +39,8 @@ func TestPackageExportIssuesOneUseVerifiedArchive(t *testing.T) {
 	srv, catalog := newPackageTestServer(t)
 	node := createFileWithChecksum(t, catalog, "synthetic.txt", "synthetic package export")
 	occurrence := strings.Repeat("d", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), storepkg.SnapshotSealRequest{
-		SnapshotID: uuid.NewString(), Members: []storepkg.CollectionSnapshotMember{{
+	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+		SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{{
 			Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 			BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: occurrence, FamilyOrder: 1,
 			DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
@@ -67,8 +70,8 @@ func TestPackageExportMissingRequiredRepresentation(t *testing.T) {
 	srv, catalog := newPackageTestServer(t)
 	node := createFileWithChecksum(t, catalog, "synthetic.txt", "synthetic content")
 	occurrence := strings.Repeat("d", 32)
-	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), storepkg.SnapshotSealRequest{
-		SnapshotID: uuid.NewString(), Members: []storepkg.CollectionSnapshotMember{{
+	snapshot, err := catalog.SealCollectionSnapshot(t.Context(), productionstore.SnapshotSealRequest{
+		SnapshotID: uuid.NewString(), Members: []querystore.CollectionSnapshotMember{{
 			Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
 			BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: occurrence, FamilyOrder: 1,
 			DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
@@ -159,23 +162,8 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 	t.Parallel()
 	for _, afterPublication := range []bool{false, true} {
 		t.Run(fmt.Sprintf("after_publication_%t", afterPublication), func(t *testing.T) {
-			gate := api.NewOperationGate()
-			server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
-			srv := &testServer{ts: server}
-			response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-				Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
-			}))
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			var preview api.PackagePreflight
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-			require.False(t, preview.Blocking)
-			request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
-				Name: "cancellation-snapshot", OperationID: uuid.NewString()}
-			response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
-			require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-			var admitted api.PackageImportJob
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
-			db, err := storepkg.DefaultSQLiteDriver().Open(catalog.DBPath,
+			gate, srv, catalog, request, admitted := startPackageCancellation(t, "cancellation-snapshot")
+			db, err := corestore.DefaultSQLiteDriver().Open(catalog.DBPath,
 				sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -219,10 +207,12 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 2, progress.Committed, "committed receipts survive either outcome")
 			var snapshots, members, representations int
-			require.NoError(t, db.QueryRow(`SELECT (SELECT COUNT(*) FROM collection_snapshots),
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM collection_snapshots),
 				(SELECT COUNT(*) FROM collection_snapshot_members),
 				(SELECT COUNT(*) FROM collection_snapshot_representations)`).Scan(&snapshots, &members, &representations))
+			wantMembers := 0
 			if afterPublication {
+				wantMembers = 2
 				require.NoError(t, workerErr)
 				require.Equal(t, "complete", pkg.State)
 				require.NotEmpty(t, pkg.SnapshotID)
@@ -231,22 +221,267 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, retained, 2)
 			} else {
-				require.ErrorIs(t, workerErr, storepkg.ErrPackageConflict)
+				require.ErrorIs(t, workerErr, querystore.ErrPackageConflict)
 				require.Equal(t, "cancelled", pkg.State)
 				require.Empty(t, pkg.SnapshotID)
 				require.Zero(t, snapshots)
 				require.Zero(t, members)
 				require.Zero(t, representations)
 			}
+			require.NoError(t, db.Close())
+			checkPackageReceipts(t, srv, catalog, pkg.PackageID, wantMembers, "", false, "DOC-A", "DOC-B")
 		})
 	}
+}
+
+func TestPackageImportStatusReportsSourceChange(t *testing.T) {
+	t.Parallel()
+	srv, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking)
+	file := filepath.Join(root, "VOL001", "NATIVES", "DOC-B.pdf")
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	data[0] ^= 1
+	require.NoError(t, os.WriteFile(file, data, 0o600))
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
+		Name: "synthetic-package", OperationID: uuid.NewString()}
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.Error(t, err)
+	status := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	var job api.PackageImportJob
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &job))
+	require.Equal(t, "failed", job.State)
+	require.Zero(t, job.Committed)
+	require.Equal(t, 2, job.Total)
+	require.Zero(t, job.GapCount)
+	require.Equal(t, "source_changed", job.FailureCode)
+	require.Equal(t, "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight.", job.FailureHint)
+	for _, private := range []string{root, "VOL001", "DOC-B.pdf", "package source root", err.Error()} {
+		require.NotContains(t, status.Body.String(), private)
+	}
+
+	response = srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	request = api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "unchanged-package", OperationID: uuid.NewString()}
+	admitted = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	status = srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &job))
+	require.Equal(t, "complete", job.State)
+	require.NotContains(t, status.Body.String(), "failure_code")
+	require.NotContains(t, status.Body.String(), "failure_hint")
+}
+
+func TestPackageImportStatusReportsInventoryLimitDrift(t *testing.T) {
+	t.Parallel()
+	srv, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking)
+	file := filepath.Join(root, "oversized")
+	f, err := os.Create(file)
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(51<<30)) //nolint:kennlint // benchtest: sparse file above the size limit
+	require.NoError(t, f.Close())
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
+		Name: "synthetic-package", OperationID: uuid.NewString()}
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.Error(t, err)
+	status := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	var job api.PackageImportJob
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &job))
+	require.Equal(t, "failed", job.State)
+	require.Zero(t, job.Committed)
+	require.Equal(t, 2, job.Total)
+	require.Zero(t, job.GapCount)
+	require.Equal(t, "source_changed", job.FailureCode)
+	require.Equal(t, "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight.", job.FailureHint)
+	for _, private := range []string{root, "oversized", "package source root", err.Error()} {
+		require.NotContains(t, status.Body.String(), private)
+	}
+
+	require.NoError(t, os.Remove(file))
+	response = srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	request = api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "unchanged-package", OperationID: uuid.NewString()}
+	admitted = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	status = srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &job))
+	require.Equal(t, "complete", job.State)
+	require.NotContains(t, status.Body.String(), "failure_code")
+	require.NotContains(t, status.Body.String(), "failure_hint")
+}
+
+func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
+	t.Parallel()
+	gate, srv, catalog, request, admitted := startPackageCancellation(t, "partial-cancellation")
+	secondKey, err := productionstore.PackageRecordKey("ab-package.dat", 3, "DOC-B")
+	require.NoError(t, err)
+	pendingPath := "/" + admitted.PackageID + "/" + productionstore.PackageOccurrenceID(admitted.PackageID, secondKey) + "-00-native.pdf"
+	cancelled := false
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+		Mutate: func(ctx context.Context, fn func() error) error {
+			if err := gate.MutateContext(ctx, fn); err != nil || cancelled {
+				return err
+			}
+			_, err := catalog.NodeByPath(ctx, pendingPath)
+			if errors.Is(err, corestore.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			progress, err := catalog.PackageImportProgress(ctx, admitted.PackageID)
+			if err != nil {
+				return err
+			}
+			if progress.Committed == 0 {
+				return nil
+			}
+			require.Equal(t, 1, progress.Committed)
+			response := srv.call(t, http.MethodPost, "/api/v1/packages/imports/"+request.OperationID+"/cancel", "", nil)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			cancelled = true
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.Error(t, err)
+	require.True(t, cancelled)
+	pkg, err := catalog.Package(t.Context(), admitted.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", pkg.State)
+	require.Empty(t, pkg.SnapshotID)
+	_, err = catalog.NodeByPath(t.Context(), pendingPath)
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+	checkPackageReceipts(t, srv, catalog, admitted.PackageID, 0, secondKey, true, "DOC-A")
+}
+
+func startPackageCancellation(t *testing.T, name string) (*api.OperationGate, *testServer, *testStore, api.PackageImportRequest, api.PackageImportJob) {
+	t.Helper()
+	gate := api.NewOperationGate()
+	server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
+	srv := &testServer{ts: server}
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking)
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: name, OperationID: uuid.NewString()}
+	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	var admitted api.PackageImportJob
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+	return gate, srv, catalog, request, admitted
+}
+
+func checkPackageReceipts(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, absentRowID string, restart bool, docIDs ...string) api.PackageReceiptPage {
+	t.Helper()
+	base := "/api/v1/packages/by-id/" + packageID
+	read := func(srv *testServer) api.PackageReceiptPage {
+		t.Helper()
+		response := srv.get(t, base+"/members")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var members api.PackageMemberPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &members))
+		require.Len(t, members.Items, memberCount)
+
+		response = srv.get(t, base+"/receipts?limit="+strconv.Itoa(len(docIDs)))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page api.PackageReceiptPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.Len(t, page.Items, len(docIDs))
+		require.Equal(t, page.Items[len(page.Items)-1].RowID, page.NextAfterRowID)
+		var got []string
+		for _, item := range page.Items {
+			response = srv.get(t, base+"/records/"+item.RowID)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var row api.PackageRecord
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &row))
+			var sender loadfile.Record
+			require.NoError(t, json.Unmarshal(row.RawJSON, &sender))
+			got = append(got, sender.DocID)
+		}
+		require.ElementsMatch(t, docIDs, got)
+		if absentRowID != "" {
+			response = srv.get(t, base+"/records/"+absentRowID)
+			require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+		}
+		response = srv.get(t, base+"/receipts?after_row_id="+page.NextAfterRowID)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var end api.PackageReceiptPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &end))
+		require.Equal(t, []productionstore.PackageCommittedReceipt{}, end.Items)
+		require.Equal(t, page.NextAfterRowID, end.AfterRowID)
+		require.Empty(t, end.NextAfterRowID)
+		return page
+	}
+	before := read(srv)
+	if !restart {
+		return before
+	}
+	srv.ts.Close()
+	catalog.Server.Close()
+	require.NoError(t, catalog.Blobs.Close())
+	require.NoError(t, catalog.Close())
+	server, _ := newTestServerAt(t, filepath.Dir(catalog.DBPath), nil)
+	require.Equal(t, before, read(&testServer{ts: server}))
+	return before
 }
 
 func TestPackageImportPreservesRepeatedImageKeysAcrossPages(t *testing.T) {
 	t.Parallel()
 	srv, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	opt := filepath.Join(root, "VOL001", "DATA", "ab-package.opt")
+	raw, err := os.ReadFile(opt)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(opt, []byte(strings.Replace(string(raw), "IMAGES", "VOL001\\IMAGES", 1)), 0o600))
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
 	}))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var preview api.PackagePreflight
@@ -295,7 +530,7 @@ func TestPackagePreflightAdmitsObjectAboveFormerBound(t *testing.T) {
 	path := filepath.Join(root, "VOL001", "large.pdf")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
-	require.NoError(t, file.Truncate(1<<32+1))
+	require.NoError(t, file.Truncate(1<<32+1)) //nolint:kennlint // benchtest: sparse file above the former size limit
 	require.NoError(t, file.Close())
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
@@ -409,12 +644,12 @@ func TestPreflightPersistsOneExpiringRowAndMutatesNothingElse(t *testing.T) {
 	assert.NotEmpty(t, out.ExpiresAt)
 	read := srv.get(t, "/api/v1/packages/preflights/"+out.PreflightID)
 	require.Equal(t, 200, read.Code, read.Body.String())
-	driver := storepkg.DefaultSQLiteDriver()
+	driver := corestore.DefaultSQLiteDriver()
 	db, err := driver.Open(store.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var locator, profileJSON, mappingJSON string
-	require.NoError(t, db.QueryRow(`SELECT source_locator,profile_json,mapping_json FROM package_preflights WHERE preflight_id=?`, out.PreflightID).Scan(&locator, &profileJSON, &mappingJSON))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT source_locator,profile_json,mapping_json FROM package_preflights WHERE preflight_id=?`, out.PreflightID).Scan(&locator, &profileJSON, &mappingJSON))
 	assert.Equal(t, root, locator)
 	assert.NotEmpty(t, profileJSON)
 	assert.NotEmpty(t, mappingJSON)
@@ -475,6 +710,11 @@ func TestPreflightReportsBlockingDiagnosticsWithoutRefusingTheRequest(t *testing
 	assert.True(t, out.Blocking)
 	assert.NotEmpty(t, out.Diagnostics)
 	assert.Equal(t, len(out.Diagnostics), out.DiagnosticCount)
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, api.PackageImportRequest{
+		PreflightID: out.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.NewString(), AcceptPartial: true,
+	}), nil)
+	require.Equal(t, http.StatusConflict, admitted.Code, admitted.Body.String())
+	assert.Contains(t, admitted.Body.String(), "blocking problems")
 }
 
 func TestPreflightManifestBindsSameSizeSourceByteChanges(t *testing.T) {
@@ -520,14 +760,15 @@ func TestPreflightDiagnosticsAreCountedAndPaged(t *testing.T) {
 	require.Equal(t, 200, response.Code, response.Body.String())
 	var out api.PackagePreflight
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
-	assert.Equal(t, 300, out.DiagnosticCount)
+	// 300 missing pages, and one warning for the images the page map no longer lists.
+	assert.Equal(t, 301, out.DiagnosticCount)
 	assert.Len(t, out.Diagnostics, 250)
 
 	first := srv.get(t, "/api/v1/packages/preflights/"+out.PreflightID+"/diagnostics?limit=100")
 	require.Equal(t, 200, first.Code, first.Body.String())
 	var page api.PackageDiagnosticPage
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
-	assert.Equal(t, 300, page.Total)
+	assert.Equal(t, 301, page.Total)
 	assert.Len(t, page.Diagnostics, 100)
 	require.NotEmpty(t, page.NextCursor)
 	for _, cursor := range []string{"!invalid", "b3RoZXI6MA"} {
@@ -602,7 +843,7 @@ func TestPreflightUsesSingleDeclaredVolumeWithoutNameHeuristics(t *testing.T) {
 	optPath := filepath.Join(root, "DISC001", "DATA", "ab-package.opt")
 	rawOPT, err := os.ReadFile(optPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(optPath, []byte(strings.ReplaceAll(string(rawOPT), "VOL001", "DISC001")), 0o600))
+	require.NoError(t, os.WriteFile(optPath, []byte(strings.ReplaceAll(string(rawOPT), "VOL001,IMAGES", `DISC001,DISC001\IMAGES`)), 0o600))
 	rawBody, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
 	require.NoError(t, err)
 	response := srv.post(t, string(rawBody))
@@ -611,6 +852,26 @@ func TestPreflightUsesSingleDeclaredVolumeWithoutNameHeuristics(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 	assert.False(t, out.Blocking)
 	require.Equal(t, []api.PackageVolume{{Ordinal: 1, VolumeName: "DISC001", DeclaredRoot: "DISC001"}}, out.Volumes)
+}
+
+func TestPreflightRejectsTraversalBehindVolumePrefix(t *testing.T) {
+	t.Parallel()
+	srv, _ := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	opt := filepath.Join(root, "VOL001", "DATA", "ab-package.opt")
+	raw, err := os.ReadFile(opt)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(opt, []byte(strings.Replace(string(raw), "IMAGES", "VOL001\\..\\VOL001\\IMAGES", 1)), 0o600))
+	body, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
+	require.NoError(t, err)
+	response := srv.post(t, string(body))
+	require.Equal(t, 200, response.Code, response.Body.String())
+	var out api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+	require.True(t, out.Blocking)
+	require.Len(t, out.Diagnostics, 2)
+	assert.Equal(t, "image_missing", out.Diagnostics[0].Code)
+	assert.Equal(t, "unimported_files", out.Diagnostics[1].Code)
 }
 
 func TestPreflightReportsCorrectableInputErrors(t *testing.T) {
@@ -674,7 +935,7 @@ func TestPreflightReadsLFPPageMap(t *testing.T) {
 	srv, _ := newPackageTestServer(t)
 	root := syntheticPackageRoot(t)
 	require.NoError(t, os.Remove(filepath.Join(root, "VOL001", "DATA", "ab-package.opt")))
-	lfp := "## synthetic page map\nIM,DOC-A,D,0,@VOL001;IMAGES\\001;DOC-A-1.tif;2,0\nIM,DOC-A,,0,@VOL001;IMAGES\\001;DOC-A-2.tif;2,0\nIM,DOC-B,D,0,@VOL001;IMAGES\\001;DOC-B-1.tif;2,90\n"
+	lfp := "## synthetic page map\nIM,DOC-A,D,0,@VOL001;VOL001\\IMAGES\\001;DOC-A-1.tif;2,0\nIM,DOC-A,,0,@VOL001;IMAGES\\001;DOC-A-2.tif;2,0\nIM,DOC-B,D,0,@VOL001;IMAGES\\001;DOC-B-1.tif;2,90\n"
 	path := filepath.Join(root, "VOL001", "DATA", "ab-package.lfp")
 	require.NoError(t, os.WriteFile(path, []byte(lfp), 0o600))
 	body, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
@@ -708,7 +969,8 @@ func TestPreflightRequiresFirstPageDocumentBoundary(t *testing.T) {
 			var out api.PackagePreflight
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 			assert.True(t, out.Blocking)
-			require.Len(t, out.Diagnostics, 1)
+			require.Len(t, out.Diagnostics, 2)
+			assert.Equal(t, "unimported_files", out.Diagnostics[1].Code)
 			assert.Equal(t, "image_boundary_missing", out.Diagnostics[0].Code)
 			assert.Equal(t, "blocking", out.Diagnostics[0].Severity)
 			assert.Equal(t, "DOC-A", out.Diagnostics[0].RowID)
@@ -833,7 +1095,9 @@ func TestPreflightUsesCSVNormalizationForQuotedMultilineFields(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var out api.PackagePreflight
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
-	require.False(t, out.Blocking, "%+v", out.Diagnostics)
+	// The rows have no files, which is all that stops this package.
+	require.Len(t, out.Diagnostics, 1, "%+v", out.Diagnostics)
+	require.Equal(t, "no_importable_records", out.Diagnostics[0].Code)
 	require.Equal(t, 2, out.Records)
 	manifest, err := catalog.Blobs.OpenContext(t.Context(), out.ManifestSHA256)
 	require.NoError(t, err)

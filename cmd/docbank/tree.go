@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var treeJSON bool
@@ -56,6 +56,8 @@ type treeWalker struct {
 	omissions  []treeOmission
 }
 
+var treeVault vaultFlags
+
 var treeCmd = &cobra.Command{
 	Example: `  docbank document tree
   docbank document tree /cases --depth 2
@@ -82,7 +84,7 @@ var treeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := treeVault.connect(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -92,7 +94,7 @@ var treeCmd = &cobra.Command{
 			return err
 		}
 		if root.Kind != "dir" {
-			return fmt.Errorf("%s: %w", raw, store.ErrNotDir)
+			return fmt.Errorf("%s: %w", raw, corestore.ErrNotDir)
 		}
 		walker := treeWalker{
 			daemonconn: c, maxDepth: treeDepth, maxEntries: treeMaxEntries,
@@ -183,12 +185,12 @@ func (w *treeWalker) omitChildren(
 }
 
 func writeTree(w io.Writer, listing treeListing) error {
-	if _, err := fmt.Fprintln(w, listing.Root.Path); err != nil {
+	if _, err := fmt.Fprintln(w, displayName(listing.Root.Path)); err != nil {
 		return fmt.Errorf("writing tree: %w", err)
 	}
 	for _, item := range listing.Items {
 		if _, err := fmt.Fprintf(w, "%s%s  [%s]\n",
-			strings.Repeat("  ", item.Depth), item.Node.Name,
+			strings.Repeat("  ", item.Depth), displayName(item.Node.Name),
 			formatNodeSelector(item.Node.ID)); err != nil {
 			return fmt.Errorf("writing tree: %w", err)
 		}
@@ -209,7 +211,7 @@ func writeTree(w io.Writer, listing treeListing) error {
 			entryWord = "entry"
 		}
 		if _, err := fmt.Fprintf(w, "  %s: %d direct %s hidden by %s\n",
-			omission.Path, omission.DirectChildren, entryWord, reason); err != nil {
+			displayName(omission.Path), omission.DirectChildren, entryWord, reason); err != nil {
 			return fmt.Errorf("writing tree: %w", err)
 		}
 	}
@@ -228,5 +230,6 @@ func init() {
 		"maximum nodes to print")
 	treeCmd.Flags().BoolVar(&treeAll, "all", false,
 		"print the complete subtree without depth or entry limits")
+	treeVault.register(treeCmd)
 	registerGroupedCommand(documentCmd, treeCmd, "tree")
 }

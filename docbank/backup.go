@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"go.kenn.io/kit/backup"
+	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/internal/backupapp"
+	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -278,6 +281,9 @@ func (v *Vault) CreateBackup(
 	if err := backupapp.ValidateDisjointRoots(v.root.Name(), repository.repo.Root()); err != nil {
 		return BackupSnapshot{}, err
 	}
+	if err := checkExtraFileNames(opts.ExtraFiles); err != nil {
+		return BackupSnapshot{}, err
+	}
 	if err := v.preservation.RLock(ctx); err != nil {
 		return BackupSnapshot{}, err
 	}
@@ -352,7 +358,7 @@ func (v *Vault) RestoreBackup(
 func (r *BackupRepository) Restore(ctx context.Context, opts BackupRestoreOptions) (BackupRestoreReport, error) {
 	driver := opts.SQLite
 	if driver == nil {
-		driver = store.DefaultSQLiteDriver()
+		driver = corestore.DefaultSQLiteDriver()
 	}
 	return r.restore(ctx, opts, driver)
 }
@@ -458,6 +464,28 @@ func backupProgressCallback(callback func(BackupProgress)) func(backup.ProgressE
 			BytesDone: event.BytesDone, BytesTotal: event.BytesTotal, Final: event.Final,
 		})
 	}
+}
+
+// checkExtraFileNames refuses a RecordAs that is also the folder of another,
+// which no restore can write. Kit refuses duplicate names and compares them
+// this way, ignoring case and Unicode form.
+func checkExtraFileNames(files []BackupExtraFile) error {
+	key := func(name string) string {
+		return strings.ToLower(norm.NFC.String(filepath.Clean(filepath.FromSlash(name))))
+	}
+	names := make(map[string]string, len(files))
+	for _, file := range files {
+		names[key(file.RecordAs)] = file.RecordAs
+	}
+	for _, file := range files {
+		for dir := filepath.Dir(key(file.RecordAs)); dir != "." && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if other, ok := names[dir]; ok {
+				return fmt.Errorf("docbank backup extra files %q and %q can't both be restored, "+
+					"because one is a folder of the other; rename one", other, file.RecordAs)
+			}
+		}
+	}
+	return nil
 }
 
 func backupExtraFiles(files []BackupExtraFile) []backup.ExtrasFileSpec {

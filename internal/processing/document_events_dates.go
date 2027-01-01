@@ -10,14 +10,14 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/query"
-	"go.kenn.io/docbank/internal/store"
 )
 
 var (
 	calendarComponentDate = regexp.MustCompile(`^calendar\.event\.e[0-9]{6}\.(start|end)(?:\.raw)?$`)
 	metadataOffset        = regexp.MustCompile(`^[+-](0[0-9]|1[0-4]):[0-5][0-9]$`)
-	emailDate             = regexp.MustCompile(`^(?:[A-Za-z]{3},\s*)?([0-9]{1,2})\s+([A-Za-z]{3})\s+([0-9]{2}|[0-9]{4})\s+([0-9]{2}):([0-9]{2})(?::([0-9]{2})(\.[0-9]{1,9})?)?(?:\s+([+-][0-9]{4}|[A-Za-z]{1,10}))?(?:\s+\([^\r\n]*\))?$`)
+	emailDate             = regexp.MustCompile(`^(?:[A-Za-z]{3},\s*)?([0-9]{1,2})\s+([A-Za-z]{3})\s+([0-9]{2}|[0-9]{4})\s+([0-9]{2}):([0-9]{2})(?::([0-9]{2})(\.[0-9]{1,9})?)?(?:\s+([+-][0-9]{4}|[A-Za-z]{1,10}))?(?:\s*\([^\r\n]*\))?$`)
 )
 
 func metadataDateEvent(field document.SourceMetadataFieldV1) (document.DocumentEventV1, error) {
@@ -289,7 +289,7 @@ func rfc3339Event(value string) (document.DocumentEventV1, error) {
 	event, err := metadataTimestampEvent(stamp)
 	if err != nil {
 		// Retained authority accepts RFC3339 dates outside the index's civil range.
-		return document.DocumentEventV1{}, errors.Join(store.ErrDocumentEventEvidenceUnavailable, err)
+		return document.DocumentEventV1{}, errors.Join(peoplestore.ErrDocumentEventEvidenceUnavailable, err)
 	}
 	return event, nil
 }

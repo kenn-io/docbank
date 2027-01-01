@@ -17,6 +17,30 @@ import (
 	"golang.org/x/net/html"
 )
 
+// HasReadableText reports whether a UTF-8 source might yield a nonempty rendition.
+// Leave sanitizer errors for the rendition worker to report.
+func HasReadableText(source []byte, markdown bool) bool {
+	if len(bytes.TrimSpace(source)) == 0 {
+		return false
+	}
+	if !markdown {
+		// The newline appended by LiteralMarkdown absorbs one final carriage return.
+		source = bytes.TrimSuffix(source, []byte("\r"))
+		return bytes.IndexFunc(source, func(r rune) bool { return stripUnsafeControls(string(r)) != "" }) >= 0
+	}
+
+	// Leave larger Markdown files to the worker instead of parsing them on every inspection.
+	const maxMarkdownInspectionBytes = 64 << 10
+	if len(source) > maxMarkdownInspectionBytes {
+		return true
+	}
+
+	unit := NormalizedEvidenceUnitV1{Text: canonicalEvidenceString(string(source))}
+	//nolint:dogsled // Readability depends only on the sanitized text and error.
+	text, _, _, _, err := sanitizeRenditionUnit(unit, "text", false, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
+	return err != nil || text != ""
+}
+
 // sanitizeRenditionMarkdown applies the normalizer's frozen text rules plus
 // removes the body of active HTML elements from a durable rendition.
 func sanitizeRenditionMarkdown(markdown string, maxLinkChars, maxSourceBytes, maxRunes int) (string, bool, bool, error) {
@@ -163,6 +187,8 @@ type renditionListItem struct {
 type renditionListFrame struct {
 	list      *renditionList
 	itemIndex int
+	// next is the number an ordered list's following item gets by default.
+	next string
 }
 
 // renditionHTMLWriter builds the safe rendition's semantic blocks before any
@@ -571,7 +597,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 		}
 		list := &renditionList{ordered: tag == "ol", start: start, tight: tight}
 		w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
-		w.lists = append(w.lists, renditionListFrame{list: list, itemIndex: -1})
+		w.lists = append(w.lists, renditionListFrame{list: list, itemIndex: -1, next: start})
 	case "table":
 		if w.inTable {
 			w.nestedTableDepth = 1
@@ -611,7 +637,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 			w.pendingSpace = true
 			return
 		}
-		w.startListItem()
+		w.startListItem(token.Attr)
 	case "p", "div", "article", "section", "header", "footer", "main", "aside", "figure", "figcaption", "blockquote":
 		if tag == "p" && len(w.lists) > 0 && w.lists[len(w.lists)-1].itemIndex >= 0 {
 			w.lists[len(w.lists)-1].list.tight = false
@@ -902,7 +928,7 @@ func (w *renditionHTMLWriter) startBlock(kind renditionBlockKind, level int) {
 	w.currentLevel = level
 }
 
-func (w *renditionHTMLWriter) startListItem() {
+func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 	if !w.charge(2 * int64(unsafe.Sizeof(renditionListItem{}))) {
 		return
 	}
@@ -913,9 +939,44 @@ func (w *renditionHTMLWriter) startListItem() {
 		return
 	}
 	frame := &w.lists[len(w.lists)-1]
+	if frame.list.ordered {
+		// Counting on copies every digit, and a book may start at a huge number.
+		if !w.charge(int64(len(frame.next))) {
+			return
+		}
+		w.numberListItem(frame, attributes)
+		frame.next = incrementNonnegativeDecimal(frame.next)
+	}
 	frame.list.items = append(frame.list.items, renditionListItem{present: true})
 	frame.itemIndex = len(frame.list.items) - 1
 	w.currentKind = renditionParagraph
+}
+
+// numberListItem honors an ordered item's own value attribute. Markdown numbers
+// only the first item of a list, so a jump in numbering starts a new list.
+func (w *renditionHTMLWriter) numberListItem(frame *renditionListFrame, attributes []html.Attribute) {
+	for _, attribute := range attributes {
+		if attribute.Key != "value" {
+			continue
+		}
+		value, ok := canonicalNonnegativeDecimal(attribute.Val)
+		if ok && len(frame.list.items) == 0 {
+			frame.list.start, frame.next = value, value
+		} else if ok && value != frame.next {
+			if !w.charge(2 * int64(unsafe.Sizeof(renditionList{}))) {
+				return
+			}
+			list := &renditionList{ordered: true, start: value, tight: frame.list.tight}
+			// Drop this frame while appending, so the new list lands beside the
+			// old one in the enclosing item.
+			depth := len(w.lists) - 1
+			w.lists = w.lists[:depth]
+			w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
+			w.lists = w.lists[:depth+1]
+			frame.list, frame.next = list, value
+		}
+		break
+	}
 }
 
 func (w *renditionHTMLWriter) startBlockBoundary() {

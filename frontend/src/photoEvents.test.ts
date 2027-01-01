@@ -117,6 +117,31 @@ it("folds events during a pass into one more pass, spaced by twice the pass's du
   watcher.stop();
 });
 
+it("spaces out steady changes, catches the last one, and starts over after a quiet spell", async () => {
+  vi.useFakeTimers();
+  const { stream } = serveStream();
+  const refresh = vi.fn(() => Promise.resolve());
+  const watcher = watchPhotoEvents("synthetic", refresh, vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+  for (let elapsed = 0; elapsed < 60_000; elapsed += 250) {
+    stream.write("data: {}\n\n");
+    await vi.advanceTimersByTimeAsync(250);
+  }
+  // Refreshes start at 0, 1, 3, 7, 15, 25, 35, 45, and 55 seconds.
+  expect(refresh).toHaveBeenCalledTimes(9);
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(refresh).toHaveBeenCalledTimes(10);
+  stream.write("data: {}\n\n");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(refresh).toHaveBeenCalledTimes(11);
+  stream.write("data: {}\n\n");
+  await vi.advanceTimersByTimeAsync(999);
+  expect(refresh).toHaveBeenCalledTimes(11);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(refresh).toHaveBeenCalledTimes(12);
+  watcher.stop();
+});
+
 it("swaps the stream and refetches when the page becomes visible, and cancels it on stop", async () => {
   vi.useFakeTimers();
   const { stream, fetch } = serveStream();
@@ -163,7 +188,7 @@ it("forwards the owner's change to followers and takes it from the owner's chann
   await vi.advanceTimersByTimeAsync(1000);
   refresh.mockClear();
   hear(null);
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(10_000);
   expect(refresh).toHaveBeenCalledOnce();
   owner.stop();
 });

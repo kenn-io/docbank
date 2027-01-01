@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/productionstore"
 )
 
 func TestRedactionPackageVerifyOffline(t *testing.T) {
@@ -26,7 +26,7 @@ func TestRedactionPackageVerifyOffline(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", absentHome)
 
 	f := newRedactionVerifyFixture(t)
-	ns := store.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "VERIFY", Padding: 6}
+	ns := productionstore.BatesNamespace{NamespaceID: uuid.New().String(), Prefix: "VERIFY", Padding: 6}
 
 	buildNumbered := func(start int64, scenario string) (processing.RecipientPackageDocument, []byte, []byte, daemonconn.RecipientPackageInput) {
 		t.Helper()
@@ -107,8 +107,7 @@ func TestRedactionPackageVerifyOffline(t *testing.T) {
 	// 1. Structural offline check without --selection (JSON + plain text).
 	jsonOut, err := runVerify(validZIP, "--json")
 	require.NoError(t, err)
-	var structural recipientPackageVerification
-	require.NoError(t, json.Unmarshal([]byte(jsonOut), &structural))
+	structural := decodeJSON[recipientPackageVerification](t, jsonOut)
 	require.Equal(t, "package_structure_and_hashes", structural.Verification)
 	require.Equal(t, 2, structural.Receipt.DocumentCount)
 	require.Equal(t, 2, structural.Receipt.PageCount)
@@ -118,14 +117,13 @@ func TestRedactionPackageVerifyOffline(t *testing.T) {
 	plainOut, err := runVerify(validZIP)
 	require.NoError(t, err)
 	require.Contains(t, plainOut, "Package structure, hashes, load files, and mapping match receipt.json.")
-	require.Contains(t, plainOut, "1. VERIFY000020 (1 page, VOL001/PDF/000001.pdf)")
-	require.Contains(t, plainOut, "2. VERIFY000010 (1 page, VOL001/PDF/000002.pdf)")
+	require.Contains(t, plainOut, `1. "VERIFY000020" (1 page, VOL001/PDF/000001.pdf)`)
+	require.Contains(t, plainOut, `2. "VERIFY000010" (1 page, VOL001/PDF/000002.pdf)`)
 
 	// 2. Full offline PDF mask, text, and Bates label verification with --selection.
 	fullJSON, err := runVerify(validZIP, "--selection", selectionPath, "--json")
 	require.NoError(t, err)
-	var full recipientPackageVerification
-	require.NoError(t, json.Unmarshal([]byte(fullJSON), &full))
+	full := decodeJSON[recipientPackageVerification](t, fullJSON)
 	require.Equal(t, "masks_text_and_numbers", full.Verification)
 	require.Equal(t, structural.SHA256, full.SHA256)
 	require.Equal(t, structural.ReceiptSHA256, full.ReceiptSHA256)

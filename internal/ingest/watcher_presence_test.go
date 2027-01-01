@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -18,17 +19,15 @@ func TestWatchSourcePresenceDeleteRecreateAndRestart(t *testing.T) {
 	cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true, ScanInterval: config.Duration(time.Second)}
 	watch := func() (*Watcher, *watchRoot) {
 		t.Helper()
-		w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
+		w := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 		return w, openWatcherRoot(t, w)
 	}
 	w, root := watch()
 	require.NoError(t, w.scan(t.Context(), root))
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/draft.md")
 	count := func(want int) {
 		t.Helper()
-		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 		require.NoError(t, err)
 		require.Len(t, fence.ContentVersionIDs, want)
 	}
@@ -44,19 +43,16 @@ func TestWatchSourcePresenceDeleteRecreateAndRestart(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "draft.md"), []byte("second"), 0o600))
 	require.NoError(t, w.scan(t.Context(), root))
 	count(1)
-	after, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
-	require.NoError(t, err)
+	after := mustNodeAt(t, ing.Store, "/archive/draft.md")
 	require.Equal(t, node.ID, after.ID)
-	_, total, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-	require.NoError(t, err)
+	_, total := mustContentVersions(t, ing.Store, node.ID)
 	require.Equal(t, 2, total)
 	// No live identity evidence survives a restart: copy/delete stays separate.
 	require.NoError(t, os.WriteFile(filepath.Join(source, "copy.md"), []byte("second"), 0o600))
 	require.NoError(t, os.Remove(filepath.Join(source, "draft.md")))
 	w, root = watch()
 	require.NoError(t, w.scan(t.Context(), root))
-	copied, err := ing.Store.NodeByPath(t.Context(), "/archive/copy.md")
-	require.NoError(t, err)
+	copied := mustNodeAt(t, ing.Store, "/archive/copy.md")
 	require.NotEqual(t, node.ID, copied.ID)
 	count(1)
 }
@@ -75,8 +71,7 @@ func TestWatchSourcePresenceSkippedEvidence(t *testing.T) {
 				ing := newTestIngester(t)
 				source := writeTree(t, map[string]string{tc.ref: "first"})
 				cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true, ScanInterval: config.Duration(time.Second)}
-				w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-				require.NoError(t, err)
+				w := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 				require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
 				if marked {
 					parent := filepath.ToSlash(filepath.Dir(tc.ref))
@@ -88,14 +83,13 @@ func TestWatchSourcePresenceSkippedEvidence(t *testing.T) {
 				if tc.exclude != "" {
 					cfg.Exclude = []string{tc.exclude}
 				}
-				w, err = NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-				require.NoError(t, err)
+				w = mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 				root := openWatcherRoot(t, w)
 				if tc.foreign {
 					w.sourceMount++
 				}
 				require.NoError(t, w.scan(t.Context(), root))
-				fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+				fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 				require.NoError(t, err)
 				want := 1
 				if marked {
@@ -113,8 +107,7 @@ func TestWatchSourcePresenceDeletedExcludedLeafStaysUnchangedAfterRestart(t *tes
 			ing := newTestIngester(t)
 			source := writeTree(t, map[string]string{"draft.md": "first"})
 			cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true, ScanInterval: config.Duration(time.Second)}
-			first, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
+			first := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			require.NoError(t, first.scan(t.Context(), openWatcherRoot(t, first)))
 			require.NoError(t, os.Remove(filepath.Join(source, "draft.md")))
 			if initiallyMarked {
@@ -122,10 +115,9 @@ func TestWatchSourcePresenceDeletedExcludedLeafStaysUnchangedAfterRestart(t *tes
 			}
 
 			cfg.Exclude = []string{"draft.md"}
-			restarted, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
+			restarted := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			require.NoError(t, restarted.scan(t.Context(), openWatcherRoot(t, restarted)))
-			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 			require.NoError(t, err)
 			want := 1
 			if initiallyMarked {
@@ -142,8 +134,7 @@ func TestWatchSourcePresenceForeignMountDirectoryStaysUnchangedAfterRestart(t *t
 			ing := newTestIngester(t)
 			source := writeTree(t, map[string]string{"draft.md": "first"})
 			cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true, ScanInterval: config.Duration(time.Second)}
-			first, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
+			first := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			require.NoError(t, first.scan(t.Context(), openWatcherRoot(t, first)))
 			require.NoError(t, os.Remove(filepath.Join(source, "draft.md")))
 			require.NoError(t, os.Mkdir(filepath.Join(source, "draft.md"), 0o700))
@@ -151,12 +142,11 @@ func TestWatchSourcePresenceForeignMountDirectoryStaysUnchangedAfterRestart(t *t
 				require.NoError(t, ing.Store.ReconcileWatchSourcePresence(t.Context(), "notes", store.WatchPresenceScan{ListedDirs: []string{""}}, time.Now()))
 			}
 
-			restarted, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
+			restarted := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			root := openWatcherRoot(t, restarted)
 			restarted.sourceMount++ // Treat the replacement directory as a mount boundary.
 			require.NoError(t, restarted.scan(t.Context(), root))
-			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 			require.NoError(t, err)
 			want := 1
 			if initiallyMarked {
@@ -181,8 +171,7 @@ func TestWatchSourcePresenceDeletedDirectory(t *testing.T) {
 			ing := newTestIngester(t)
 			source := writeTree(t, map[string]string{"keep.md": "kept", "sub/draft.md": "first", "sub/deep/note.md": "nested"})
 			cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true, ScanInterval: config.Duration(time.Second)}
-			w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
+			w := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 			root := openWatcherRoot(t, w)
 			require.NoError(t, w.scan(t.Context(), root))
 			require.NoError(t, os.RemoveAll(filepath.Join(source, "sub")))
@@ -190,12 +179,11 @@ func TestWatchSourcePresenceDeletedDirectory(t *testing.T) {
 				cfg.Exclude = []string{"sub"}
 			}
 			if tc.restart {
-				w, err = NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-				require.NoError(t, err)
+				w = mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 				root = openWatcherRoot(t, w)
 			}
 			require.NoError(t, w.scan(t.Context(), root))
-			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
+			fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), querystore.ProcessingSourceFenceRequest{Filters: &querystore.SearchOptions{SourcePresent: true}})
 			require.NoError(t, err)
 			require.Len(t, fence.ContentVersionIDs, tc.want)
 		})

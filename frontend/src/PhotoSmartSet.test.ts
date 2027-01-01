@@ -601,3 +601,68 @@ it("shows the frozen snapshot's search status", async () => {
   photos.dispose();
   albums.dispose();
 });
+
+const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+const nameField = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { name });
+
+it("keeps the typed name of a search after Escape, for that search only", async () => {
+  const photos = new Photos("session", vi.fn());
+  photos.query = parseQuery('{"syntax":"advanced","text":"rating:5"}');
+  const albums = new PhotoAlbums("session", vi.fn());
+  render(PhotoSmartSet, { photos, albums, onnavigate: vi.fn() });
+  await tick();
+  await fireEvent.click(screen.getByRole("button", { name: "Save search" }));
+  await fireEvent.input(nameField("Search name"), { target: { value: "Best harbor shots" } });
+  await escape();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Save search" }));
+  expect(nameField("Search name").value).toBe("Best harbor shots");
+  await escape();
+
+  photos.query = parseQuery('{"syntax":"advanced","text":"rating:4"}');
+  await tick();
+  await fireEvent.click(screen.getByRole("button", { name: "Save search" }));
+  expect(nameField("Search name").value).toBe("");
+  photos.dispose();
+  albums.dispose();
+});
+
+it("keeps the typed name of a frozen album after Escape", async () => {
+  const photos = new Photos("session", vi.fn());
+  const payload = photos.savedPhotoQuery;
+  photos.smartSet = savedSmartSetFixture(payload, await queryFingerprint(payload), {
+    name: "Picks",
+  });
+  photos.setFrozen({
+    run: { total: 2, expires_at: new Date(Date.now() + 60_000).toISOString() },
+    snapshot: { snapshot_id: "a".repeat(32), member_hash: "b".repeat(64) },
+  } as SavedQueryRunResult);
+  const albums = new PhotoAlbums("session", vi.fn());
+  render(PhotoSmartSet, { photos, albums, onnavigate: vi.fn() });
+  await tick();
+  await fireEvent.click(screen.getByRole("button", { name: "Save as album" }));
+  expect(nameField("Album name").value).toBe("Picks");
+  await fireEvent.input(nameField("Album name"), { target: { value: "Client picks" } });
+  await escape();
+  await fireEvent.click(screen.getByRole("button", { name: "Save as album" }));
+  expect(nameField("Album name").value).toBe("Client picks");
+  await escape();
+
+  // The same smart set, saved again with another query, is another album.
+  const changed = parseQuery('{"syntax":"advanced","text":"rating:4"}');
+  const frozen = photos.frozen!;
+  photos.query = changed;
+  photos.smartSet = savedSmartSetFixture(
+    photos.savedPhotoQuery,
+    await queryFingerprint(photos.savedPhotoQuery),
+    { name: "Picks", revision: 2 },
+  );
+  await tick();
+  photos.setFrozen(frozen);
+  await tick();
+  await fireEvent.click(screen.getByRole("button", { name: "Save as album" }));
+  expect(nameField("Album name").value).toBe("Picks");
+  photos.dispose();
+  albums.dispose();
+});

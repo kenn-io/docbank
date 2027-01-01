@@ -17,6 +17,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,7 +29,7 @@ type pdftotextBrowserRuntime struct {
 }
 
 func (runtime pdftotextBrowserRuntime) Prepare(
-	ctx context.Context, work store.RenditionJobWork, now time.Time,
+	ctx context.Context, work processingstore.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
 	execution, err := (workerRuntime{provider: runtime.base}).Prepare(ctx, work, now)
 	if err != nil {
@@ -89,7 +91,7 @@ type DB17BrowserTestFixture struct {
 	Catalog   *store.Store
 	Blobs     *blob.Store
 	VaultRoot string
-	Profile   store.ProcessingProfileRecord
+	Profile   processingstore.ProcessingProfileRecord
 }
 
 func NewDB17BrowserTestFixture(t *testing.T) DB17BrowserTestFixture {
@@ -112,16 +114,13 @@ func NewDB17BrowserTestFixture(t *testing.T) DB17BrowserTestFixture {
 	require.Contains(t, string(preview), "Extracted alpha evidence from a real synthetic PDF.")
 
 	vault := t.TempDir()
-	catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(vault, "docbank.db"))
 	t.Cleanup(func() { _ = catalog.Close() })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
 	t.Cleanup(func() { _ = blobs.Close() })
-	receipt, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-	require.NoError(t, err)
+	receipt := mustWriteBlob(t, blobs, bytes.NewReader(source))
 	physical := processingBlobPhysical(t, receipt)
-	nodes := make([]store.Node, 0, 51)
+	nodes := make([]corestore.Node, 0, 51)
 	for index := 1; index <= 51; index++ {
 		node, createErr := catalog.CreateFile(t.Context(), catalog.RootID(),
 			fmt.Sprintf("%02d-evidence.pdf", index), receipt.Hash, receipt.Size,
@@ -143,23 +142,19 @@ func NewDB17BrowserTestFixture(t *testing.T) DB17BrowserTestFixture {
 		request.ExecutionIdentity.Upload.ByteLength = receipt.Size
 		request.ExecutionIdentity.Authorization.SourceSHA256 = receipt.Hash
 		request.ExecutionIdentity.Authorization.SourceBytes = receipt.Size
-		_, _, err = catalog.EnqueueRenditionJob(t.Context(), request)
-		require.NoError(t, err)
+		mustEnqueueRendition(t, catalog, request)
 	}
 	registry := NewRenditionRuntimeRegistry()
 	require.NoError(t, registry.Register(base.Descriptor().Fingerprint,
 		pdftotextBrowserRuntime{base: base, source: source, executable: pdftotext}))
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: catalog, Blobs: blobs,
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: catalog, Blobs: blobs,
 		Runtime: registry, Gate: newTestOperationGate(), Owner: "db17-real-pdf",
 		LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
 		Clock: time.Now})
-	require.NoError(t, err)
-	processed, err := worker.RunOne(t.Context())
-	require.NoError(t, err)
+	processed := mustRunRendition(t, worker)
 	require.True(t, processed)
 	for _, node := range nodes {
-		_, err = catalog.ActiveRendition(t.Context(), node.CurrentVersionID, profile.Fingerprint)
-		require.NoError(t, err)
+		mustActiveRendition(t, catalog, node.CurrentVersionID, profile.Fingerprint)
 	}
 
 	return DB17BrowserTestFixture{Catalog: catalog, Blobs: blobs, VaultRoot: vault, Profile: profile}

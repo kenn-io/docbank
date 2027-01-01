@@ -53,7 +53,8 @@ unauthenticated. Binds default to loopback. An explicit non-loopback IP
 requires a configured key and opts into trusting the selected network with plaintext credentials and
 content. Host validation accepts explicit authorities without treating a
 wildcard
-bind as a wildcard Host. Server-path ingest remains loopback-peer only.
+bind as a wildcard Host. Server-path ingest accepts only loopback
+requests without forwarding headers.
 
 Auth-exempt health, ping, docs, and OpenAPI routes establish discovery and
 contract access only. Every data route and the hidden shutdown route requires
@@ -215,8 +216,10 @@ removing its archive. It then deletes the job row and recomputes source and plan
 retention from their admission deadlines and other jobs. Filesystem deletion
 and database commit are not atomic: a rollback can leave a retained job whose
 archive is already gone. Retrying release therefore tolerates a missing file.
-Release stays explicit so callers can download again or recover after a local
-save error. See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
+Release stays explicit for CLI and API jobs so callers can download again or
+recover after a local save error. Finished browser jobs are also
+[released automatically](export-bundles.md#admission-retention-and-release).
+See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
 for caller-visible errors and recovery.
 
 ### Frozen report capture
@@ -321,7 +324,7 @@ Lexical relevance returns one bounded page without a continuation cursor. Semant
 
 With `stacks: true`, capture-time pages include whole bursts and may exceed the page size by 499 frames. Relevance groups returned matches at each burst's best-ranked member. Ranked snapshot pages hydrate every live display row of each intersecting captured stack, with its chosen representative first at that position. Continuations can repeat member IDs; the browser deduplicates them. Map ignores stacks.
 
-`GET /api/v1/photos/assets/{asset_id}/previews/{generation_id}` checks included live display membership and the exact retained generation in one read transaction, then either returns `304` for a matching generation validator or reads and verifies the complete bounded JPEG bytes. Both success responses use the generation ETag. Visible previews use `private, no-cache`; hidden previews require a current unlock before ETag handling and use `no-store`. Responses vary by Cookie and credential headers. A byte response also includes Content-Digest, exact length and `nosniff`. Recipe discovery reads recorded outcomes without generating derivatives. Missing is absence; ready, unsupported and failed remain separate states.
+`GET /api/v1/photos/assets/{asset_id}/previews/{generation_id}` checks included live display membership and the exact retained generation in one read transaction, then either returns `304` for a matching generation validator or reads and verifies the complete bounded JPEG bytes. Both success responses use the generation ETag. Visible previews use `private, no-cache`; hidden previews require a current unlock before ETag handling and use `no-store`. Responses vary by Cookie and credential headers. A byte response also includes Content-Digest, exact length and `nosniff`. Recipe discovery reads recorded outcomes without generating derivatives. Missing is absence, except a video with no stored result reports `unsupported` without a generation ID for `grid`, and also for `fit` and `large` when its current file has no preview decoder; ready, unsupported and failed remain separate states.
 
 Browser sessions additionally allow hidden-state GET, setup/change/disable/unlock/lock POSTs and asset hide/unhide POSTs, with empty query strings. Reset requires the API key.
 
@@ -500,7 +503,7 @@ reads and paged photo-face reads. Edits stay on HTTP and the CLI.
 ## Ingest boundary
 
 `POST /ingest` names absolute paths on the daemon host. Relative paths are
-meaningless to a long-lived process, and non-loopback callers are rejected even
+meaningless to a long-lived process, and non-loopback or forwarded requests are rejected even
 with a valid key because the capability reads daemon-host files. This is not a
 remote upload endpoint. Its optional `include` and `exclude` arrays select
 source files with one compiled `path.Match`-based policy; exclusion wins and
@@ -612,9 +615,11 @@ authority.
 
 The original must exist before a caption or transcript artifact can be
 retained. A caption uses `application/x-subrip` and the built-in
-`supplied-captions` profile. The local `document/mediatranscript` parser keeps
-cue timing and styling tags, checks every cue against the measured recording
-duration, and records supplied provenance. The existing
+`supplied-captions` profile. Import runs the local `document/mediatranscript`
+parser on SubRip captions and refuses any it cannot read. The parser keeps cue
+timing and styling tags. The profile cuts cue ends to the measured recording
+duration, rejects the file if any cue starts at or after that duration, and
+records supplied provenance. The existing
 `supplied-transcript` profile remains unchanged. Captions retained before this
 profile exists need an explicit retry. A transcript reaches a rendition only
 after the caller reviews a processing plan, grants consent, and requests an
@@ -727,3 +732,5 @@ Ownership and claim failures return HTTP 409 with distinct problem codes:
 `POST /api/v1/backup/forget` accepts exact `snapshot_ids`, `dry_run`, `allow_empty`, and `force_unlock`. Empty selections return 422; last-snapshot and retained-parent conflicts return 409. Unknown selected snapshot IDs return 404; filesystem I/O failures remain server errors. `POST /api/v1/backup/prune` accepts `dry_run` and `force_unlock`. Both accept the existing repository selection, require the master API credential, and reject browser mutations. Explicit repository paths remain loopback-only. Both routes exempt maintenance from the ordinary request timeout and retain caller cancellation.
 
 Cleanup responses report planned and completed work. Error envelopes retain `backup_forget` or `backup_prune` reports, including partial progress. The daemon client preserves these reports for text and JSON CLI output before returning the original error. Protocol 87 carries these summaries and operations. Protocol 97 carries installation-bound ownership checks and fingerprinted claim operations. Protocol 98 carries runtime backup schedule and Hidden unlock lifetime settings. Fresh-home recovery uses a temporary daemon home and restores into a separate target, then starts the restored vault as described in the [backup guide](../usage/backup.md#recover-on-a-fresh-installation).
+
+Rendition resolution filters media versions by caller visibility before keyset paging with `after_node_id`. Hidden and absent versions look the same. Reads of revoked media are refused.

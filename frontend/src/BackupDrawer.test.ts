@@ -10,44 +10,41 @@ afterEach(() => {
 describe("backup snapshots drawer", () => {
   it("shows configured recovery points newest first without claiming verification", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          repository: {
-            id: "11111111-1111-4111-8111-111111111111",
-            path: "/var/backups/docbank",
+      Response.json({
+        repository: {
+          id: "11111111-1111-4111-8111-111111111111",
+          path: "/var/backups/docbank",
+        },
+        items: [
+          {
+            id: "01JOLD",
+            created_at: "2026-07-20T12:00:00Z",
+            tag: "first import",
+            metadata_format: "docbank-jsonl-v1",
+            nodes: 12,
+            files: 10,
+            blobs: 10,
+            blob_bytes: 4096,
+            packs_added: 1,
+            bytes_added: 2048,
+            duration_seconds: 1.2,
           },
-          items: [
-            {
-              id: "01JOLD",
-              created_at: "2026-07-20T12:00:00Z",
-              tag: "first import",
-              metadata_format: "docbank-jsonl-v1",
-              nodes: 12,
-              files: 10,
-              blobs: 10,
-              blob_bytes: 4096,
-              packs_added: 1,
-              bytes_added: 2048,
-              duration_seconds: 1.2,
-            },
-            {
-              id: "01JNEW",
-              parent_id: "01JOLD",
-              created_at: "2026-07-27T12:00:00Z",
-              tag: "weekly",
-              metadata_format: "docbank-jsonl-v1",
-              nodes: 14,
-              files: 12,
-              blobs: 12,
-              blob_bytes: 8192,
-              packs_added: 1,
-              bytes_added: 1024,
-              duration_seconds: 0.8,
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+          {
+            id: "01JNEW",
+            parent_id: "01JOLD",
+            created_at: "2026-07-27T12:00:00Z",
+            tag: "weekly",
+            metadata_format: "docbank-jsonl-v1",
+            nodes: 14,
+            files: 12,
+            blobs: 12,
+            blob_bytes: 8192,
+            packs_added: 1,
+            bytes_added: 1024,
+            duration_seconds: 0.8,
+          },
+        ],
+      }),
     );
     const close = vi.fn();
 
@@ -93,9 +90,8 @@ describe("backup snapshots drawer", () => {
     ],
   ])("shows %s", async (_name, body, status, message, canRefresh) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify(body), {
+      Response.json(body, {
         status,
-        headers: { "Content-Type": "application/json" },
       }),
     );
     render(BackupDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });

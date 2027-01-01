@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -152,6 +151,9 @@ var validityCmd = &cobra.Command{
 	Example: `  docbank document validity /leases/old.pdf --as-of 2024-06-01 --json`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := rejectBlankFilters(cmd, "as-of"); err != nil {
+			return err
+		}
 		selector, err := parseNodeSelector(args[0])
 		if err != nil {
 			return err
@@ -169,7 +171,7 @@ var validityCmd = &cobra.Command{
 			return err
 		}
 		if validityJSON {
-			return json.MarshalWrite(cmd.OutOrStdout(), view)
+			return writeCLIJSON(cmd.OutOrStdout(), view)
 		}
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (as of %s)\n", strconv.QuoteToASCII(view.Node.Path), humanValidityState(view.State), view.AsOf)
 		if err != nil {

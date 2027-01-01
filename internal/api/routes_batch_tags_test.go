@@ -83,9 +83,7 @@ func TestBatchTagsHTTPValidationAndPreview(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	request["assign"] = false
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/batch/tags", nil, request)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var result map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &result))
+	result := decodeReply[map[string]any](t, http.StatusOK, resp, body)
 	require.Equal(t, false, result["assign"])
 	preview := map[string]any{"tag_id": tag.ID, "nodes": request["nodes"]}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/batch/tags/preview", nil, preview)

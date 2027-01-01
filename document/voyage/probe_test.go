@@ -494,13 +494,12 @@ func TestRunCapabilityProbeAbortsOnAuthorizationFailureAndTransientExhaustion(t 
 		}))
 		defer server.Close()
 		client := newServerClient(t, server, policy, voyage.ClientConfig{MaxRetries: 1})
-		manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-		require.NoError(t, err)
+		manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 		for _, result := range manifest.Results {
 			assert.Equal(t, voyage.ProbeStatusFailed, result.Status)
 			assert.Equal(t, voyage.ReasonTransientExhausted, result.ReasonCode)
 		}
-		_, err = policy.AuthorizeAll(manifest)
+		_, err := policy.AuthorizeAll(manifest)
 		require.NoError(t, err)
 		authorizations, err := policy.AuthorizeAll(manifest)
 		require.NoError(t, err)
@@ -517,15 +516,13 @@ func TestRunCapabilityProbeAbortsOnAuthorizationFailureAndTransientExhaustion(t 
 }
 
 func TestRunCapabilityProbeDetectsConsistentBatchSwaps(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir), swapPairs: true}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	for _, result := range manifest.Results {
 		if result.CapabilityID == voyage.CapabilityBatchLimits {
 			assert.Equal(t, voyage.ProbeStatusFailed, result.Status)
@@ -537,8 +534,7 @@ func TestRunCapabilityProbeDetectsConsistentBatchSwaps(t *testing.T) {
 }
 
 func TestRunCapabilityProbeRequiresBothCompositeComponents(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	for _, tt := range []struct {
 		name                 string
 		ignoreCompositeText  bool
@@ -559,10 +555,9 @@ func TestRunCapabilityProbeRequiresBothCompositeComponents(t *testing.T) {
 			server := httptest.NewTLSServer(provider)
 			defer server.Close()
 			client := newServerClient(t, server, policy, voyage.ClientConfig{})
-			manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{
+			manifest := mustProbe(t, client, voyage.ProbeConfig{
 				Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir},
 			})
-			require.NoError(t, err)
 			byID := make(map[string]voyage.CapabilityResult, len(manifest.Results))
 			for _, result := range manifest.Results {
 				byID[result.CapabilityID] = result
@@ -581,15 +576,13 @@ func TestRunCapabilityProbeRequiresBothCompositeComponents(t *testing.T) {
 }
 
 func TestRunCapabilityProbeSingleItemBatchPolicyRecordsNoBatchAuthority(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 1})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 1})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir)}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	for _, result := range manifest.Results {
 		if result.CapabilityID == voyage.CapabilityBatchLimits {
 			// A one-item policy can never send a multi-item request, so
@@ -609,8 +602,7 @@ func TestRunCapabilityProbeRejectsZeroVectorsAsEvidence(t *testing.T) {
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{MaxRetries: 1})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	for _, result := range manifest.Results {
 		assert.NotEqual(t, voyage.ProbeStatusPassed, result.Status, "%s must not pass on zero vectors", result.CapabilityID)
 	}
@@ -620,15 +612,13 @@ func TestRunCapabilityProbeRejectsZeroVectorsAsEvidence(t *testing.T) {
 }
 
 func TestRunCapabilityProbeBatchCoversEveryPassedFormat(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir), batchMangleVideo: true}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := make(map[string]voyage.CapabilityResult, len(manifest.Results))
 	for _, result := range manifest.Results {
 		byID[result.CapabilityID] = result
@@ -641,15 +631,13 @@ func TestRunCapabilityProbeBatchCoversEveryPassedFormat(t *testing.T) {
 }
 
 func TestRunCapabilityProbeBatchDetectsSameFormatDuplication(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir), batchDuplicateAlts: true}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := manifestByID(manifest)
 	assert.Equal(t, voyage.ProbeStatusPassed, byID[voyage.CapabilityImagePNG].Status)
 	assert.Equal(t, voyage.ProbeStatusFailed, byID[voyage.CapabilityBatchLimits].Status,
@@ -658,15 +646,13 @@ func TestRunCapabilityProbeBatchDetectsSameFormatDuplication(t *testing.T) {
 }
 
 func TestRunCapabilityProbeBatchDetectsDroppedCompositeText(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir), batchDropText: true}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := manifestByID(manifest)
 	assert.Equal(t, voyage.ProbeStatusPassed, byID[voyage.CapabilityInterleavedPNG].Status,
 		"one-item composites still carry their text")
@@ -695,15 +681,13 @@ func batchMediaPrefixes(request wireRequest) map[string]bool {
 }
 
 func TestRunCapabilityProbeSchedulesMixedFormatsAtSmallLimits(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 2})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 2})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir), mangleMixedBatches: true}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := manifestByID(manifest)
 	assert.Equal(t, voyage.ProbeStatusFailed, byID[voyage.CapabilityBatchLimits].Status,
 		"a provider that reorders only mixed-format batches must fail even when the item limit keeps grouped batches single-format")
@@ -720,15 +704,13 @@ func manifestByID(manifest voyage.CapabilityManifest) map[string]voyage.Capabili
 }
 
 func TestRunCapabilityProbeExercisesTheRecordedItemLimit(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 30})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 30})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir)}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := manifestByID(manifest)
 	require.Equal(t, voyage.ProbeStatusPassed, byID[voyage.CapabilityBatchLimits].Status)
 	assert.Equal(t, 30, provider.maxBatchSeen,
@@ -736,8 +718,7 @@ func TestRunCapabilityProbeExercisesTheRecordedItemLimit(t *testing.T) {
 }
 
 func TestRunCapabilityProbeDoesNotPassBatchesOnSingletonFallback(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	dir := writeFixtures(t)
 	// Reject every document fixture so no document capability passes, while
 	// the red and blue references still embed.
@@ -748,8 +729,7 @@ func TestRunCapabilityProbeDoesNotPassBatchesOnSingletonFallback(t *testing.T) {
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{MaxRetries: 1})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := manifestByID(manifest)
 	assert.Equal(t, voyage.ProbeStatusRejected, byID[voyage.CapabilityImagePNG].Status)
 	require.NotEqual(t, voyage.ProbeStatusPassed, byID[voyage.CapabilityBatchLimits].Status,
@@ -758,15 +738,13 @@ func TestRunCapabilityProbeDoesNotPassBatchesOnSingletonFallback(t *testing.T) {
 }
 
 func TestRunCapabilityProbeBatchDetectsDroppedCompositeMedia(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxBatchItems: 4})
 	dir := writeFixtures(t)
 	provider := &fakeProvider{t: t, fixtures: loadFixtures(t, dir), batchDropMedia: true}
 	server := httptest.NewTLSServer(provider)
 	defer server.Close()
 	client := newServerClient(t, server, policy, voyage.ClientConfig{})
-	manifest, err := voyage.RunCapabilityProbe(t.Context(), client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
-	require.NoError(t, err)
+	manifest := mustProbe(t, client, voyage.ProbeConfig{Fixtures: voyage.ProbeFixtureConfig{FixtureDirectory: dir}})
 	byID := manifestByID(manifest)
 	assert.Equal(t, voyage.ProbeStatusPassed, byID[voyage.CapabilityInterleavedPNG].Status,
 		"one-item composites still carry their media")
