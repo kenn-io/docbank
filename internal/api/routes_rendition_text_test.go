@@ -866,7 +866,7 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 	delete(request, "allow_web_page_fallback")
 	checkReader("archive", "ready")
 	delete(request, "profile")
-	checkReader("archive", "ready")
+	checkReader(name, "ready")
 	request["observed"] = map[string]any{"configuration": "profile_required"}
 	checkReader(name, "ready")
 }

@@ -213,8 +213,7 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	return pages
 }
 
-// A live search may select a reader that indexed the encoded source.
-// Prefer the decoded page only for that automatic selection.
+// Prefer the decoded page unless the user chose a reader or pinned a reading.
 func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
 	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
 		return request, selection, nil
@@ -223,14 +222,11 @@ func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRe
 	add := func(name string) {
 		readers = append(readers, selection.configured(name, processingProfileFingerprint(d, name)))
 	}
-	if request.Profile != "" && request.AllowWebPageFallback {
+	if request.Profile == "" || request.AllowWebPageFallback {
 		add(processing.WebPageTextProfileName)
 	}
 	if request.Observed == nil {
 		readers = append(readers, selection)
-	}
-	if request.Profile == "" {
-		add(processing.WebPageTextProfileName)
 	}
 	add(processing.SuppliedMediaProfileName)
 	add(processing.SuppliedCaptionProfileName)
