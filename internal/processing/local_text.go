@@ -1136,7 +1136,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
 			if !setup.retryUnavailable && (errors.Is(planErr, packstore.ErrPhysicalMissing) ||
-				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, fs.ErrPermission)) {
+				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, packstore.ErrStoreUnavailable) || errors.Is(planErr, fs.ErrPermission)) {
 				return fmt.Errorf("%w: %w", errRenditionRetryPending, planErr)
 			}
 			return planErr
@@ -1356,7 +1356,7 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 	return false, nil
 }
 
-// Keep keyword fallback when every read failed and there is no index to search.
+// A published head can outlive its last searchable document until the publisher retires it.
 func (setup *LocalTextSetup) finishCoverage(ctx context.Context, hasUnread bool) error {
 	profile := setup.Service.profiles[setup.Selected]
 	if hasUnread {
@@ -1364,7 +1364,7 @@ func (setup *LocalTextSetup) finishCoverage(ctx context.Context, hasUnread bool)
 		if err != nil {
 			return err
 		}
-		_, err = setup.Service.catalog.ActiveVectorIndexHead(ctx, profile.vectorSpaces[binding.Name])
+		_, err = setup.Service.catalog.CaptureVectorIndexSource(ctx, profile.vectorSpaces[binding.Name])
 		if errors.Is(err, corestore.ErrNotFound) {
 			return nil
 		}

@@ -117,7 +117,7 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 
 func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []string{"missing", "corrupt", "permission"} {
+	for _, failure := range []string{"missing", "corrupt", "permission", "unavailable"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
@@ -133,6 +133,14 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 				switch failure {
 				case "missing":
 					require.NoError(t, os.Remove(path))
+				case "unavailable":
+					require.NoError(t, os.Remove(path))
+					// A symlink loop makes opening this original fail without removing the store.
+					if err := os.Symlink(filepath.Base(path), path); err != nil {
+						t.Skipf("cannot create a symlink: %v", err)
+					}
+					_, err := setup.Service.Plan(t.Context(), Selector{Profile: setup.Selected, NodeID: bad.ID, ContentVersionID: bad.CurrentVersionID})
+					require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
 				case "corrupt":
 					require.NoError(t, os.WriteFile(path, []byte("wrong note"), 0o600))
 				case "permission":
@@ -151,6 +159,41 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLocalTextBackfillWaitsAfterLastIndexedFileIsTrashed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
+		require.NoError(t, err)
+		f, setup := newLocalTextBackfillFixture(t, reader)
+		mustTrash(t, f.catalog, mustVersion(t, f.catalog, f.versionID).NodeID, corestore.UnconditionalRev)
+		indexed := storeFile(t, f.catalog, f.blobs, "indexed.txt", []byte("indexed note"), "text/plain")
+		require.NoError(t, setup.process(t.Context(), mustTargets(t, setup, 1)[0]))
+		publishLocalText(t, setup)
+
+		// The publisher has not retired the old head yet.
+		mustTrash(t, f.catalog, indexed.ID, corestore.UnconditionalRev)
+		space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+		_, err = f.catalog.ActiveVectorIndexHead(t.Context(), space)
+		require.NoError(t, err)
+		missing := storeFile(t, f.catalog, f.blobs, "missing.txt", []byte("missing note"), "text/plain")
+		require.NoError(t, f.blobs.Remove(mustVersion(t, f.catalog, missing.CurrentVersionID).BlobHash))
+		covered := 0
+		setup.OnCovered = func(string) error { covered++; return nil }
+		defer startBuildingLocalText(t, setup)()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.True(t, setup.Service.Building())
+		require.Zero(t, covered)
+
+		storeFile(t, f.catalog, f.blobs, "new.txt", []byte("new note"), "text/plain")
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		publishLocalText(t, setup)
+		require.False(t, setup.Service.Building())
+		require.Equal(t, 1, covered)
+	})
 }
 
 func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
