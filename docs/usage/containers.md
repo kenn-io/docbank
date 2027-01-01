@@ -29,9 +29,9 @@ authority over one vault, and Docbank remains a single-owner service.
 
 The Host allowlist rejects unconfigured names, including on wildcard binds,
 though it does not authenticate peers. List the name and port clients use, such
-as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`. A vault request without the key
-returns `401`, and one with an unconfigured Host returns `403`, even with a valid
-key.
+as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`. An unconfigured Host returns
+`403`, with or without a valid key. With an allowed Host, a vault request without
+the key returns `401`.
 
 Server-path ingest and preflight, backup restore, and explicit backup
 repository paths still require a loopback peer, regardless of its key or Host. A
