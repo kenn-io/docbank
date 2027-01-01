@@ -384,6 +384,16 @@ function splitPages(markdown: string) {
   }
 }
 
+// Email body text is stored without frontmatter.
+function renditionBody(artifact: string, buildID: string, sourceHash: string) {
+  if (!artifact.startsWith("---\n")) return artifact;
+  const parsed = parseRenditionMarkdown(artifact);
+  if (parsed.buildID !== buildID || parsed.source.sha256 !== sourceHash) {
+    throw new Error("The received text disagreed with the selected rendition.");
+  }
+  return parsed.markdown;
+}
+
 async function readSections(
   session: string,
   source: SelectedSource,
@@ -436,12 +446,9 @@ async function readSections(
   } catch {
     throw new Error("The verified text rendition is not valid UTF-8.");
   }
-  const parsed = parseRenditionMarkdown(artifact);
-  if (parsed.buildID !== ready.buildID || parsed.source.sha256 !== source.blobHash) {
-    throw new Error("The received text disagreed with the selected rendition.");
-  }
+  const markdown = renditionBody(artifact, ready.buildID, source.blobHash);
   const pages = ready.artifact.pages;
-  const sections = pages ? splitPages(parsed.markdown.replace(/\n$/, "")) : [parsed.markdown];
+  const sections = pages ? splitPages(markdown.replace(/\n$/, "")) : [markdown];
   if (pages && pages.length !== sections.length) malformed("PDF page count mismatch");
   const provider = headers.get("X-Docbank-Rendition-Provider-ID");
   return sections.map((section, i) => ({

@@ -296,6 +296,15 @@ it("returns verified inert rendition text", async () => {
   ).resolves.toBe("Verified <script>alert('blocked')</script>");
 });
 
+it("shows the email reader's saved page text without frontmatter", async () => {
+  const mail = { ...source, name: "export.doc", path: "/export.doc", mimeType: "message/rfc822" };
+  // Markdown published by the email reader for a synthetic Confluence export.
+  const text =
+    "Exported From Confluence\n\nRunbook\n\nRestart the orchard service, then check the café log.\n";
+  const bytes = new TextEncoder().encode("```\n" + text + "```\n");
+  await expect(readArtifact(bytes, undefined, mail)).resolves.toBe(text);
+});
+
 it("shows the producer's image understanding text exactly as transcribed", async () => {
   const markdown = readFileSync(
     "../document/testdata/image-understanding-reader.golden.md",
