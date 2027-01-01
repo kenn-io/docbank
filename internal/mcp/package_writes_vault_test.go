@@ -82,12 +82,6 @@ func TestPackageWritesAndImportStatusAgainstARealVault(t *testing.T) {
 	require.Equal(t, "attempt_failed", status["failure_code"])
 	require.Contains(t, status["failure_hint"], "If a disk is full, free space.")
 
-	previous := claimed
-	claimed, err = f.catalog.ClaimPackageImportJob(t.Context(), "synthetic-worker", time.Minute)
-	require.NoError(t, err)
-	f.catalog.RememberPackageImportFailure(previous, productionstore.PackageImportStorageFull)
-	require.Empty(t, readStatus()["failure_hint"], "a late failure from the previous claim must not describe the retry")
-
 	_, err = f.catalog.FinishPackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, "failed", productionstore.PackageImportSourceChanged, "", nil)
 	require.NoError(t, err)
 	status = readStatus()

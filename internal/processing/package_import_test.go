@@ -635,7 +635,7 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 	require.ErrorIs(t, err, corestore.ErrNotFound)
 }
 
-func TestPackageImportWorkerReportsTerminalError(t *testing.T) {
+func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		env := newPackageImportTestEnv(t, 2, false)
 		require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
@@ -648,24 +648,11 @@ func TestPackageImportWorkerReportsTerminalError(t *testing.T) {
 		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
 		require.NoError(t, err)
 		require.Equal(t, "failed", job.State)
+		require.Equal(t, productionstore.PackageImportSourceChanged, job.FailureCode)
 		status := supervisor.Snapshot()[0]
-		require.NotEmpty(t, status.Error)
+		require.Contains(t, status.Error, loadfile.ErrUnsafeReference.Error())
 		require.Equal(t, "Last package import attempt failed.", status.ErrorSummary)
 	})
-}
-
-func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
-	t.Parallel()
-	env := newPackageImportTestEnv(t, 2, false)
-	require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
-	worker, err := NewPackageImportWorker(env.config())
-	require.NoError(t, err)
-	_, err = worker.ProcessOnce(t.Context())
-	require.ErrorIs(t, err, loadfile.ErrUnsafeReference)
-	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
-	require.NoError(t, err)
-	require.Equal(t, "failed", job.State)
-	require.Equal(t, productionstore.PackageImportSourceChanged, job.FailureCode)
 }
 
 func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {

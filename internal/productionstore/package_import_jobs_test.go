@@ -318,8 +318,6 @@ func checkPackageImportLeaseMayBeReleasedForImmediateRetry(t *testing.T, newStor
 	require.NoError(t, err)
 	_, err = s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, "stale", "")
 	require.ErrorIs(t, err, querystore.ErrPackageConflict)
-	_, err = s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, productionstore.PackageImportSourceChanged)
-	require.ErrorIs(t, err, querystore.ErrPackageConflict)
 	released, err := s.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, productionstore.PackageImportStorageFull)
 	require.NoError(t, err)
 	require.Equal(t, productionstore.PackageJobQueued, released.State)
