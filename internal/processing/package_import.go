@@ -142,17 +142,16 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		return false, nil
 	}
 	if err != nil {
+		w.cfg.Catalog.RememberPackageImportFailure(job, packageImportFailureCode(err))
 		return false, err
 	}
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
 	defer func() {
 		if err != nil {
-			failureCode := productionstore.PackageImportAttemptFailed
+			failureCode := packageImportFailureCode(err)
 			if ctx.Err() != nil {
 				failureCode = ""
-			} else if mediaDiskFull(err) {
-				failureCode = productionstore.PackageImportStorageFull
 			}
 			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
@@ -195,6 +194,13 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		}
 	}
 	return true, err
+}
+
+func packageImportFailureCode(err error) string {
+	if mediaDiskFull(err) {
+		return productionstore.PackageImportStorageFull
+	}
+	return productionstore.PackageImportAttemptFailed
 }
 
 func terminalPackageImportError(err error) bool {

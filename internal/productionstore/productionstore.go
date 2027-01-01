@@ -21,7 +21,7 @@ type Productions struct {
 	*auditstore.Audit
 	*corestore.Core
 
-	unsavedImportFailures sync.Map // worker name -> unsavedImportFailure
+	unsavedImportFailures sync.Map // job ID -> unsavedImportFailure
 	PhotoExportSlot       chan struct{}
 	ExportChunkSize       int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
 	MailboxMaxChunks      int // Test override; zero uses MailboxMaxChunks.

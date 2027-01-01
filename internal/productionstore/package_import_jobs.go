@@ -229,16 +229,15 @@ func (s *Productions) AdmitPackageImport(ctx context.Context, run photostore.Ing
 }
 
 type unsavedImportFailure struct {
-	id    string
 	epoch int64
 	code  string
 }
 
 // RememberPackageImportFailure keeps status useful when the vault cannot
-// commit even the update that releases a failed attempt.
+// commit even the update that claims or releases an attempt.
 func (s *Productions) RememberPackageImportFailure(job PackageImportJob, code string) {
 	if code != "" && validPackageImportFailureCode(PackageJobQueued, code) {
-		s.unsavedImportFailures.Store(job.ClaimOwner, unsavedImportFailure{job.ID, job.Epoch, code})
+		s.unsavedImportFailures.Store(job.ID, unsavedImportFailure{job.Epoch, code})
 	}
 }
 
@@ -247,12 +246,12 @@ func (s *Productions) PackageImportJob(ctx context.Context, owner, operationID s
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
 	job, err := packageImportJobByOperationTx(ctx, s.DB, owner, operationID, s.PostgresSchema != "")
-	if err != nil || job.State != PackageJobRunning {
+	if err != nil || job.FailureCode != "" || job.State != PackageJobRunning && job.State != PackageJobQueued {
 		return job, err
 	}
-	if value, ok := s.unsavedImportFailures.Load(job.ClaimOwner); ok {
+	if value, ok := s.unsavedImportFailures.Load(job.ID); ok {
 		failure := value.(unsavedImportFailure)
-		if failure.id == job.ID && failure.epoch == job.Epoch {
+		if failure.epoch == job.Epoch {
 			job.FailureCode = failure.code
 		}
 	}
@@ -327,11 +326,12 @@ func (s *Productions) PackageImportProgress(ctx context.Context, packageID strin
 }
 
 // ClaimPackageImportJob claims queued jobs, jobs with expired leases, and the worker's own running jobs.
+// If claiming the selected job fails, it returns that job as it was with the error.
 func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, lease time.Duration) (PackageImportJob, error) {
 	if worker == "" || len(worker) > 256 || lease < time.Second || lease > time.Hour {
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
-	var result PackageImportJob
+	var selected, result PackageImportJob
 	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		now := corestore.NowRFC3339()
 		var id string
@@ -344,7 +344,7 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 		if err != nil {
 			return err
 		}
-		previous, err := loadPackageImportJobTx(ctx, tx, id)
+		selected, err = loadPackageImportJobTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -355,7 +355,7 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 		until := corestore.Now().UTC().Add(lease).Format(corestore.TimestampLayout)
 		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='running',failure_code='',
 			claim_owner=$1,lease_expires_at=$2,epoch=epoch+1,token=$3,updated_at=$4
-			WHERE id=$5 AND state=$6 AND epoch=$7`, corestore.StoredString(s.PostgresSchema != "", worker), until, token, now, id, previous.State, previous.Epoch)
+			WHERE id=$5 AND state=$6 AND epoch=$7`, corestore.StoredString(s.PostgresSchema != "", worker), until, token, now, id, selected.State, selected.Epoch)
 		if err != nil {
 			return err
 		}
@@ -369,10 +369,10 @@ func (s *Productions) ClaimPackageImportJob(ctx context.Context, worker string, 
 		result, err = loadPackageImportJobTx(ctx, tx, id)
 		return err
 	})
-	if err == nil {
-		s.unsavedImportFailures.Delete(worker)
+	if err != nil {
+		return selected, err
 	}
-	return result, err
+	return result, nil
 }
 
 func packageImportLeaseHeld(ctx context.Context, tx *sql.Tx, id string, epoch int64, token string) (PackageImportJob, error) {
