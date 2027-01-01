@@ -131,6 +131,30 @@ it("accepts PDF text for a saved result that recorded no rendition", async () =>
   );
 });
 
+it("accepts saved page text only when neither a reader nor a reading is pinned", async () => {
+  const page = { ...source, name: "page.mht" };
+  const name = "docbank-web-page-text";
+  const reply = receipt({
+    profile: { name, configuration: "configured", fingerprint: "9".repeat(64) },
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
+  const saved: RenditionObservation = {
+    configuration: "configured",
+    profileFingerprint: observation.profileFingerprint,
+    coverageState: "unprocessed",
+  };
+  const read = (profile: string, selection: RenditionObservation) =>
+    resolveRenditionText("session", page, 9, profile, selection, new AbortController().signal);
+  await expect(read("", saved)).resolves.toMatchObject({ profile: { name } });
+  await expect(read("archive", saved)).rejects.toThrow("profile does not match");
+  await expect(read("", { ...saved, attachmentID: observation.attachmentID })).rejects.toThrow(
+    "profile does not match",
+  );
+  await expect(read("", { ...saved, buildID: observation.buildID })).rejects.toThrow(
+    "profile does not match",
+  );
+});
+
 it("accepts the worker's bounded digest-form artifact identity", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     Response.json(

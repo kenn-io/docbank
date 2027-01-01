@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -3075,6 +3076,25 @@ func runtimeVersion(work processingstore.RenditionJobWork) corestore.ContentVers
 		MimeType: work.ExecutionIdentity.Upload.MediaType}
 }
 
+func inspectRenditionStream(ctx context.Context, reader io.ReadCloser, policy media.InspectionPolicy) (media.CapabilityRecord, error) {
+	var source io.Reader = reader
+	if policy.DeclaredMediaType == "multipart/related" {
+		// Binary Word files share the .doc extension. Reject them without reading the body.
+		buffered := bufio.NewReaderSize(reader, media.MHTMLHeaderBytes)
+		head, err := buffered.Peek(media.MHTMLHeaderBytes)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return media.CapabilityRecord{}, errors.Join(err, reader.Close())
+		}
+		if !media.IsMHTML(head) {
+			_ = reader.Close() // Closing before EOF reports incomplete verification.
+			return media.CapabilityRecord{Reason: media.CapabilityReasonUnsupported}, nil
+		}
+		source = buffered
+	}
+	capability, err := media.InspectCapability(ctx, source, policy)
+	return capability, errors.Join(err, reader.Close())
+}
+
 // inspectRenditionSource runs the same local inspection that gates a provider
 // upload, so a plan can report a refusal before consent is requested.
 // InspectCapability treats an empty or oversized source as an invalid policy,
@@ -3103,10 +3123,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 	if size != version.Size {
 		return media.CapabilityRecord{}, errors.Join(errors.New("inspection source size changed"), reader.Close())
 	}
-	capability, inspectErr := media.InspectCapability(ctx, reader, policy)
-	closeErr := reader.Close()
-	if inspectErr != nil || closeErr != nil {
-		return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+	capability, inspectErr := inspectRenditionStream(ctx, reader, policy)
+	if inspectErr != nil {
+		return media.CapabilityRecord{}, inspectErr
 	}
 	if capability.MediaFamily == "pdf" && capability.Reason == media.CapabilityReasonEncryptedContainer {
 		provider, ok := profile.provider.(interface {
@@ -3124,10 +3143,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 				return media.CapabilityRecord{}, err
 			}
 			policy.UnlockPDF, policy.PDFPasswords = true, []string{password}
-			capability, inspectErr = media.InspectCapability(ctx, reader, policy)
-			closeErr = reader.Close()
-			if inspectErr != nil || closeErr != nil {
-				return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+			capability, inspectErr = inspectRenditionStream(ctx, reader, policy)
+			if inspectErr != nil {
+				return media.CapabilityRecord{}, inspectErr
 			}
 			goto inspected
 		}
@@ -3140,10 +3158,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 			return media.CapabilityRecord{}, err
 		}
 		policy.UnlockPDF, policy.PDFPasswords = true, passwords
-		capability, inspectErr = media.InspectCapability(ctx, reader, policy)
-		closeErr = reader.Close()
-		if inspectErr != nil || closeErr != nil {
-			return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+		capability, inspectErr = inspectRenditionStream(ctx, reader, policy)
+		if inspectErr != nil {
+			return media.CapabilityRecord{}, inspectErr
 		}
 		// An owner-only PDF opens without the file, so only a PDF that
 		// still needs a password makes an unreadable file a refusal.

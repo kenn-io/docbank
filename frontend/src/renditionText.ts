@@ -127,7 +127,7 @@ function string(value: unknown, field: string): string {
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
-// A saved result that recorded no rendition may get supplied recording text or unnamed PDF text.
+// A saved result that recorded no rendition may get supplied recording text or built-in text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   profileName: string,
@@ -225,10 +225,10 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
-  // PDF text in place of a saved result's reader always has its own fingerprint.
+  // Built-in text in place of a saved result's reader always has its own fingerprint.
   const substituted =
     !profileName &&
-    parseMediaType(source.mimeType) === "application/pdf" &&
+    (parseMediaType(source.mimeType) === "application/pdf" || name === "docbank-web-page-text") &&
     configuration === "configured" &&
     fingerprint !== observed?.profileFingerprint;
   const suppliedBy =

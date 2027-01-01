@@ -416,6 +416,12 @@ func validateInspectionPolicy(policy InspectionPolicy) error {
 // MHTMLMaxDepth bounds MIME nesting independently of other container formats.
 const MHTMLMaxDepth = mhtmlparse.MaxDepth
 
+// MHTMLHeaderBytes is how much of a file IsMHTML needs.
+const MHTMLHeaderBytes = mhtmlparse.MaxHeaderBytes
+
+// IsMHTML reports whether a file starting with these bytes declares a web archive.
+func IsMHTML(head []byte) bool { return mhtmlparse.IsArchive(head) }
+
 func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
 	record := CapabilityRecord{MediaFamily: "text", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
 	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{

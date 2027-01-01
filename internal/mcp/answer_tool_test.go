@@ -403,8 +403,8 @@ func TestAnswerProcessingErrorsStayScopedToAnswerTool(t *testing.T) {
 	}
 }
 
-func TestSelectAnswerSearchKeepsConfiguredDefaultWithPDFText(t *testing.T) {
-	profiles := []api.ProcessingProfileSummary{{Name: "docbank-pdf-text"}, {Name: "z", QueryEmbeddingBindings: []string{"query"}}}
+func TestSelectAnswerSearchKeepsConfiguredDefaultWithBuiltinText(t *testing.T) {
+	profiles := []api.ProcessingProfileSummary{{Name: "docbank-pdf-text"}, {Name: "docbank-web-page-text"}, {Name: "z", QueryEmbeddingBindings: []string{"query"}}}
 	selected, candidates, err := selectAnswerSearch(profiles, answerInput{})
 	require.NoError(t, err)
 	require.Equal(t, "z", selected.Name)

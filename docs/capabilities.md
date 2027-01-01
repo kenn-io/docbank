@@ -58,7 +58,7 @@ Start with [Importing documents](usage/importing.md) and
 - Sort search results by **Document date** in either direction, with undated
   documents last.
 - Search verified text from plain text, Markdown, JSON, related text formats,
-  and the text layer of PDFs. Text can be
+  saved web pages, and the text layer of PDFs. Text can be
   [UTF-8, marked UTF-16, or Windows-1252](usage/searching.md#text-extraction).
 - List documents using filters alone, without entering a text query.
 - Save complete queries and reusable highlight sets in the web app or through
@@ -290,9 +290,10 @@ matches, with optional query expansion, reranking, and QMD retrieval. See
 [Document processing](architecture/document-processing.md) for how these pieces
 fit together.
 
-The daemon can extract text locally from plain text, EPUB, PDF text layers,
-[saved web pages and Confluence Word exports](document-understanding.md#extract-saved-web-pages-locally).
-It indexes new PDFs for ordinary search as they are added. With configuration, it can also
+The daemon automatically indexes PDF text layers and
+[saved web pages and Confluence Word exports](document-understanding.md#extract-saved-web-pages-locally)
+for ordinary search. It can also extract text locally from plain text and EPUB.
+With configuration, it can also
 transcribe audio and opt-in MP4 or QuickTime sound tracks, convert documents
 through Docling (directly or through a separate
 [durable conversion worker](usage/conversion-worker.md)), run Mistral OCR, read

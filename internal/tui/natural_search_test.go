@@ -294,11 +294,12 @@ func TestNaturalSearchUsesQueryCapableBindings(t *testing.T) {
 	assert.Empty(t, binding)
 }
 
-func TestNaturalSearchPDFProfileFallback(t *testing.T) {
+func TestNaturalSearchBuiltinProfileFallback(t *testing.T) {
 	t.Parallel()
 	pdf := api.ProcessingProfileSummary{Name: processing.PDFTextProfileName}
 	configured := api.ProcessingProfileSummary{Name: "private", RerankingAvailable: true}
-	model := Model{naturalProfiles: []api.ProcessingProfileSummary{pdf, configured}}
+	web := api.ProcessingProfileSummary{Name: processing.WebPageTextProfileName}
+	model := Model{naturalProfiles: []api.ProcessingProfileSummary{pdf, web, configured}}
 	require.Equal(t, "private", model.selectedNaturalProfile().Name)
 	model.naturalProfiles = []api.ProcessingProfileSummary{pdf}
 	require.Equal(t, "docbank-pdf-text", model.selectedNaturalProfile().Name)

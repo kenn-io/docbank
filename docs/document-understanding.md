@@ -156,15 +156,18 @@ takes longer, so a waiting redaction job can acquire it.
 
 ## Extract saved web pages locally
 
-Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
-`document/mhtml` to read a saved web page (`.mhtml` or `.mht`). Confluence
-**Export to Word** files also work when the `.doc` contains a
-`multipart/related` web archive. Binary Word documents and email use separate
-formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
+The daemon reads new and existing `.mhtml`, `.mht`, and `.doc` files that contain
+a `multipart/related` web archive, including Confluence **Export to Word** files.
+The built-in `docbank-web-page-text` profile accepts archives up to 100 MiB,
+regardless of the stored media type. It leaves the original file and type unchanged.
 
-Choose the MHTML profile to decode the page, including files previously
-stored as text, mail, or Word documents.
-Processing leaves the original file and stored media type unchanged.
+The daemon skips damaged archives and binary Word documents until it restarts.
+It remembers up to 262,144 skipped versions. Beyond that it logs a warning
+and checks additional skipped files on every pass, which can keep it busy.
+
+To set a smaller archive limit, configure the [MHTML adapter](usage/configuration.md#local-mhtml-rendition)
+for a separate profile or use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})`
+from `document/mhtml` in Go.
 
 The provider returns one section from the HTML or XHTML part named by
 `start`, or the first HTML or XHTML part when `start` is absent. It reads

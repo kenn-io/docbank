@@ -212,36 +212,44 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	return pages
 }
 
-// A recording request keeps an active rendition for the selected profile, else reads supplied text.
-// A saved result that recorded no rendition may recover only supplied text.
-func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	if observed := request.Observed; observed != nil {
-		if observed.AttachmentID != "" || observed.BuildID != "" {
-			return request, selection, nil
+// Prefer the decoded page over a default reader's raw source. A named reader
+// or a saved attachment or build keeps its own reading.
+func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
+		return request, selection, nil
+	}
+	active := func(fingerprint string) (bool, error) {
+		if fingerprint == "" {
+			return false, nil
 		}
-	} else if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
 		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-		if err == nil {
-			return request, selection, nil
+		if errors.Is(err, corestore.ErrNotFound) {
+			return false, nil
 		}
-		if !errors.Is(err, corestore.ErrNotFound) {
-			return request, selection, FromStoreError(err)
+		return err == nil, FromStoreError(err)
+	}
+	if request.Profile == "" {
+		fingerprint := processingProfileFingerprint(d, processing.WebPageTextProfileName)
+		if ok, err := active(fingerprint); err != nil {
+			return request, selection, err
+		} else if ok {
+			request.Observed = nil
+			return request, selection.configured(processing.WebPageTextProfileName, fingerprint), nil
+		}
+	}
+	if request.Observed == nil {
+		if ok, err := active(selection.Coverage.ProfileFingerprint); ok || err != nil {
+			return request, selection, err
 		}
 	}
 	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
 		fingerprint := processingProfileFingerprint(d, name)
-		if fingerprint == "" {
-			continue
+		if ok, err := active(fingerprint); err != nil {
+			return request, selection, err
+		} else if ok {
+			request.Observed = nil
+			return request, selection.configured(name, fingerprint), nil
 		}
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-		if errors.Is(err, corestore.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return request, selection, FromStoreError(err)
-		}
-		request.Observed = nil
-		return request, selection.configured(name, fingerprint), nil
 	}
 	return request, selection, nil
 }
@@ -293,7 +301,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		} else if d.Processing != nil {
 			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
 			if err == nil {
-				request, selection, err = recordingTextSelection(ctx, d, request, selection)
+				request, selection, err = fallbackTextSelection(ctx, d, request, selection)
 			}
 			if err != nil {
 				return renditionTextReceipt{}, err

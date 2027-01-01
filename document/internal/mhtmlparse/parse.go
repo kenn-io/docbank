@@ -63,6 +63,12 @@ func envelope(data []byte) (map[string]string, []byte, bool) {
 	return params, data[len(prefix)-source.Len()-reader.Buffered():], true
 }
 
+// IsArchive reads only the archive headers, at most MaxHeaderBytes.
+func IsArchive(head []byte) bool {
+	_, _, ok := envelope(head)
+	return ok
+}
+
 type parser struct {
 	limits  Limits
 	archive Archive
