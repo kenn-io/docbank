@@ -51,7 +51,12 @@ expect_failure -new.md
 git rm -qf -- -new.md
 sed 's/Text here./Edited text./' "docs/a guide.md" > edited
 mv edited "docs/a guide.md"
-expect_failure 'content changed without a later generated.at'
+bash "$check" > output 2>&1
+grep -F 'content changed without a later generated.at' output
+grep -F 'Warning: advance generated.at' output
 git show 'HEAD:docs/a guide.md' | sed 's/Text here./Text\
 here./' > "docs/a guide.md"
-bash "$check"
+bash "$check" > output 2>&1
+if grep -F 'Warning:' output; then
+  exit 1
+fi
