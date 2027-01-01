@@ -45,7 +45,7 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 			require.NoError(t, err)
 			request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
 				CoverageMode: "available_only", Terms: []report.Term{{Number: 1, Expression: "alpha",
-					Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2026-12-31"}}}}
+					Syntax: "simple", Dates: report.DateRange{Start: "2026-01-01", End: "2099-12-31"}}}}
 			if scope == "selected" {
 				other := writeSourceFile(t, "unselected-alpha.txt", "another alpha")
 				_, err = runCLI(t, "add", other, "--dest", "/")
