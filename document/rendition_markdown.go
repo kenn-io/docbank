@@ -27,9 +27,36 @@ func HasReadableText(source []byte, markdown bool) bool {
 		return bytes.IndexFunc(source, func(r rune) bool { return stripUnsafeControls(string(r)) != "" }) >= 0
 	}
 
+	if startsWithProse(source[:min(len(source), renditionMaxSourceUnitBytes)]) {
+		return true
+	}
+
 	unit := NormalizedEvidenceUnitV1{Text: canonicalEvidenceString(string(source))}
 	text, _, _, _, err := sanitizeRenditionUnit(unit, "text", false, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
 	return err != nil || text != ""
+}
+
+// A letter opening a paragraph or an ATX heading survives Markdown parsing.
+// Other starts need the full parser, since later lines can change their meaning.
+func startsWithProse(source []byte) bool {
+	source = bytes.TrimPrefix(source, []byte("\ufeff"))
+	for {
+		source = bytes.TrimLeft(source, " \t\r\n")
+		if !bytes.HasPrefix(source, []byte("---")) {
+			break
+		}
+		line, rest, _ := bytes.Cut(source, []byte("\n"))
+		if string(bytes.TrimRight(line, " \t\r")) != "---" {
+			return false
+		}
+		source = rest
+	}
+	body := bytes.TrimLeft(source, "#")
+	if level := len(source) - len(body); level > 0 && level <= 6 && len(body) > 0 && body[0] == ' ' {
+		source = bytes.TrimLeft(body, " ")
+	}
+	r, _ := utf8.DecodeRune(source)
+	return unicode.IsLetter(r)
 }
 
 // sanitizeRenditionMarkdown applies the normalizer's frozen text rules plus
