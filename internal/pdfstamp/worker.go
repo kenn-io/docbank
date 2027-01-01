@@ -152,6 +152,14 @@ func readWorkerSource(source io.ReadSeeker) ([]byte, error) {
 	return data, nil
 }
 
+type workerInput struct{ io.Reader }
+
+func (input workerInput) WriteTo(dst io.Writer) (int64, error) {
+	// The default 32 KiB writes slow down Windows pipes. Hide both copy
+	// fast paths so neither the multi-reader nor the pipe picks the buffer.
+	return io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{input.Reader}, make([]byte, 1<<20))
+}
+
 // runWorker returns the page count the worker verified and the PDF bytes it wrote.
 func runWorker(ctx context.Context, request workerRequest, sources ...workerSource) (int, []byte, error) {
 	executable := configuredWorker()
@@ -180,7 +188,7 @@ func runWorker(ctx context.Context, request workerRequest, sources ...workerSour
 	}
 	command := exec.CommandContext(ctx, executable, "internal-pdfstamp-worker") //nolint:gosec // executable is the running Docbank binary.
 	consolewindow.Hide(command)
-	command.Stdin = io.MultiReader(input...)
+	command.Stdin = workerInput{io.MultiReader(input...)}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &limitedStampWriter{Writer: &stdout, Remaining: MaxOutputBytes + 8}
 	command.Stderr = &limitedStampWriter{Writer: &stderr, Remaining: 64 << 10}
