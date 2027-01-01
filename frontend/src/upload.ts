@@ -212,6 +212,7 @@ interface UploadMessage {
   mime_type?: string;
   expected_hash?: string;
   expected_size?: number;
+  modified_time?: number;
   check_existing?: boolean;
   verified_size?: number;
   receipt?: UploadReceipt;
@@ -375,6 +376,7 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         mime_type: mimeType,
         expected_hash: expectedHash,
         expected_size: file.size,
+        modified_time: file.lastModified,
         check_existing: effectiveCheckExisting,
       });
       let ready = await this.nextUploadResponse(signal, requestID);

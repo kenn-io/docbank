@@ -322,6 +322,10 @@ depicted people instead.
 | `between:(A, B)` | Both people have a non-custodian role on the same version |
 | `mentions:` | Text contains the person's display name or a name alias |
 
+A calendar event's organizer and attendees are matched to people by email
+address. `from:` finds the organizer's events. It does not find events where the
+person only attends; use `attendee:` or `to:` for those.
+
 For example, `from:"Mara Okonkwo-Fell"`, `custodian:"Mara Okonkwo-Fell"`, and
 `between:("Mara Okonkwo-Fell", "Ines Albarrán")` are ordinary queries that you
 can save and export. `between:` accepts exactly two distinct people separated
@@ -740,6 +744,17 @@ indexes only the sender and subject and cannot export the message to PDF.
 Meaning-only search does not cover email. Docbank reindexes previously imported
 email in the background.
 
+Docbank reads an S/MIME message that is signed but not encrypted, including a
+signed-data `smime.p7m` message, so its text and attachments can be found. It
+does not check the signature. Encrypted messages stay unreadable. A signed
+message above 64 MiB is kept but its content is not read.
+
+The sent date is read from a `Date` header with one meaning. Besides the standard
+form, Docbank accepts full day and month names, hyphens (`01-Jan-2024`), a
+one-digit hour, a zone such as `+00:00`, the form `Mon Jan  1 10:00:00 2024`,
+and two- or three-digit years as RFC 5322 defines them. A date without a time,
+or with a numeric month, gives no sent date.
+
 Docbank still reads text and attachment names when a message has common MIME
 mistakes, such as a malformed `Content-Type`, an unquoted file name, stray
 characters in base64, or a missing closing boundary, while keeping the original
@@ -761,9 +776,11 @@ bytes. It receives searchable headers on its next explicit decode.
 
 Applications can
 [publish email attachments as ordinary documents](../embedding.md#publish-email-attachment-documents).
-Each attachment keeps a relation to its parent version and MIME part. Published
-CSV and other supported text files enter normal text extraction, while other
-formats require a configured processing provider and consent. Attachment text
+Each attachment keeps a relation to its parent version and MIME part. A `.csv`
+or `.tsv` attachment that contains plain text is saved as CSV or TSV, whatever
+type the mail program gave it. This applies to attachments published from now
+on. Published CSV and other supported text files enter normal text extraction,
+while other formats require a configured processing provider and consent. Attachment text
 matches the child document rather than the parent email's body.
 
 Extraction is capped at 16 MiB per blob, both as stored and after conversion to
@@ -833,6 +850,14 @@ email was sent, rather than by when the file changed. For example,
 primary date, or `date_precision:day` to match date-only values. The precision
 values are `exact`, `day`, and `coarse`; coarse covers month and year values.
 A multi-day all-day calendar event matches each of its days.
+
+A repeating calendar event matches each of its repeats if its rule has an end
+date or a count and repeats daily, weekly, monthly, or yearly. Removed and moved
+repeats are left out. Docbank does not store the later dates of a rule that
+never ends, or repeats that it cannot work out for certain. For example, if a
+file names a time zone such as `Eastern Standard Time`, the last repeat can be
+missing. `docbank document dates` then reports that some calendar dates are not
+stored.
 Date, kind, and precision terms joined by AND must match the same date, and
 several kinds in that group are alternatives. Each OR branch and NOT term is
 matched separately. `NOT date:` does not match a document whose dates are not

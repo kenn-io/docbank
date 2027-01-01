@@ -11650,6 +11650,10 @@ parent_id?: number;
  * @minLength 1
  */
 name: string;
+/**
+ * Source file's modified time, RFC 3339; recorded as its original modified time. An unreadable value records none.
+ */
+modified_at?: string;
 };
 
 export type UploadFileHeaders = {

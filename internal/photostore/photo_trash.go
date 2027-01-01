@@ -51,9 +51,11 @@ func (s *Photos) TrashPhotoAsset(ctx context.Context, assetID string, revision i
 func (s *Photos) trashPhotoAssetTx(
 	ctx context.Context, tx *sql.Tx, asset PhotoAsset, nodes []corestore.Node, audited bool,
 ) (PhotoAsset, int, error) {
-	var err error
 	trashed := 0
-	now := corestore.NowRFC3339()
+	now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+	if err != nil {
+		return PhotoAsset{}, 0, err
+	}
 	for _, n := range nodes {
 		if n.TrashedAt != nil {
 			continue

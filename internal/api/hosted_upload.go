@@ -396,6 +396,7 @@ type hostedWebUploadRequest struct {
 	mimeType       string
 	expectedHash   string
 	expectedSize   int64
+	originalMtime  string
 }
 
 func isHostedWebUploadBegin(begin webUploadMessage) bool {
@@ -466,6 +467,7 @@ func validateHostedWebUploadBegin(begin webUploadMessage) (hostedWebUploadReques
 		mimeType:       mimeType,
 		expectedHash:   begin.ExpectedHash,
 		expectedSize:   begin.ExpectedSize,
+		originalMtime:  originalMtime(begin.ModifiedTime),
 	}, nil
 }
 
@@ -658,6 +660,10 @@ func streamHostedWebUpload(
 		query.Set("parent_id", strconv.FormatInt(req.parentID, 10))
 	} else {
 		query.Set("parent_path", req.parentPath)
+	}
+	if req.originalMtime != "" {
+		// A host that predates this parameter ignores it and records no date.
+		query.Set("modified_at", req.originalMtime)
 	}
 	headers := http.Header{
 		"Content-Type": []string{multipartWriter.FormDataContentType()},

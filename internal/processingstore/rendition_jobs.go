@@ -422,7 +422,7 @@ func (s *Processing) ClaimRenditionJob(
 			if renditionJobProviderBoundaryAmbiguous(phase, providerStarted, resume.Valid) {
 				// Photo descriptions, local text, and durable worker jobs can safely run again.
 				var repeatable bool
-				if err := tx.QueryRowContext(ctx, `SELECT `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "upload.input_kind")+`='derived_upload' OR `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "authorization.provider_id")+` IN ('`+document.PDFTextProviderID+`','`+document.MHTMLProviderID+`','`+document.WorkerProviderID+`') FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&repeatable); err != nil {
+				if err := tx.QueryRowContext(ctx, `SELECT `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "upload.input_kind")+`='derived_upload' OR `+corestore.MetadataJSONDialect{Postgres: s.PostgresSchema != ""}.Text("execution_identity_json", "authorization.provider_id")+` IN ('`+document.PlainTextProviderID+`','`+document.PDFTextProviderID+`','`+document.MHTMLProviderID+`','`+document.WorkerProviderID+`') FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&repeatable); err != nil {
 					return fmt.Errorf("reading rendition job input kind: %w", err)
 				}
 				if repeatable {

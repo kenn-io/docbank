@@ -676,6 +676,9 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+Each new document keeps the file's modified date, as `docbank document add`
+does. A file that is already in the folder keeps the date it was added with.
+
 For a local vault, the browser uploads files of 256 KiB or less first, up to
 four at a time. Each uses a separate connection that the daemon proves before
 the browser sends any bytes. Larger files follow one at a time on the main
@@ -1319,10 +1322,12 @@ load-file import is running. Other changes take effect immediately.
   and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. **Cancel** keeps unsaved changes for the next time you open that
-folder's form; choose **Discard** to drop them. Removing a folder leaves its
-archived documents in place. A reused
-  watch name keeps adding versions to its archived documents, as
+  the change. Each running folder shows its state, such as **Idle** or
+  **Failed**, and what went wrong, as of when you opened the section. A folder
+  you just added shows none until you restart. **Cancel** keeps unsaved changes
+  for the next time you open that folder's form; choose **Discard** to drop them.
+  Removing a folder leaves its archived documents in place. A reused watch name
+  keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
   the restart instead of opening a new window.

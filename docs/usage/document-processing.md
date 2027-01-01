@@ -49,13 +49,20 @@ and mixed recipes keep image and other bindings on their configured providers.
 Restarting the daemon restores the saved profile, including existing watches.
 
 Docbank rebuilds the index in the background, and names and text stay
-searchable until the first pass finishes. During the rebuild, hybrid and
-automatic searches use names and text, and explicit semantic searches report
-that meaning search is unavailable. While Docbank builds the first index,
+searchable until the first pass finishes. A file Docbank can't read doesn't
+hold up the rest. During the rebuild, hybrid and automatic searches use names
+and text, and explicit semantic searches report that meaning search is
+unavailable. While Docbank builds the first index,
 hybrid searches return keyword results and say search by meaning isn't ready.
 Documents that can't be indexed by meaning stay searchable by name and text.
 While local indexing is on, Docbank retries a failed download or server start
 every minute.
+
+If an earlier version of Docbank stopped while reading a plain-text file,
+upgrading may leave that file out of meaning search. For a file missing from
+results, [check its processing coverage](#inspect-evidence-before-reporting)
+with `--profile local-text`. If the file has no rendition, [rebuild it](#process-documents-with-another-profile)
+with the same profile.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
 without `--server`:

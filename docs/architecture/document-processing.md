@@ -247,8 +247,8 @@ an email attachment, or a media submit or retry) reopens it. Background lanes
 can finish an interrupted media request. If Docling no longer has
 that task, the worker requests fresh authorization and uploads the file again
 only if it has made fewer than three provider attempts. Without a saved task,
-photo descriptions, PDF text extraction, and conversion-worker jobs run again
-when their claim expires. Docling, Mistral OCR, and scanned-page or image
+photo descriptions, plain-text reading, PDF text extraction, and conversion-worker
+jobs run again when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
 the claim expires while the daemon stays up, automatic uploads stop.

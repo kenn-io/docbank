@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/packstore"
@@ -55,6 +56,9 @@ func registerUploadOpenAPI(api huma.API) {
 				Description: "Stable destination directory node ID", Schema: &huma.Schema{Type: "integer", Format: "int64"}},
 			{Name: "name", In: openAPIQueryLocation, Required: true,
 				Description: "Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A", Schema: &huma.Schema{Type: openAPIStringType, MinLength: new(1)}},
+			{Name: "modified_at", In: openAPIQueryLocation,
+				Description: "Source file's modified time, RFC 3339; recorded as its original modified time. An unreadable value records none.",
+				Schema:      &huma.Schema{Type: openAPIStringType}},
 			{Name: "X-Docbank-URL-Fetch", In: "header", Description: "JSON URL fetch evidence", Schema: &huma.Schema{Type: openAPIStringType}},
 			{Name: BlobHashHeader, In: "header", Required: true,
 				Description: "Expected lowercase hexadecimal SHA-256 of the file payload",
@@ -119,6 +123,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 			return ing.PrepareUpload(r.Context(), parentID, name, mimeType, content, expectedHash, expectedSize)
 		},
 		commit: func(prepared *ingest.PreparedUpload) error {
+			prepared.SetOriginalMtime(uploadMtime(r.URL.Query().Get("modified_at")))
 			var err error
 			if fetch != nil {
 				result, err = prepared.CommitSource(r.Context(), "url", raw, fetch.RequestedURL)
@@ -139,6 +144,16 @@ func handleUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 		Status: status, Node: fromStoreNode(result.Node), IngestID: result.IngestID,
 		ComputedHash: result.ComputedHash, ComputedSize: result.ComputedSize,
 	})
+}
+
+// uploadMtime reads the optional source modified time. A missing or unreadable
+// value records no date rather than refusing the upload.
+func uploadMtime(value string) string {
+	modified, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return ""
+	}
+	return canonicalMtime(modified)
 }
 
 var multipartLineBreaks = strings.NewReplacer("\r", "%0D", "\n", "%0A")

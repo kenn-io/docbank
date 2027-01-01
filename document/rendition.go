@@ -8,6 +8,9 @@ import (
 // RenditionContractV1 identifies the durable, sanitized rendition contract.
 const RenditionContractV1 = "rendition/v1"
 
+// PlainTextProviderID identifies the local plain-text reader for safe crash recovery.
+const PlainTextProviderID = "plaintext.in-process-v1"
+
 // PDFTextProviderID identifies the local PDF text extractor for safe crash recovery.
 const PDFTextProviderID = "pdftext.in-process-v1"
 

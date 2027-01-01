@@ -90,7 +90,9 @@ describe("verified browser upload", () => {
   it("streams a local document without waiting for acknowledgments between frames", async () => {
     const socket = new DaemonSocket();
     const channel = await connected(socket);
-    const file = new File([new Uint8Array(3 * 1024 * 1024)], "report.bin");
+    const file = new File([new Uint8Array(3 * 1024 * 1024)], "report.bin", {
+      lastModified: 1580637600000,
+    });
     const hash = "a".repeat(64);
     socket.onend = () =>
       socket.emit({
@@ -109,6 +111,7 @@ describe("verified browser upload", () => {
       expect(upload).resolves.toMatchObject({ status: "added" }),
       vi.advanceTimersByTimeAsync(60_000),
     ]);
+    expect(JSON.parse(socket.frames[1] as string).modified_time).toBe(1580637600000);
   });
 
   it("waits for a slow stored-content check while bytes advance", async () => {

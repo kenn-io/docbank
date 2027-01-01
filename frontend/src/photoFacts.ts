@@ -1,4 +1,22 @@
+import { formatDate } from "./format.js";
 import type { PhotoBrowseRow } from "./generated/docbank.js";
+
+// Shows a capture time like Modified, but on the camera's own clock: the wall
+// time is formatted as if it were UTC, so the viewer's zone never moves it.
+function formatCaptureTime(value: string): string {
+  const [, date, hour, minute, zone = ""] =
+    /^(\d{4}-\d\d-\d\d)(?:T(\d\d)(?::(\d\d)(?::\d\d(?:\.\d+)?)?)?)?(Z|[+-]\d\d:\d\d)?$/.exec(
+      value,
+    ) ?? [];
+  if (!date) return value;
+  if (!hour) {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(
+      new Date(date),
+    );
+  }
+  const clock = formatDate(`${date}T${hour}:${minute ?? "00"}:00Z`, "UTC");
+  return zone ? `${clock} ${zone === "Z" ? "UTC" : zone}` : clock;
+}
 
 export function photoFacts(photo?: PhotoBrowseRow) {
   const orientations = [
@@ -14,7 +32,12 @@ export function photoFacts(photo?: PhotoBrowseRow) {
   ];
   return photo
     ? [
-        ["Captured", photo.file_modified_time ? undefined : photo.capture_time],
+        [
+          "Captured",
+          photo.file_modified_time || !photo.capture_time
+            ? undefined
+            : formatCaptureTime(photo.capture_time),
+        ],
         [
           "File modified",
           photo.file_modified_time

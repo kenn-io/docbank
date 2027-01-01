@@ -66,17 +66,27 @@ type webPhotoFile struct {
 	ModifiedTime *int64 `json:"modified_time,omitzero"`
 }
 
-// originalMtime canonicalizes a browser-supplied modified_time into the
-// canonical UTC RFC3339Nano string store.PhotoImportMember.OriginalMtime
-// requires, the same format the CLI importer derives from the filesystem's
-// own mtime. A nil value means the browser didn't report one, so provenance
-// records no original modified time for it; zero and negative values are
-// genuine timestamps and are preserved.
+// originalMtime renders a browser-supplied modified_time as provenance stores
+// it. A nil value means the browser didn't report one, so provenance records
+// no original modified time for it; zero and negative values are genuine
+// timestamps and are preserved.
 func originalMtime(modifiedTimeMillis *int64) string {
 	if modifiedTimeMillis == nil {
 		return ""
 	}
-	return time.UnixMilli(*modifiedTimeMillis).UTC().Format(time.RFC3339Nano)
+	return canonicalMtime(time.UnixMilli(*modifiedTimeMillis))
+}
+
+// canonicalMtime writes a source file's modified time as the canonical UTC
+// RFC3339Nano provenance requires, the format the CLI importer derives from
+// the filesystem. RFC 3339 cannot write years outside 0 to 9999, so such a
+// time is recorded as no date rather than failing the upload.
+func canonicalMtime(modified time.Time) string {
+	modified = modified.UTC()
+	if year := modified.Year(); year < 0 || year > 9999 {
+		return ""
+	}
+	return modified.Format(time.RFC3339Nano)
 }
 
 type webPhotoReceipt struct {
@@ -115,6 +125,7 @@ type webUploadMessage struct {
 	MIMEType       string                        `json:"mime_type,omitzero"`
 	ExpectedHash   string                        `json:"expected_hash,omitzero"`
 	ExpectedSize   int64                         `json:"expected_size,omitzero"`
+	ModifiedTime   *int64                        `json:"modified_time,omitzero"`
 	CheckExisting  bool                          `json:"check_existing,omitzero"`
 	Recovering     bool                          `json:"recovering,omitzero"`
 	Checkpointed   bool                          `json:"checkpointed,omitzero"`
@@ -135,6 +146,7 @@ type webUploadRequest struct {
 	expectedHash  string
 	expectedSize  int64
 	checkExisting bool
+	originalMtime string
 }
 
 func registerWebUpload(
@@ -560,7 +572,7 @@ func validateWebUploadBegin(begin webUploadMessage) (webUploadRequest, *Error) {
 	return webUploadRequest{
 		requestID: begin.RequestID, parentID: begin.ParentID, name: name,
 		mimeType: mimeType, expectedHash: begin.ExpectedHash, expectedSize: begin.ExpectedSize,
-		checkExisting: begin.CheckExisting,
+		checkExisting: begin.CheckExisting, originalMtime: originalMtime(begin.ModifiedTime),
 	}, nil
 }
 
@@ -676,6 +688,7 @@ func executeWebUpload(
 		if err != nil {
 			return err
 		}
+		prepared.SetOriginalMtime(request.originalMtime)
 		result, err = prepared.Commit(ctx)
 		return err
 	})
