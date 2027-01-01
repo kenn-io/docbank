@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/corestore"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/peoplestore"
 	"go.kenn.io/docbank/internal/productionstore"
@@ -636,16 +637,23 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 
 func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
 	t.Parallel()
-	env := newPackageImportTestEnv(t, 2, false)
-	require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
-	worker, err := NewPackageImportWorker(env.config())
-	require.NoError(t, err)
-	_, err = worker.ProcessOnce(t.Context())
-	require.ErrorIs(t, err, loadfile.ErrUnsafeReference)
-	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
-	require.NoError(t, err)
-	require.Equal(t, "failed", job.State)
-	require.Equal(t, productionstore.PackageImportSourceChanged, job.FailureCode)
+	synctest.Test(t, func(t *testing.T) {
+		env := newPackageImportTestEnv(t, 2, false)
+		require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
+		worker, err := NewPackageImportWorker(env.config())
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		defer supervisor.Stop()
+		require.NoError(t, supervisor.StartWorker("import", worker.Run))
+		synctest.Wait()
+		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+		require.NoError(t, err)
+		require.Equal(t, "failed", job.State)
+		require.Equal(t, productionstore.PackageImportSourceChanged, job.FailureCode)
+		status := supervisor.Snapshot()[0]
+		require.Contains(t, status.Error, loadfile.ErrUnsafeReference.Error())
+		require.Equal(t, "Last package import attempt failed.", status.ErrorSummary)
+	})
 }
 
 func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
@@ -1196,6 +1204,53 @@ func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) {
 			require.NoError(t, err)
 			_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, key)
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPackageImportWorkerCannotWriteClaim(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"queued", "running"} {
+		t.Run(state, func(t *testing.T) {
+			env := newPackageImportTestEnv(t, 2, false)
+			ctx := t.Context()
+			cfg := env.config()
+			if state == "running" {
+				_, err := env.Catalog.ClaimPackageImportJob(ctx, cfg.Owner, cfg.LeaseDuration)
+				require.NoError(t, err)
+			}
+
+			// Force the claim UPDATE to allocate pages after selecting the job.
+			db := env.Catalog.WriteDB
+			_, err := db.ExecContext(ctx, "CREATE TABLE claim_space (data BLOB)")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `CREATE TRIGGER fill_claim BEFORE UPDATE OF state ON package_import_jobs
+				WHEN NEW.state = 'running' BEGIN INSERT INTO claim_space VALUES (zeroblob(1048576)); END`)
+			require.NoError(t, err)
+			var pages int
+			require.NoError(t, db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages))
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", pages))
+			require.NoError(t, err)
+
+			worker, err := NewPackageImportWorker(cfg)
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.ErrorContains(t, err, "database or disk is full")
+			job, err := env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, state, job.State)
+			require.Equal(t, productionstore.PackageImportAttemptFailed, job.FailureCode)
+
+			_, err = db.ExecContext(ctx, "DROP TRIGGER fill_claim")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", pages+1024))
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.NoError(t, err)
+			job, err = env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, "complete", job.State)
+			require.Empty(t, job.FailureCode)
 		})
 	}
 }

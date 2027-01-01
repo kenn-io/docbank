@@ -227,10 +227,13 @@ func packageImportStatus(ctx context.Context, catalog *store.Store, job producti
 	result := PackageImportJob{OperationID: job.OperationID, JobID: job.ID,
 		PackageID: job.PackageID, PreflightID: job.PreflightID, State: job.State,
 		Committed: progress.Committed, Total: binding.Total, GapCount: progress.GapCount, Gaps: progress.Gaps,
-		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
+		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt, FailureCode: job.FailureCode}
 	switch job.FailureCode {
+	case productionstore.PackageImportStorageFull:
+		result.FailureHint = "The last attempt ran out of disk space. Free space on the vault and temporary-file drives. Docbank retries automatically."
+	case productionstore.PackageImportAttemptFailed:
+		result.FailureHint = "The last attempt failed. Docbank retries automatically. If a disk is full, free space. \"docbank jobs\" shows the latest error."
 	case productionstore.PackageImportSourceChanged:
-		result.FailureCode = job.FailureCode
 		result.FailureHint = "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight."
 	}
 	return result, nil

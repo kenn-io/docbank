@@ -172,7 +172,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		claim, err := s.ClaimPackageImportJob(t.Context(), "worker\x00id", time.Minute)
 		require.NoError(t, err)
 		require.Equal(t, "worker\x00id", claim.ClaimOwner)
-		_, err = s.ReleasePackageImportJob(t.Context(), claim.ID, claim.Epoch, claim.Token)
+		_, err = s.ReleasePackageImportJob(t.Context(), claim.ID, claim.Epoch, claim.Token, "")
 		require.NoError(t, err)
 		require.NoError(t, s.ValidateMetadata(t.Context()))
 	})

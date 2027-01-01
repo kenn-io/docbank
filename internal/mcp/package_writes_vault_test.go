@@ -62,11 +62,29 @@ func TestPackageWritesAndImportStatusAgainstARealVault(t *testing.T) {
 
 	claimed, err := f.catalog.ClaimPackageImportJob(t.Context(), "synthetic-worker", time.Minute)
 	require.NoError(t, err)
-	_, err = f.catalog.FinishPackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, "failed", productionstore.PackageImportSourceChanged, "", nil)
+	_, err = f.catalog.ReleasePackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, productionstore.PackageImportStorageFull)
 	require.NoError(t, err)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, f.lease)
-	result := callToolResult(t, server, "get_package_import", map[string]any{"operation_id": job.OperationID})
-	status := objectField(t, result, "structuredContent")
+	readStatus := func() map[string]any {
+		result := callToolResult(t, server, "get_package_import", map[string]any{"operation_id": job.OperationID})
+		return objectField(t, result, "structuredContent")
+	}
+	status := readStatus()
+	require.Equal(t, "queued", status["state"])
+	require.Equal(t, "storage_full", status["failure_code"])
+	require.Equal(t, "The last attempt ran out of disk space. Free space on the vault and temporary-file drives. Docbank retries automatically.", status["failure_hint"])
+
+	claimed, err = f.catalog.ClaimPackageImportJob(t.Context(), "synthetic-worker", time.Minute)
+	require.NoError(t, err)
+	f.catalog.RememberPackageImportFailure(claimed, productionstore.PackageImportAttemptFailed)
+	status = readStatus()
+	require.Equal(t, "running", status["state"])
+	require.Equal(t, "attempt_failed", status["failure_code"])
+	require.Contains(t, status["failure_hint"], "If a disk is full, free space.")
+
+	_, err = f.catalog.FinishPackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, "failed", productionstore.PackageImportSourceChanged, "", nil)
+	require.NoError(t, err)
+	status = readStatus()
 	require.Equal(t, "failed", status["state"])
 	require.Equal(t, "source_changed", status["failure_code"])
 	require.Equal(t, "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight.", status["failure_hint"])

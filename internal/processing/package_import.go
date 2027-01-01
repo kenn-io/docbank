@@ -104,12 +104,14 @@ func (w *PackageImportWorker) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err == nil {
+			jobs.ReportError(ctx, nil)
 			delay = w.cfg.IdleDelay
 			found = found || more
 		}
 		if err != nil || !more {
 			var waitErr error
 			if err != nil {
+				jobs.ReportErrorSummary(ctx, err, "Last package import attempt failed.")
 				waitErr = jobs.Wait(ctx, delay)
 			} else {
 				waitErr = jobs.Idle(ctx, delay, found)
@@ -140,19 +142,25 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		return false, nil
 	}
 	if err != nil {
+		w.cfg.Catalog.RememberPackageImportFailure(job, packageImportFailureCode(err))
 		return false, err
 	}
 	jobs.ReportBusy(ctx, true)
 	defer jobs.ReportBusy(ctx, false)
 	defer func() {
 		if err != nil {
+			failureCode := packageImportFailureCode(err)
+			if ctx.Err() != nil {
+				failureCode = ""
+			}
 			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			releaseErr := w.cfg.Mutate(releaseCtx, func() error {
-				_, releaseErr := w.cfg.Catalog.ReleasePackageImportJob(releaseCtx, job.ID, job.Epoch, job.Token)
+				_, releaseErr := w.cfg.Catalog.ReleasePackageImportJob(releaseCtx, job.ID, job.Epoch, job.Token, failureCode)
 				return releaseErr
 			})
 			if releaseErr != nil && !errors.Is(releaseErr, querystore.ErrPackageConflict) {
+				w.cfg.Catalog.RememberPackageImportFailure(job, failureCode)
 				err = errors.Join(err, releaseErr)
 			}
 		}
@@ -183,6 +191,13 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		}
 	}
 	return true, err
+}
+
+func packageImportFailureCode(err error) string {
+	if mediaDiskFull(err) {
+		return productionstore.PackageImportStorageFull
+	}
+	return productionstore.PackageImportAttemptFailed
 }
 
 func terminalPackageImportError(err error) bool {

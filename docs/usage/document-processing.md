@@ -960,6 +960,17 @@ docbank package import <preflight-id> --name "Received delivery" \
 docbank package import status <operation-id> --json
 ```
 
+After a failed attempt, status shows a `failure_code` and a `failure_hint`.
+The import waits to retry as `queued`. If Docbank can't save the update, it
+still shows the hint alongside `running` until the worker claims a job
+or the daemon restarts. A queued import waiting behind another import has
+no failure reason of its own until an attempt fails.
+
+For `storage_full`, free space on the vault drive and the drive holding the
+system temporary folder, where Docbank unpacks ZIPs. For `attempt_failed`,
+`docbank jobs` shows the import worker's latest error, which may come from
+another import. Docbank retries automatically.
+
 If the source or its accessibility changed after preflight, status reports `failure_code` as
 `source_changed` and a `failure_hint` to check the source and run a fresh preflight.
 

@@ -425,6 +425,7 @@
             <dd>{currentJob.total}</dd>
           </div>
         </dl>
+        <p class="tool-error hint" role="status">{currentJob.failure_hint}</p>
         <p class="tool-muted">Operation <code>{currentJob.operation_id}</code></p>
       </section>
     {/if}
@@ -432,6 +433,10 @@
 </DrawerShell>
 
 <style>
+  /* Stays mounted so screen readers hear the hint arrive; takes no row while empty. */
+  .hint:empty {
+    position: absolute;
+  }
   .checks {
     display: flex;
     flex-wrap: wrap;
