@@ -759,6 +759,13 @@ corrupted coordinates. Every trashed node must belong to exactly one such root,
 and every member of that subtree must be trashed under the root's exact
 operation timestamp. This mirrors restore's timestamp-scoped update and rejects
 both permanently hidden orphans and live nodes nested beneath trash.
+Trash operations choose a timestamp later than every currently trashed node
+inside the single-writer transaction, advancing by one nanosecond when the
+clock repeats or moves backward. Recording restore compares these timestamps
+to keep text the owner deleted earlier in the trash; automatic text deletion
+uses the same ordering rule, including text imported after a recording was
+trashed. Audited operations record that chosen timestamp in both the audit
+history and the node rows.
 Explicit node IDs advance SQLite's `AUTOINCREMENT` sequence, preserving the
 invariant that a deleted historical ID is never silently reused.
 

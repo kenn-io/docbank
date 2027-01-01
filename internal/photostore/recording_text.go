@@ -41,7 +41,10 @@ func (s *Photos) trashRecordingTextTx(ctx context.Context, tx *sql.Tx, match str
 	if err != nil {
 		return err
 	}
-	now := corestore.NowRFC3339()
+	now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+	if err != nil {
+		return err
+	}
 	for _, node := range nodes {
 		if audited {
 			_, _, err = s.trashSubtreeAuditedTx(ctx, tx, node, node.Revision, false)
