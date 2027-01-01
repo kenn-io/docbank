@@ -274,11 +274,11 @@ func TestPackagePreflightCLIShowsWarnings(t *testing.T) {
 			PreflightID: uuid.NewString(), DiagnosticCount: 5,
 			Diagnostics: []api.PackageDiagnostic{
 				{Severity: "warning", Detail: "Map the original files."},
-				{Severity: "warning", Detail: "Map the text files."},
+				{Severity: "warning", Detail: "Map the \x1b[2Jtext files."},
 			},
 		}))
 	})
 	out, err := runCLI(t, "package", "preflight", t.TempDir(), "--profile", "dat-concordance-v1", "--encoding", "utf-8")
 	require.NoError(t, err)
-	require.Contains(t, out, "blocking=false\nwarning: Map the original files.\nwarning: Map the text files.\n3 more diagnostics not shown")
+	require.Contains(t, out, "blocking=false\nwarning: Map the original files.\nwarning: Map the \\x1b[2Jtext files.\n3 more diagnostics not shown")
 }
