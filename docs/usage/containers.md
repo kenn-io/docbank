@@ -215,12 +215,12 @@ If a shell script starts Docbank, use `exec docbank daemon run` in the script.
 
 ## Check from a second container
 
-A container on the same network can check liveness without a credential:
+A container on the same network can check liveness without a credential. In
+these examples, replace `client` with the name of a running container that has
+curl and is on the `docbank-private` network:
 
 ```bash
-docker run --rm --network docbank-private \
-  curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c \
-  --fail http://docbank:8485/health
+docker exec client curl --fail http://docbank:8485/health
 ```
 
 To access the vault, supply the same key through an owner-controlled client
@@ -228,9 +228,7 @@ secret. This example lets curl read the header from standard input:
 
 ```bash
 { printf 'Authorization: Bearer '; sudo cat secrets/api-key; } | \
-  docker run --rm -i --network docbank-private \
-    curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c \
-    --fail --header @- http://docbank:8485/api/v1/info
+  docker exec -i client curl --fail --header @- http://docbank:8485/api/v1/info
 ```
 
 The URL sends `Host: docbank:8485`. Without the key, the info request returns
