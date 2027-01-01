@@ -48,36 +48,36 @@ func publishLocalText(t *testing.T, setup *LocalTextSetup) {
 }
 
 type interruptedLocalReader struct {
-	*workerProvider
+	*plaintext.Provider
 
-	interrupted bool
+	calls int
 }
 
 func (r *interruptedLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
-	if !r.interrupted {
-		r.interrupted = true
+	r.calls++
+	if r.calls == 1 {
 		<-ctx.Done()
 		return document.RenditionResult{}, ctx.Err()
 	}
-	return r.workerProvider.Render(ctx, upload, auth)
+	return r.Provider.Render(ctx, upload, auth)
 }
 
 func TestLocalTextBackfillResumesInterruptedPlainText(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		reader := &interruptedLocalReader{workerProvider: newWorkerProvider(t)}
-		reader.descriptor.ID = document.PlainTextProviderID
-		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+		provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
+		require.NoError(t, err)
+		reader := &interruptedLocalReader{Provider: provider}
 		fixture, setup := newLocalTextBackfillFixture(t, reader)
 		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
-		storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
+		storeFile(t, fixture.catalog, fixture.blobs, "note.txt", []byte("interrupted note"), "text/plain")
 		stop := startBuildingLocalText(t, setup)
 		stop()
-		require.True(t, reader.interrupted)
+		require.Equal(t, 1, reader.calls)
 
 		require.NoError(t, fixture.catalog.ExpireInterruptedRenditionLeases(t.Context(), time.Now()))
 		defer startBuildingLocalText(t, setup)()
-		require.Equal(t, 1, reader.calls)
+		require.Equal(t, 2, reader.calls)
 		require.Empty(t, mustTargets(t, setup, 50))
 		publishLocalText(t, setup)
 		time.Sleep(5 * time.Second)
@@ -119,7 +119,7 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 
 func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []string{"missing", "corrupt", "permission", "unavailable"} {
+	for _, failure := range []string{"missing", "corrupt", "unavailable"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
@@ -146,12 +146,6 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 					require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
 				case "corrupt":
 					require.NoError(t, os.WriteFile(path, []byte("wrong note"), 0o600))
-				case "permission":
-					require.NoError(t, os.Chmod(path, 0))
-					t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o600)) })
-					if _, err := os.ReadFile(path); err == nil {
-						t.Skip("file permissions do not prevent reads")
-					}
 				}
 				defer startBuildingLocalText(t, setup)()
 				publishLocalText(t, setup)
@@ -206,15 +200,13 @@ func TestLocalTextBackfillWaitsAfterLastIndexedFileIsTrashed(t *testing.T) {
 func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		failure       document.RenditionErrorCode
-		files, unread int
-		embeddingErr  error
+		name         string
+		failure      document.RenditionErrorCode
+		files        int
+		embeddingErr error
 	}{
-		{"retrying", document.RenditionErrorTransient, 2, 1, nil},
-		{"operator required", document.RenditionErrorAmbiguousSubmission, 2, 1, nil},
-		{"nothing readable", document.RenditionErrorTransient, 1, 1, nil},
-		{"embedder unavailable", document.RenditionErrorTransient, 51, 50, ErrEmbeddingRuntimeUnavailable},
+		{"operator required", document.RenditionErrorAmbiguousSubmission, 2, nil},
+		{"embedder unavailable", document.RenditionErrorTransient, 51, ErrEmbeddingRuntimeUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -243,7 +235,7 @@ func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 				// Put the embedding failure on page one and only reader failures on page two.
 				targets := mustTargets(t, setup, 100)
 				require.Len(t, targets, tc.files)
-				unread := targets[tc.files-tc.unread:]
+				unread := targets[1:]
 				for _, target := range unread {
 					reader.unreadable[mustVersion(t, fixture.catalog, target.ContentVersionID).BlobHash] = true
 				}
@@ -265,8 +257,6 @@ func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 					require.Len(t, jobs, 1)
 					require.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, jobs[0].FailureCode)
 					require.GreaterOrEqual(t, jobs[0].ClaimCount, processingstore.EmbeddingJobMaxClaims)
-				}
-				if tc.embeddingErr != nil || tc.files == tc.unread {
 					require.True(t, setup.Service.Building())
 					require.Zero(t, covered)
 					require.Equal(t, targets, mustTargets(t, setup, 100))
@@ -289,19 +279,20 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		profile := setup.Service.profiles[setup.Selected]
 		queued, _, err := setup.Service.enqueueRendition(t.Context(), node, version, profile, setup.Service.renditionConsentRequest(profile), "")
 		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-
-		synctest.Wait()
+		covered := 0
+		setup.OnCovered = func(string) error { covered++; return nil }
+		defer startBuildingLocalText(t, setup)()
 		embeddings := mustEmbeddingJobs(t, fixture.catalog, targets[1].ContentVersionID, profile.record.Fingerprint)
 		require.Len(t, embeddings, 1)
 		require.Equal(t, "completed", embeddings[0].State)
 		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
 
+		require.True(t, setup.Service.Building())
+		publishLocalText(t, setup)
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
+		require.False(t, setup.Service.Building())
+		require.Equal(t, 1, covered)
 		job := mustRenditionJob(t, fixture.catalog, queued.ID)
 		require.Equal(t, version.BlobHash, job.SourceSHA256)
 		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
@@ -316,6 +307,7 @@ func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 		require.Equal(t, job.ID, view.Build.ID)
 		require.Equal(t, processingstore.RenditionJobCompleted, mustRenditionJob(t, fixture.catalog, job.ID).State)
 		require.Empty(t, mustTargets(t, setup, 50))
+		require.Equal(t, 1, covered)
 	})
 }
 

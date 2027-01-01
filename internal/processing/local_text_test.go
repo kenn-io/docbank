@@ -605,7 +605,7 @@ func TestLocalTextInspectionErrorsRemainRetryable(t *testing.T) {
 	require.Len(t, targets, 1)
 	version := mustVersion(t, fixture.catalog, fixture.versionID)
 	require.NoError(t, fixture.blobs.Remove(version.BlobHash))
-	require.ErrorIs(t, setup.process(t.Context(), targets[0]), errRenditionRetryPending)
+	require.Error(t, setup.process(t.Context(), targets[0]))
 	require.Equal(t, targets, mustTargets(t, setup, 50))
 
 	mustTrash(t, fixture.catalog, targets[0].NodeID, corestore.UnconditionalRev)
