@@ -23,6 +23,11 @@ func TestReadableTextLargeMarkdown(t *testing.T) {
 	assert.False(t, HasReadableText([]byte(comments), true))
 	assert.True(t, HasReadableText([]byte(comments+"word"), true))
 	assert.False(t, HasReadableText([]byte("<!--\n"+strings.Repeat("hidden\n", 700)+"-->"), true))
+
+	atLimit := strings.Repeat("<!-- comment -->", 4096) // Exactly 64 KiB.
+	assert.False(t, HasReadableText([]byte(atLimit), true))
+	assert.True(t, HasReadableText([]byte(atLimit+" "), true))
+	assert.False(t, HasReadableText([]byte(strings.Repeat(" ", len(atLimit)+1)), true))
 }
 
 func TestBuildRenditionV1(t *testing.T) {

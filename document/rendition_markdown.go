@@ -17,17 +17,21 @@ import (
 	"golang.org/x/net/html"
 )
 
-// HasReadableText reports whether a UTF-8 source can yield a nonempty rendition.
+// HasReadableText reports whether a UTF-8 source might yield a nonempty rendition.
 // Leave sanitizer errors for the rendition worker to report.
 func HasReadableText(source []byte, markdown bool) bool {
 	if len(bytes.TrimSpace(source)) == 0 {
 		return false
 	}
 	if !markdown {
+		// The newline appended by LiteralMarkdown absorbs one final carriage return.
+		source = bytes.TrimSuffix(source, []byte("\r"))
 		return bytes.IndexFunc(source, func(r rune) bool { return stripUnsafeControls(string(r)) != "" }) >= 0
 	}
 
-	if startsWithProse(source[:min(len(source), renditionMaxSourceUnitBytes)]) {
+	// Leave larger Markdown files to the worker instead of parsing them on every inspection.
+	const maxMarkdownInspectionBytes = 64 << 10
+	if len(source) > maxMarkdownInspectionBytes {
 		return true
 	}
 
@@ -35,29 +39,6 @@ func HasReadableText(source []byte, markdown bool) bool {
 	//nolint:dogsled // Readability depends only on the sanitized text and error.
 	text, _, _, _, err := sanitizeRenditionUnit(unit, "text", false, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
 	return err != nil || text != ""
-}
-
-// A letter opening a paragraph or an ATX heading survives Markdown parsing.
-// Other starts need the full parser, since later lines can change their meaning.
-func startsWithProse(source []byte) bool {
-	source = bytes.TrimPrefix(source, []byte("\ufeff"))
-	for {
-		source = bytes.TrimLeft(source, " \t\r\n")
-		if !bytes.HasPrefix(source, []byte("---")) {
-			break
-		}
-		line, rest, _ := bytes.Cut(source, []byte("\n"))
-		if string(bytes.TrimRight(line, " \t\r")) != "---" {
-			return false
-		}
-		source = rest
-	}
-	body := bytes.TrimLeft(source, "#")
-	if level := len(source) - len(body); level > 0 && level <= 6 && len(body) > 0 && body[0] == ' ' {
-		source = bytes.TrimLeft(body, " ")
-	}
-	r, _ := utf8.DecodeRune(source)
-	return unicode.IsLetter(r)
 }
 
 // sanitizeRenditionMarkdown applies the normalizer's frozen text rules plus

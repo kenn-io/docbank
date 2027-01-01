@@ -364,7 +364,11 @@ before answering. If inspection refuses the source,
 `unsupported_media_type`, and starting the plan fails with
 `rendition_source_ineligible`.
 
-A zero-byte file returns `empty_source`. A plain text, reStructuredText, source code, or CSV file that holds only white space, or only characters removed during normalization, a JSONL file that holds only white space, or a Markdown file that holds only white space, comments, empty tags, formatting marks, or control characters, normally returns `no_readable_text`, and Docbank does not queue a rendition job for it. A Markdown file that is one `text` code block keeps the spaces inside it. Blank JSON, XML, YAML, LaTeX, and email files, and CSV files holding only line breaks, return `malformed_input`.
+A zero-byte file returns `empty_source`. Blank JSON, XML, YAML, LaTeX, and email files, and CSV files holding only line breaks, return `malformed_input`.
+
+Docbank returns `no_readable_text` and skips the rendition job for plain text, reStructuredText, source code, CSV, JSONL, and Markdown files that contain only white space. It also skips plain text, reStructuredText, source code, and CSV files when normalization removes every character.
+
+For Markdown up to 64 KiB, Docbank also skips files that leave no text after formatting, comments, empty tags, and control characters are removed. A single `text` code block keeps the spaces inside it. For larger Markdown files, inspection checks only for white space. A file containing only comments, for example, can still be queued and fail.
 
 For `office_external_reference`, a client can ask the user to approve
 processing a DOCX, PPTX, XLSX, ODT, ODS, or ODP file whose converter may contact
