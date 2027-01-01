@@ -1167,16 +1167,18 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 	}
 	// An explicit setup finishes and lists what it could not convert.
 	if setup.finishesPast(err) {
-		failure := conversionFailure(err)
+		code := "rendition_failed"
 		if setup.retryUnavailable {
+			failure := conversionFailure(err)
 			if pathErr := setup.recordFailure(ctx, item, failure); pathErr != nil {
 				return pathErr
 			}
 			if failure.Code == string(processingstore.RenditionFailureProviderAuthentication) {
 				return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
 			}
+			code = failure.Code
 		}
-		setup.skip(item, failure.Code)
+		setup.skip(item, code)
 		return nil
 	}
 	if errors.Is(err, corestore.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
