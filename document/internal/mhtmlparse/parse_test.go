@@ -54,9 +54,10 @@ func TestMHTMLRejectsInvalidParts(t *testing.T) {
 		"missing close":       []byte(envelopeHeader + "\r\n\r\n--outer\r\n" + html),
 		"malformed header":    archive("", "not a header\r\n\r\npage"),
 		"unlabeled XHTML":     archive("", "Content-Type: application/xhtml+xml\r\n\r\n<html><body>caf\xe9</body></html>"),
-		"invalid root UTF-8":  archive("", "Content-Type: text/html; charset=utf-8\r\n\r\n\xff"),
+		"invalid XHTML UTF-8": archive("", "Content-Type: application/xhtml+xml; charset=utf-8\r\n\r\n<html>\xff</html>"),
+		"XHTML NUL":           archive("", "Content-Type: application/xhtml+xml\r\n\r\n<html>a\x00b</html>"),
 		"unknown charset":     archive("", "Content-Type: text/html; charset=bogus\r\n\r\npage"),
-		"truncated shift jis": archive("", "Content-Type: text/html; charset=shift_jis\r\n\r\n\x82"),
+		"truncated shift jis": archive("", "Content-Type: application/xhtml+xml; charset=shift_jis\r\n\r\n\x82"),
 		"bad base64":          archive("", "Content-Transfer-Encoding: base64\r\n"+html+"!"),
 		"bad transfer":        archive("", "Content-Transfer-Encoding: rot13\r\n"+html),
 	} {
@@ -107,5 +108,20 @@ func TestMHTMLDeclaredEncoding(t *testing.T) {
 		got, err := Parse(t.Context(), page, Limits{MaxDepth: 1, MaxPageBytes: 100})
 		require.NoError(t, err)
 		require.Equal(t, tc.prefix+"<html>"+tc.want+"</html>", string(got.HTML))
+	}
+}
+
+func TestMHTMLRecoversDamagedHTML(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ charset, body, want string }{
+		{"utf-8", "apple \xff orchard", "apple \ufffd orchard"},
+		{"utf-8", "ap\x00ple orchard", "apple orchard"},
+		{"shift_jis", "orchard \x82", "orchard \ufffd"},
+		{"windows-1252", "apple \x81 orchard", "apple \ufffd orchard"},
+	} {
+		page := archive("", "Content-Type: text/html; charset="+tc.charset+"\r\n\r\n"+tc.body)
+		got, err := Parse(t.Context(), page, Limits{MaxDepth: 1, MaxPageBytes: 100})
+		require.NoError(t, err)
+		require.Equal(t, tc.want, string(got.HTML))
 	}
 }

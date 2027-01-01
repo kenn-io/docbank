@@ -224,9 +224,10 @@ func decodeText(data []byte, label string, limit int64, xhtml bool) ([]byte, err
 	if enc == nil || name == "replacement" {
 		return nil, ErrMalformed
 	}
-	if name != "utf-8" {
+	// The decoder replaces damaged sequences in HTML. XML requires valid input.
+	if name != "utf-8" || !xhtml && !utf8.Valid(data) {
 		decoded, err := io.ReadAll(io.LimitReader(enc.NewDecoder().Reader(bytes.NewReader(data)), limit+1))
-		if err != nil || bytes.Contains(decoded, []byte("\ufffd")) {
+		if err != nil || xhtml && bytes.Contains(decoded, []byte("\ufffd")) {
 			return nil, ErrMalformed
 		}
 		data = decoded
@@ -234,8 +235,12 @@ func decodeText(data []byte, label string, limit int64, xhtml bool) ([]byte, err
 	if int64(len(data)) > limit {
 		return data, nil // Preserve the overflow byte for the caller's limit classification.
 	}
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return nil, ErrMalformed
+	if xhtml {
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			return nil, ErrMalformed
+		}
+	} else if bytes.IndexByte(data, 0) >= 0 {
+		data = bytes.ReplaceAll(data, []byte{0}, nil)
 	}
 	return bytes.TrimPrefix(data, []byte("\ufeff")), nil
 }
