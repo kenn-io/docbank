@@ -1256,47 +1256,54 @@ func (s *Processing) RecordVectorIndexUnsupportedSpace(ctx context.Context, clai
 // re-embedding, and spaces whose shape or recorded membership cannot be
 // indexed by this backend do not keep background work active indefinitely.
 func (s *Processing) VectorIndexPublicationPending(ctx context.Context, space string) (bool, error) {
+	pending, _, err := s.VectorIndexPublication(ctx, space)
+	return pending, err
+}
+
+// VectorIndexPublication distinguishes a published current manifest from one
+// the publisher cannot build. Neither has work pending.
+func (s *Processing) VectorIndexPublication(ctx context.Context, space string) (pending, published bool, err error) {
 	backend, err := s.VectorStore(ctx)
 	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	vecSpace, err := LoadVectorSpaceTx(ctx, s.DB, space)
 	if errors.Is(err, corestore.ErrNotFound) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	model, err := vectorStoreModel(vecSpace)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := backend.validateSpaceShape(model); errors.Is(err, ErrVectorIndexSpaceUnsupported) {
-		return false, nil
+		return false, false, nil
 	} else if err != nil {
-		return false, err
+		return false, false, err
 	}
 	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, space)
 	if errors.Is(err, corestore.ErrNotFound) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	var pending bool
-	err = s.DB.QueryRowContext(ctx, `SELECT NOT EXISTS (
+	var blocked bool
+	err = s.DB.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM vector_index_heads WHERE vector_space_id=$1 AND source_manifest_checksum=$2
- ) AND NOT EXISTS (
+ ), EXISTS (
  SELECT 1 FROM vector_index_unavailable_coverage
  WHERE vector_space_id=$3 AND source_manifest_checksum=$4 AND external_reembedding_required=1
- ) AND NOT EXISTS (
+ ) OR EXISTS (
  SELECT 1 FROM vector_index_unsupported_spaces
  WHERE vector_space_id=$5 AND source_manifest_checksum=$6
- )`, space, checksum, space, checksum, space, checksum).Scan(&pending)
-	return pending, err
+ )`, space, checksum, space, checksum, space, checksum).Scan(&published, &blocked)
+	return err == nil && !published && !blocked, published, err
 }
 
 // RenewVectorIndexBuild extends a valid build claim so a long update keeps

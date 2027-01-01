@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	providerID     = "plaintext.in-process-v1"
 	profileVersion = "docbank-plaintext-profile/v1"
 	provider       = providerutil.Provider("plain-text")
 
@@ -45,7 +44,7 @@ func New(profile Profile) (*Provider, error) {
 	policyDigest := sha256.Sum256([]byte(profileVersion + "\x00" +
 		strconv.FormatInt(profile.MaxDocumentBytes, 10)))
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
-		ID:                providerID,
+		ID:                document.PlainTextProviderID,
 		ContractVersion:   document.RenditionProviderContractVersion,
 		PolicyFingerprint: hex.EncodeToString(policyDigest[:]),
 		TrustBoundary:     document.RenditionTrustLocalProcess,
