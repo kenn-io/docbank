@@ -841,20 +841,20 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
-	publishRenditionTextSourceFixture(t, s, cfg, node, "MIME-Version: 1.0")
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
-		if observed != nil {
-			request["observed"] = observed
-		}
+	checkReader := func(want, state string) {
+		t.Helper()
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		require.Contains(t, body, `"name":"docbank-web-page-text"`)
-		require.Contains(t, body, `"state":"ready"`)
+		require.Contains(t, body, `"name":"`+want+`"`)
+		require.Contains(t, body, `"state":"`+state+`"`)
 	}
-	delete(request, "observed")
+	checkReader(name, "ready")
 	request["profile"] = "archive"
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.Contains(t, body, `"name":"archive"`)
+	checkReader("archive", "unprocessed")
+	delete(request, "profile")
+	publishRenditionTextSourceFixture(t, s, cfg, node, "Configured page text")
+	checkReader("archive", "ready")
+	request["observed"] = map[string]any{"configuration": "profile_required"}
+	checkReader(name, "ready")
 }

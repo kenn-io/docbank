@@ -212,25 +212,12 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	return pages
 }
 
-// A recording request keeps an active rendition for the selected profile, else reads supplied text.
-// A saved result with no recorded reading can also use decoded web page text.
+// Keep pinned readings and the selected reader's active text. Otherwise use
+// decoded web page text for unnamed requests or supplied text for recordings.
 func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	// Show decoded page text unless the caller pinned a reader or a reading.
 	observed := request.Observed
 	if observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
 		return request, selection, nil
-	}
-	if request.Profile == "" {
-		if fingerprint := processingProfileFingerprint(d, processing.WebPageTextProfileName); fingerprint != "" {
-			_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-			if err == nil {
-				request.Observed = nil
-				return request, selection.configured(processing.WebPageTextProfileName, fingerprint), nil
-			}
-			if !errors.Is(err, corestore.ErrNotFound) {
-				return request, selection, FromStoreError(err)
-			}
-		}
 	}
 	if fingerprint := selection.Coverage.ProfileFingerprint; observed == nil && fingerprint != "" {
 		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
@@ -241,7 +228,10 @@ func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRe
 			return request, selection, FromStoreError(err)
 		}
 	}
-	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
+	for _, name := range []string{processing.WebPageTextProfileName, processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
+		if name == processing.WebPageTextProfileName && request.Profile != "" {
+			continue
+		}
 		fingerprint := processingProfileFingerprint(d, name)
 		if fingerprint == "" {
 			continue
