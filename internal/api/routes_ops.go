@@ -289,6 +289,13 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			if err != nil {
 				return FromStoreError(err)
 			}
+			if in.Body.Run {
+				// Text left for garbage collection would carry the deleted
+				// document into every backup until then.
+				if err := maintenance.ForgetUnattachedText(ctx, d.Store, d.Blobs); err != nil {
+					return FromStoreError(err)
+				}
+			}
 			out.Body = TrashEmptyReport{
 				CandidateRoots: rep.Candidates,
 				RetainedRoots:  rep.Retained,
@@ -560,13 +567,32 @@ func addRepackReport(total *maintenance.RepackReport, page maintenance.RepackRep
 
 // collectUnattachedTexts counts, and with run removes, extracted text that no
 // document uses any more. It returns the number found and the files it removed.
+// Without run, those are the files of text that the catalog already forgot.
 func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, maintenance.GCReport, error) {
 	if !run {
 		count, err := d.Store.UnattachedRenditionBuilds(ctx)
 		if err != nil {
 			return 0, maintenance.GCReport{}, FromStoreError(err)
 		}
-		return count, maintenance.GCReport{}, nil
+		pending, err := d.Store.UnreachableDerivativePurgeBlobs(ctx)
+		if err != nil {
+			return 0, maintenance.GCReport{}, FromStoreError(err)
+		}
+		files := maintenance.GCReport{CandidateBlobs: len(pending)}
+		for _, blob := range pending {
+			physical, err := d.Store.PhysicalContent(ctx, blob.Hash)
+			switch {
+			case errors.Is(err, corestore.ErrPhysicalAuthorityMissing):
+			case err != nil:
+				return 0, maintenance.GCReport{}, FromStoreError(err)
+			case physical.Kind == "loose":
+				files.ReclaimableBytes += physical.StoredBytes
+			default:
+				files.PendingPackedBlobs++
+				files.PendingPackedBytes += physical.StoredBytes
+			}
+		}
+		return count, files, nil
 	}
 	report, err := maintenance.PurgeDerivatives(ctx, d.Store, d.Blobs, processingstore.PurgeRequest{Operator: true})
 	if err != nil {

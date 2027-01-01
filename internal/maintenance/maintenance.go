@@ -142,6 +142,12 @@ type cursor struct {
 	Set     bool      `json:"set"`
 }
 
+// Validate reports whether a pass would accept the budget's limits.
+func (b MaintenanceBudget) Validate() error {
+	_, err := normalizeBudget(b)
+	return err
+}
+
 func normalizeBudget(budget MaintenanceBudget) (MaintenanceBudget, error) {
 	if budget.MaxObjects < 0 || budget.MaxObjects > MaxMaintenanceObjectsPerOperation || budget.MaxBytes < 0 {
 		return MaintenanceBudget{}, ErrInvalidMaintenanceBudget
@@ -400,6 +406,36 @@ func PurgeDerivatives(
 		return report, fmt.Errorf("retiring purged packed derivative bytes: %w", err)
 	}
 	return report, nil
+}
+
+// ForgetUnattachedText removes the extracted text that no document uses from
+// the catalog. Backups read the catalog, so neither the text nor its document's
+// bytes reach another one. The files stay for garbage collection.
+func ForgetUnattachedText(ctx context.Context, metadata *store.Store, blobs *blob.Store) error {
+	return removeUnattachedText(ctx, metadata, blobs, false)
+}
+
+// CollectUnattachedText does the same and deletes the text's files, including
+// those of text that the catalog forgot earlier.
+func CollectUnattachedText(ctx context.Context, metadata *store.Store, blobs *blob.Store) error {
+	return removeUnattachedText(ctx, metadata, blobs, true)
+}
+
+func removeUnattachedText(
+	ctx context.Context, metadata *store.Store, blobs *blob.Store, deleteFiles bool,
+) error {
+	err := blobs.WithMaintenance(ctx, func() error {
+		purged, err := metadata.PurgeDerivatives(ctx, processingstore.PurgeRequest{Operator: true})
+		if err == nil && deleteFiles {
+			_, err = collectExactUnreachableBlobs(
+				ctx, metadata, blobs, purged.PhysicalDerivativeBlobsPendingGC, false)
+		}
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("removing text of deleted documents: %w", err)
+	}
+	return nil
 }
 
 func retireDerivativePurgePacks(

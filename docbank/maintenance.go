@@ -88,8 +88,10 @@ type RepackReport struct {
 }
 
 // GarbageCollect previews or removes one bounded canonical-hash page of
-// unreachable catalog authority. The daemon separately reconciles physical
-// orphan files for its legacy full-maintenance endpoint.
+// unreachable catalog authority. The first page starts by removing extracted
+// text that no document uses, outside the page's budget and counts. The daemon
+// separately reconciles physical orphan files for its legacy full-maintenance
+// endpoint.
 func (v *Vault) GarbageCollect(ctx context.Context, opts GCOptions) (GCReport, error) {
 	if err := v.begin(ctx); err != nil {
 		return GCReport{}, err
@@ -106,6 +108,17 @@ func (v *Vault) GarbageCollect(ctx context.Context, opts GCOptions) (GCReport, e
 		return GCReport{}, err
 	}
 	defer v.mutation.Unlock()
+	// Text extracted from a deleted document still names the document's bytes,
+	// so it has to go before those bytes count as unreachable. It goes once,
+	// before the first page.
+	if !opts.DryRun && opts.Budget.Cursor == "" {
+		if err := internalBudget(opts.Budget).Validate(); err != nil {
+			return GCReport{}, err
+		}
+		if err := maintenance.CollectUnattachedText(ctx, v.metadata, v.blobs); err != nil {
+			return GCReport{}, err
+		}
+	}
 	var report maintenance.GCReport
 	err := v.blobs.WithMutation(ctx, func() error {
 		var err error

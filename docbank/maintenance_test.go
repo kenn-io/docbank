@@ -1,6 +1,7 @@
 package docbank
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -19,7 +20,9 @@ import (
 
 	internalblob "go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 )
@@ -1304,4 +1307,122 @@ func TestMaintenanceOversizedObjectBudgetsAreRejected(t *testing.T) {
 	require.Error(t, err)
 	_, err = vault.Repack(t.Context(), RepackOptions{Budget: oversized})
 	require.Error(t, err)
+}
+
+// trashDocumentWithText puts a document with extracted text in the trash.
+func trashDocumentWithText(t *testing.T, vault *Vault) {
+	t.Helper()
+	created, err := vault.Put(t.Context(), "/scan.pdf",
+		bytes.NewReader(storetest.CatalogBlobContents[storetest.CatalogSourceHash]), PutOptions{})
+	require.NoError(t, err)
+	for _, hash := range []string{storetest.CatalogEvidenceBlobHash, storetest.CatalogMarkdownBlobHash} {
+		_, _, err := vault.blobs.WriteContext(t.Context(), bytes.NewReader(storetest.CatalogBlobContents[hash]))
+		require.NoError(t, err)
+	}
+	storetest.SeedRenditionCatalogArtifactBlobs(t, vault.metadata)
+	storetest.PublishCatalogHead(t, vault.metadata, created.Node.CurrentVersionID,
+		storetest.CatalogProcessingProfile(t, false), storetest.TestSHA256([]byte("first index")))
+	_, err = vault.TrashPath(t.Context(), "/scan.pdf", RevisionOptions{})
+	require.NoError(t, err)
+}
+
+// Extracted text names its document's bytes, so an embedded vault that kept it
+// would copy a deleted document into every later backup.
+func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"empty trash", "garbage collect", "interrupted"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			vault := newMaintenanceVault(t, modernc.Driver{})
+			trashDocumentWithText(t, vault)
+			var err error
+
+			unattached := func() int {
+				t.Helper()
+				count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+				require.NoError(t, err)
+				return count
+			}
+			switch step {
+			case "empty trash":
+				_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+				require.NoError(t, err)
+				require.Zero(t, unattached())
+			case "interrupted":
+				// The catalog forgot the text, but its files were not deleted yet.
+				_, err = vault.metadata.TrashEmpty(t.Context(), 0, true)
+				require.NoError(t, err)
+				_, err = vault.metadata.PurgeDerivatives(t.Context(), processingstore.PurgeRequest{Operator: true})
+				require.NoError(t, err)
+				require.Zero(t, unattached())
+			case "garbage collect":
+				// An earlier release emptied the trash and left the text behind.
+				_, err = vault.metadata.TrashEmpty(t.Context(), 0, true)
+				require.NoError(t, err)
+				require.Equal(t, 1, unattached())
+				_, err = vault.GarbageCollect(t.Context(), GCOptions{DryRun: true})
+				require.NoError(t, err)
+				require.Equal(t, 1, unattached(), "a dry run removes nothing")
+				_, err = vault.GarbageCollect(t.Context(), GCOptions{Budget: WorkBudget{MaxObjects: -1}})
+				require.Error(t, err)
+				require.Equal(t, 1, unattached(), "a refused pass removes nothing")
+			}
+			_, err = vault.GarbageCollect(t.Context(), GCOptions{})
+			require.NoError(t, err)
+			require.Zero(t, unattached())
+			for hash := range storetest.CatalogBlobContents {
+				found, err := vault.metadata.HasBlob(t.Context(), hash)
+				require.NoError(t, err)
+				require.False(t, found, hash)
+			}
+		})
+	}
+}
+
+// A file that garbage collection could not delete must neither stop later
+// deletions nor be counted against them.
+func TestEmptyTrashLeavesFailedDeletionsToGarbageCollection(t *testing.T) {
+	t.Parallel()
+	vault := newMaintenanceVault(t, modernc.Driver{})
+	created, err := vault.Put(t.Context(), "/stuck.txt", strings.NewReader("stuck"), PutOptions{})
+	require.NoError(t, err)
+	_, err = vault.TrashPath(t.Context(), "/stuck.txt", RevisionOptions{})
+	require.NoError(t, err)
+	_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+	require.NoError(t, err)
+	stuck := filepath.Join(vault.root.Name(), "blobs", created.Node.BlobHash[:2], created.Node.BlobHash)
+	require.NoError(t, os.Remove(stuck))
+	require.NoError(t, os.MkdirAll(filepath.Join(stuck, "in the way"), 0o700))
+	_, err = vault.GarbageCollect(t.Context(), GCOptions{})
+	require.Error(t, err)
+
+	trashDocumentWithText(t, vault)
+	_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+	require.NoError(t, err)
+	count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
+// Removing text rebuilds the search index, so only the last batch does it.
+func TestEmptyTrashInBatchesForgetsTextOnce(t *testing.T) {
+	t.Parallel()
+	vault := newMaintenanceVault(t, modernc.Driver{})
+	trashDocumentWithText(t, vault)
+	_, err := vault.Put(t.Context(), "/other.txt", strings.NewReader("other"), PutOptions{})
+	require.NoError(t, err)
+	_, err = vault.TrashPath(t.Context(), "/other.txt", RevisionOptions{})
+	require.NoError(t, err)
+
+	for _, step := range []struct {
+		dryRun, more bool
+		unattached   int
+	}{{false, true, 1}, {true, false, 1}, {false, false, 0}} {
+		report, err := vault.EmptyTrash(t.Context(), TrashEmptyOptions{MaxRoots: 1, DryRun: step.dryRun})
+		require.NoError(t, err)
+		require.Equal(t, step.more, report.More)
+		count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, step.unattached, count)
+	}
 }

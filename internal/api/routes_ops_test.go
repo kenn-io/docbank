@@ -985,17 +985,35 @@ func checkGCRemovesDeletedDocument(t *testing.T, packed bool) {
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]any{"run": true})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 
-	require.Equal(t, 1, gc(false).UnattachedTexts)
+	// A backup made now, before any garbage collection, must already leave out
+	// the document and its text, even while an earlier search is still cached.
+	markdown := func(f renditionTextFixture) string { return testHash(string(f.markdown)) }
+	backedUp := func(hash string) bool {
+		t.Helper()
+		var found bool
+		require.NoError(t, s.DB.QueryRowContext(t.Context(), corestore.BackupBlobAuthorityCTE()+
+			`SELECT EXISTS(SELECT 1 FROM backup_authorized_blobs WHERE hash=$1)`, hash).Scan(&found))
+		return found
+	}
+	require.False(t, backedUp(deleted.node.BlobHash))
+	require.False(t, backedUp(markdown(deleted)))
+	require.True(t, backedUp(kept.node.BlobHash))
+	require.True(t, backedUp(markdown(kept)))
+
+	preview := gc(false)
+	require.Zero(t, preview.UnattachedTexts)
 	exists, err := s.HasBlob(t.Context(), deleted.node.BlobHash)
 	require.NoError(t, err)
-	require.True(t, exists, "a dry run removes nothing")
+	require.True(t, exists, "emptying the trash leaves the document's bytes to garbage collection")
 	before := packs()
 	removed := gc(true)
-	require.Equal(t, 1, removed.UnattachedTexts, "a search made before the deletion must not keep the text")
 	require.Equal(t, packed, removed.PendingPackedBlobs > 0)
+	require.Equal(t, removed.CandidateBlobs, preview.CandidateBlobs)
+	require.Equal(t, removed.ReclaimableBytes, preview.ReclaimableBytes)
+	require.Equal(t, removed.PendingPackedBlobs, preview.PendingPackedBlobs)
+	require.Equal(t, removed.PendingPackedBytes, preview.PendingPackedBytes)
 	require.Equal(t, before, packs(), "rewriting packs is left to storage repack")
 
-	markdown := func(f renditionTextFixture) string { return testHash(string(f.markdown)) }
 	for _, blob := range []struct {
 		name, hash string
 		stays      bool
