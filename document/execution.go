@@ -268,11 +268,11 @@ func renditionExecutionPoliciesForCanonicalProfileV1(
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
-	rendition, err := newRenditionPolicy(RenditionLimits{
+	rendition, err := NewRenditionPolicy(RenditionLimits{
 		MaxDocumentChars: profile.EvidenceLexical.MaxDocumentChars,
 		MaxUnitRunes:     profile.EvidenceLexical.MaxUnitRunes,
 		MaxSegmentRunes:  profile.EvidenceLexical.MaxSegmentRunes,
-	}, profile.Rendition.Descriptor.ID == MHTMLProviderID && profile.Rendition.Name == WebPageTextProfileName)
+	})
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
@@ -360,7 +360,7 @@ func (snapshot RenditionExecutionSnapshotV1) Policies() (
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
-	rendition, err := renditionPolicyFromIdentity(snapshot.Identity)
+	rendition, err := renditionPolicyFromIdentity(snapshot.Identity.RenditionPolicy)
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
@@ -493,7 +493,7 @@ func validateRenditionExecutionIdentity(identity RenditionExecutionIdentityV1) e
 	if _, err := evidencePolicyFromIdentity(identity.EvidencePolicy); err != nil {
 		return err
 	}
-	_, err := renditionPolicyFromIdentity(identity)
+	_, err := renditionPolicyFromIdentity(identity.RenditionPolicy)
 	return err
 }
 
@@ -533,11 +533,11 @@ func evidencePolicyFromIdentity(identity EvidencePolicyIdentity) (EvidencePolicy
 	return policy, nil
 }
 
-func renditionPolicyFromIdentity(execution RenditionExecutionIdentityV1) (RenditionPolicy, error) {
-	identity := execution.RenditionPolicy
-	policy, err := newRenditionPolicy(RenditionLimits{
-		MaxDocumentChars: identity.MaxDocumentChars, MaxUnitRunes: identity.MaxUnitRunes, MaxSegmentRunes: identity.MaxSegmentRunes,
-	}, execution.Authorization.ProviderID == MHTMLProviderID && identity.MaxSourceUnitBytes != renditionMaxSourceUnitBytes)
+func renditionPolicyFromIdentity(identity RenditionPolicyIdentity) (RenditionPolicy, error) {
+	policy, err := NewRenditionPolicy(RenditionLimits{
+		MaxDocumentChars: identity.MaxDocumentChars, MaxUnitRunes: identity.MaxUnitRunes,
+		MaxSegmentRunes: identity.MaxSegmentRunes,
+	})
 	if err != nil {
 		return RenditionPolicy{}, err
 	}

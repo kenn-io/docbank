@@ -11,13 +11,7 @@ const RenditionContractV1 = "rendition/v1"
 // PDFTextProviderID identifies the local PDF text extractor for safe crash recovery.
 const PDFTextProviderID = "pdftext.in-process-v1"
 
-// MHTMLProviderID identifies the local saved page reader.
-const MHTMLProviderID = "mhtml.in-process-v1"
-
-// WebPageTextProfileName identifies the automatic single-section reader.
-const WebPageTextProfileName = "docbank-web-page-text"
-
-// Default sanitizer bounds for rendition/v1. They are part of the policy
+// Sanitizer bounds fixed for rendition/v1. They are part of the policy
 // identity so a future change splits shared builds instead of reusing them.
 const (
 	renditionMaxSourceUnitBytes = 4_000_000
@@ -47,21 +41,12 @@ type RenditionPolicy struct {
 // NewRenditionPolicy returns a policy that truncates every unit at the
 // supplied profile limits and segments text at the lexical segment size.
 func NewRenditionPolicy(limits RenditionLimits) (RenditionPolicy, error) {
-	return newRenditionPolicy(limits, false)
-}
-
-func newRenditionPolicy(limits RenditionLimits, wholePage bool) (RenditionPolicy, error) {
 	policy := RenditionPolicy{
 		maxDocumentChars:   limits.MaxDocumentChars,
 		maxUnitRunes:       limits.MaxUnitRunes,
 		maxSegmentRunes:    limits.MaxSegmentRunes,
 		maxSourceUnitBytes: renditionMaxSourceUnitBytes,
 		maxLinkChars:       renditionMaxLinkChars,
-	}
-	// Only the automatic saved page reader needs the entire page in one unit.
-	// Other profiles must keep their sealed rendition/v1 byte limit.
-	if wholePage {
-		policy.maxSourceUnitBytes = max(renditionMaxSourceUnitBytes, limits.MaxUnitRunes)
 	}
 	if err := policy.validate(); err != nil {
 		return RenditionPolicy{}, err

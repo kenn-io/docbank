@@ -48,8 +48,9 @@ func (s *Processing) PDFTextTargetsAfter(ctx context.Context, profile, after str
 	return scanDocumentSummaries(rows)
 }
 
-// WebPageTargetsAfter leaves mail to the email reader so a saved page
-// has only one automatic rendition for an unqualified window request.
+// WebPageTargetsAfter lists live files named like saved web pages without the
+// profile's text. The stored type does not mark these files; inspection proves
+// each one from its bytes.
 func (s *Processing) WebPageTargetsAfter(ctx context.Context, profile, after string, maxBytes int64, limit int, includeWaiting bool) ([]DocumentSummary, error) {
 	waiting := ""
 	if !includeWaiting {
@@ -60,7 +61,7 @@ func (s *Processing) WebPageTargetsAfter(ctx context.Context, profile, after str
  WHERE n.trashed_at IS NULL AND n.kind='file' AND v.version_id>$1
  AND (lower(n.name) LIKE '%.mhtml' OR lower(n.name) LIKE '%.mht' OR lower(n.name) LIKE '%.doc')
  AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=v.version_id AND h.profile_fingerprint=$2)`+waiting+`
- AND v.size>0 AND v.size<=$3 AND COALESCE(`+MimeBaseSQL(s.PostgresSchema != "", "v.mime_type")+`,'')<>'message/rfc822' ORDER BY v.version_id LIMIT $4`, after, profile, maxBytes, limit)
+ AND v.size>0 AND v.size<=$3 ORDER BY v.version_id LIMIT $4`, after, profile, maxBytes, limit)
 	if err != nil {
 		return nil, err
 	}

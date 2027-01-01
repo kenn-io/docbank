@@ -835,46 +835,26 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 		runner := &processing.PDFTextRunner{Service: service, Profile: name}
 		require.NoError(t, runner.Initialize(t.Context()))
 	})
-	const page = "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<html><body>watermelon</body></html>\r\n--b--\r\n"
-	node := createStoredFile(t, s, s.RootID(), "saved.mht", page, "text/plain")
+	node := createStoredFile(t, s, s.RootID(), "saved.mht", "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<html><body>watermelon</body></html>\r\n--b--\r\n", "text/plain")
 	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
 	publishRenditionTextSourceFixture(t, s, cfg, node, "MIME-Version: 1.0")
-	// Mail headers route a Confluence export to the email reader instead.
-	mail := createStoredFile(t, s, s.RootID(), "export.doc", "Subject: Exported From Confluence\r\n"+page, "message/rfc822")
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/versions/"+mail.CurrentVersionID+"/email", nil, struct{}{})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	// Ordinary email search results still use the email viewer with decoded headers.
-	message := createStoredFile(t, s, s.RootID(), "message.eml", "Subject: Meeting\r\n\r\nMinutes", "message/rfc822")
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/versions/"+message.CurrentVersionID+"/email", nil, struct{}{})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{"node_id": message.ID, "revision": message.Revision, "version_id": message.CurrentVersionID, "blob_hash": message.BlobHash, "size": message.Size})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.Contains(t, body, `"state":"unprocessed"`)
-	fingerprint, err := processing.EmailBodyProfileFingerprint()
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		node corestore.Node
-		want string
-	}{{node, `"name":"docbank-web-page-text"`}, {mail, fingerprint}} {
-		node := tc.node
-		request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-		for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
-			if observed != nil {
-				request["observed"] = observed
-			}
-			resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			require.Contains(t, body, tc.want)
-			require.Contains(t, body, `"state":"ready"`)
+	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
+		if observed != nil {
+			request["observed"] = observed
 		}
-		delete(request, "observed")
-		request["profile"] = "archive"
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		require.Contains(t, body, `"name":"archive"`)
+		require.Contains(t, body, `"name":"docbank-web-page-text"`)
+		require.Contains(t, body, `"state":"ready"`)
 	}
+	delete(request, "observed")
+	request["profile"] = "archive"
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"name":"archive"`)
 }

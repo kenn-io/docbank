@@ -3143,9 +3143,10 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 				return media.CapabilityRecord{}, err
 			}
 			policy.UnlockPDF, policy.PDFPasswords = true, []string{password}
-			capability, inspectErr = inspectRenditionStream(ctx, reader, policy)
-			if inspectErr != nil {
-				return media.CapabilityRecord{}, inspectErr
+			capability, inspectErr = media.InspectCapability(ctx, reader, policy)
+			closeErr := reader.Close()
+			if inspectErr != nil || closeErr != nil {
+				return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 			}
 			goto inspected
 		}
@@ -3158,9 +3159,10 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 			return media.CapabilityRecord{}, err
 		}
 		policy.UnlockPDF, policy.PDFPasswords = true, passwords
-		capability, inspectErr = inspectRenditionStream(ctx, reader, policy)
-		if inspectErr != nil {
-			return media.CapabilityRecord{}, inspectErr
+		capability, inspectErr = media.InspectCapability(ctx, reader, policy)
+		closeErr := reader.Close()
+		if inspectErr != nil || closeErr != nil {
+			return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 		}
 		// An owner-only PDF opens without the file, so only a PDF that
 		// still needs a password makes an unreadable file a refusal.

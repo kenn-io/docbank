@@ -15,7 +15,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/photostore"
 	"go.kenn.io/docbank/internal/processing"
@@ -213,36 +212,41 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	return pages
 }
 
-// Prefer the decoded page over a default reader's raw source. A named reader
-// or a saved attachment or build keeps its own reading.
-func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextRequest, source corestore.ContentVersionView, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
+// A recording request keeps an active rendition for the selected profile, else reads supplied text.
+// A saved result with no recorded reading can also use decoded web page text.
+func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+	// Show decoded page text unless the caller pinned a reader or a reading.
+	observed := request.Observed
+	if observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
 		return request, selection, nil
 	}
-	var candidates []collectionProfileSelection
-	add := func(name string) {
-		candidates = append(candidates, selection.configured(name, processingProfileFingerprint(d, name)))
-	}
 	if request.Profile == "" {
-		add(processing.WebPageTextProfileName)
-		if media.IsMHTMLFilename(source.Node.Name) && photostore.EmailMIME(source.Version.MimeType) {
-			fingerprint, err := processing.EmailBodyProfileFingerprint()
-			if err != nil {
+		if fingerprint := processingProfileFingerprint(d, processing.WebPageTextProfileName); fingerprint != "" {
+			_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+			if err == nil {
+				request.Observed = nil
+				return request, selection.configured(processing.WebPageTextProfileName, fingerprint), nil
+			}
+			if !errors.Is(err, corestore.ErrNotFound) {
 				return request, selection, FromStoreError(err)
 			}
-			candidates = append(candidates, selection.configured("email-body-v1", fingerprint))
 		}
 	}
-	if request.Observed == nil {
-		candidates = append(candidates, selection)
+	if fingerprint := selection.Coverage.ProfileFingerprint; observed == nil && fingerprint != "" {
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+		if err == nil {
+			return request, selection, nil
+		}
+		if !errors.Is(err, corestore.ErrNotFound) {
+			return request, selection, FromStoreError(err)
+		}
 	}
-	add(processing.SuppliedMediaProfileName)
-	add(processing.SuppliedCaptionProfileName)
-	for _, candidate := range candidates {
-		if candidate.Coverage.ProfileFingerprint == "" {
+	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
+		fingerprint := processingProfileFingerprint(d, name)
+		if fingerprint == "" {
 			continue
 		}
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, candidate.Coverage.ProfileFingerprint)
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
 		if errors.Is(err, corestore.ErrNotFound) {
 			continue
 		}
@@ -250,7 +254,7 @@ func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextReq
 			return request, selection, FromStoreError(err)
 		}
 		request.Observed = nil
-		return request, candidate, nil
+		return request, selection.configured(name, fingerprint), nil
 	}
 	return request, selection, nil
 }
@@ -302,7 +306,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		} else if d.Processing != nil {
 			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
 			if err == nil {
-				request, selection, err = fallbackTextSelection(ctx, d, request, sourceView, selection)
+				request, selection, err = recordingTextSelection(ctx, d, request, selection)
 			}
 			if err != nil {
 				return renditionTextReceipt{}, err

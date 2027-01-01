@@ -350,17 +350,6 @@ func TestCanonicalProfileEnforcesPortableBounds(t *testing.T) {
 	require.ErrorContains(t, err, "too many requested artifacts")
 }
 
-func TestRenditionExecutionPreservesLargeUnitPolicy(t *testing.T) {
-	t.Parallel()
-	profile := syntheticProcessingProfileV1()
-	profile.EvidenceLexical.MaxDocumentChars = 16 << 20
-	profile.EvidenceLexical.MaxUnitRunes = 16 << 20
-	_, policy, err := document.RenditionExecutionPoliciesForProfileV1(profile)
-	require.NoError(t, err)
-	// A change would invalidate existing jobs sealed with the original byte limit.
-	require.Equal(t, 4_000_000, policy.Identity().MaxSourceUnitBytes)
-}
-
 func TestRenditionExecutionPoliciesTruncateUnitsAtProfileLimit(t *testing.T) {
 	profile := syntheticProcessingProfileV1()
 	profile.EvidenceLexical.MaxUnitRunes = 100

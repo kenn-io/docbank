@@ -174,3 +174,31 @@ func TestMHTMLRejectsMultipleXHTMLRoots(t *testing.T) {
 	_, err := document.RenditionMarkdownFromHTML(t.Context(), []byte("<html>first</html><html>second</html>"), true, 100)
 	require.Error(t, err)
 }
+
+func TestMHTMLPageSections(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 20
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 2 << 20})
+	require.NoError(t, err)
+	for _, separator := range []string{" ", "</p><p>"} {
+		prefix := "title" + separator + strings.Repeat("orchard ", (limit-6)/8)
+		data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>" + prefix + "watermelon last</p>\r\n--b--\r\n")
+		upload := pageUpload(data)
+		auth := mediatest.Authorization(provider.Descriptor(), upload.Metadata())
+		auth.MaxTotalResultBytes = 4 << 20
+		result, err := document.RenderRendition(t.Context(), provider, upload, auth)
+		require.NoError(t, err)
+		units := result.Evidence.Units
+		require.Greater(t, len(units), 1)
+		require.Equal(t, int64(len(units)), result.Receipt.Usage.Units)
+		var sections []string
+		for _, unit := range units {
+			require.LessOrEqual(t, len(unit.Text), limit)
+			sections = append(sections, strings.TrimSpace(unit.Text))
+		}
+		if separator == "</p><p>" {
+			require.Equal(t, "title", sections[0])
+		}
+		require.Equal(t, strings.Replace(prefix, "</p><p>", " ", 1)+"watermelon last", strings.Join(sections, " "))
+	}
+}

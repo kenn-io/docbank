@@ -231,6 +231,8 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 	}{
 		{name: "prefer imported text", states: map[string]string{imported: "ready", "zeta": "ready"}, want: imported},
 		{name: "empty skipped", states: map[string]string{"alpha": "verified_empty", "zeta": "ready"}, want: "zeta"},
+		{name: "built-in page text yields", states: map[string]string{processing.WebPageTextProfileName: "ready", "zeta": "ready"}, want: "zeta"},
+		{name: "built-in page text alone", states: map[string]string{processing.WebPageTextProfileName: "ready", "alpha": "verified_empty"}, want: processing.WebPageTextProfileName},
 		{name: "none", states: map[string]string{"alpha": "verified_empty"}, code: exitNotFound, wantErr: []string{"no readable rendition is currently available"}},
 		{name: "too large", states: map[string]string{"zeta": "rendition_text_too_large"}, want: "zeta"},
 		{name: "ambiguous", states: map[string]string{"zeta": "ready", "alpha": "ready"}, code: exitUsage, wantErr: []string{"multiple readable profiles; choose", "--profile alpha", "--profile zeta"}},
@@ -240,7 +242,7 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 			var profiles []api.ProcessingProfileSummary
 			var renditions []api.DocumentRenditionIdentity
 			var windowCalls int
-			for _, name := range []string{"zeta", "alpha", imported} {
+			for _, name := range []string{"zeta", "alpha", processing.WebPageTextProfileName, imported} {
 				if _, ok := tc.states[name]; ok {
 					if name != tc.unnamed && name != imported {
 						profiles = append(profiles, api.ProcessingProfileSummary{Name: name, Fingerprint: modelruntimetest.SHA256Hex(name)})

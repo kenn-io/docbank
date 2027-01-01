@@ -158,9 +158,8 @@ takes longer, so a waiting redaction job can acquire it.
 
 The daemon reads new and existing `.mhtml`, `.mht`, and `.doc` files that contain
 a `multipart/related` web archive, including Confluence **Export to Word** files.
-The email reader handles files stored as `message/rfc822`. The **Text** tab shows
-the body published by that reader. For other files, the built-in `docbank-web-page-text` profile
-accepts archives up to 100 MiB and leaves the original file and type unchanged.
+The built-in `docbank-web-page-text` profile reads archives up to 100 MiB
+regardless of the stored media type. It leaves the file and type unchanged.
 
 The daemon skips damaged archives and binary Word documents until it restarts.
 It remembers up to 262,144 skipped versions. Beyond that it logs a warning
@@ -170,7 +169,7 @@ To set a smaller archive limit, configure the [MHTML adapter](usage/configuratio
 for a separate profile or use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})`
 from `document/mhtml` in Go.
 
-The provider returns one section from the HTML or XHTML part named by
+The provider returns text in sections of up to 1 MiB from the HTML or XHTML part named by
 `start`, or the first HTML or XHTML part when `start` is absent. It reads
 static body text, including text inside forms and saved shadow roots
 (`<template shadowmode="open">` or `<template shadowmode="closed">`).

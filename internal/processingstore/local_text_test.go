@@ -148,7 +148,6 @@ func checkWebPageTargets(t *testing.T, open func(*testing.T) *store.Store) {
 	dir := storetest.MustDir(t, s, s.RootID(), "saved")
 	node := storetest.MustFile(t, s, dir.ID, "page.txt", storetest.FakeHash("ab"), 12, "text/plain")
 	storetest.MustFile(t, s, dir.ID, "large.doc", storetest.FakeHash("bc"), 13, "application/msword")
-	storetest.MustFile(t, s, dir.ID, "export.doc", storetest.FakeHash("cd"), 12, "message/rfc822")
 	list := func(after string) []processingstore.DocumentSummary {
 		t.Helper()
 		items, err := s.WebPageTargetsAfter(t.Context(), storetest.FakeHash("ff"), after, 12, 100, false)

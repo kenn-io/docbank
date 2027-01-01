@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/storetest"
 )
@@ -44,14 +45,19 @@ func TestWebPageTextBackfill(t *testing.T) {
 	}
 	process(2)
 	require.Len(t, runner.skips, 2)
-	pages := []struct{ file, stored, word string }{
-		{"browser.mht", "text/plain", "watermelon"},
-		{"legacy.DOC", "application/msword", "legacyword"},
-		{"upload.MHTML", "application/octet-stream", "uploadedword"},
+	pages := []struct{ file, prefix, stored, word string }{
+		{"browser.mht", "", "text/plain", "watermelon"},
+		{"confluence.doc", "Date: Mon, 1 Jan 2026 00:00:00 +0000\r\nMessage-ID: <1.2@x>\r\nSubject: Exported From Confluence\r\n", "", "confluenceword"},
+		{"legacy.DOC", "", "application/msword", "legacyword"},
+		{"upload.MHTML", "", "application/octet-stream", "uploadedword"},
 	}
 	for _, page := range pages {
-		data := []byte(header + "--b\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<html><body><p>" + page.word[:4] + "=\r\n" + page.word[4:] + "</p></body></html>\r\n--b--\r\n")
-		node := storeFile(t, fixture.catalog, fixture.blobs, page.file, data, page.stored)
+		data := []byte(page.prefix + header + "--b\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<html><body><p>" + page.word[:4] + "=\r\n" + page.word[4:] + "</p></body></html>\r\n--b--\r\n")
+		typ := page.stored
+		if typ == "" {
+			typ = ingest.DetectMIME(page.file, data)
+		}
+		node := storeFile(t, fixture.catalog, fixture.blobs, page.file, data, typ)
 		if page.file == "browser.mht" {
 			items, err := runner.targets(ctx, "", 1)
 			require.NoError(t, err)
@@ -98,12 +104,16 @@ func TestWebPageTextResponseBudget(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	name, profile, err := NewWebPageTextProfile()
 	require.NoError(t, err)
+	// Scale the page and its text and response limits together. Quotes expand in JSON evidence.
+	const scale = 1024
+	profile.Profile.Rendition.MaxResponseBytes /= scale
+	profile.Profile.EvidenceLexical.MaxUnitRunes /= scale
+	profile.Profile.EvidenceLexical.MaxSegmentRunes /= scale
 	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
 	t.Cleanup(service.Stop)
 	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body>watermelon ")
-	// A saved page is one unit. Its final word must survive the default 4,000,000-byte cutoff.
-	word := []byte("large archive ")
-	data = append(data, bytes.Repeat(word, (4<<20)/len(word))...)
+	word := append(bytes.Repeat([]byte("large archive "), 8), '"', ' ')
+	data = append(data, bytes.Repeat(word, ((15<<20)/scale)/len(word))...)
 	data = append(data, "orchard</body></html>\r\n--b--\r\n"...)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "export.doc", data, "application/msword")
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}

@@ -100,7 +100,7 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
-it("accepts built-in PDF, email, and web page text for a saved result that recorded no rendition", async () => {
+it("accepts built-in PDF and web page text for a saved result that recorded no rendition", async () => {
   const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
   const reply = receipt({
     source: { ...(receipt().source as object), media_type: pdf.mimeType },
@@ -120,17 +120,6 @@ it("accepts built-in PDF, email, and web page text for a saved result that recor
   await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
     "profile does not match",
   );
-  const mail = { ...source, mimeType: "message/rfc822; charset=utf-8" };
-  reply.source = { ...(receipt().source as object), media_type: mail.mimeType };
-  reply.profile = {
-    name: "email-body-v1",
-    configuration: "configured",
-    fingerprint: "9".repeat(64),
-  };
-  await expect(
-    resolveRenditionText("session", mail, 9, "", unrecorded, signal),
-  ).resolves.toMatchObject({ profile: { fingerprint: "9".repeat(64) } });
-  reply.source = { ...(receipt().source as object), media_type: pdf.mimeType };
   // Only an answer from a reader can stand in for the saved one.
   reply.profile = {
     name: "notes-pdf-pages",
@@ -294,15 +283,6 @@ it("returns verified inert rendition text", async () => {
   await expect(
     readArtifact(renditionArtifact("Verified <script>alert('blocked')</script>")),
   ).resolves.toBe("Verified <script>alert('blocked')</script>");
-});
-
-it("shows the email reader's saved page text without frontmatter", async () => {
-  const mail = { ...source, name: "export.doc", path: "/export.doc", mimeType: "message/rfc822" };
-  // Markdown published by the email reader for a synthetic Confluence export.
-  const text =
-    "Exported From Confluence\n\nRunbook\n\nRestart the orchard service, then check the café log.\n";
-  const bytes = new TextEncoder().encode("```\n" + text + "```\n");
-  await expect(readArtifact(bytes, undefined, mail)).resolves.toBe(text);
 });
 
 it("shows the producer's image understanding text exactly as transcribed", async () => {

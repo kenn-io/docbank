@@ -38,7 +38,7 @@ Prints a continuation command when more text remains.`,
 	var options renditionWindowOptions
 	var version string
 	cmd.Flags().StringVar(&version, "version", "", "current content-version UUID (default: current version)")
-	cmd.Flags().StringVar(&options.profile, "profile", "", "processing profile (default: supplied text, then the only readable rendition)")
+	cmd.Flags().StringVar(&options.profile, "profile", "", "processing profile (prefers supplied text and uses built-in web page text last)")
 	cmd.Flags().StringVar(&options.attachment, "attachment", "", "pin an active rendition attachment")
 	cmd.Flags().IntVar(&options.offset, "offset", 0, "unicode character offset (0–2147483647)")
 	cmd.Flags().IntVar(&options.maxChars, "max-chars", 8000, "maximum characters to read (1–16000)")
@@ -188,7 +188,7 @@ func windowProfileName(profiles []api.ProcessingProfileSummary, fingerprint stri
 func selectWindowProfile(ctx context.Context, c *daemonconn.Connection, node api.Node,
 	version uuid.UUID, profiles []api.ProcessingProfileSummary,
 ) (api.DocumentRenditionIdentity, error) {
-	var selected api.DocumentRenditionIdentity
+	var selected, page api.DocumentRenditionIdentity
 	renditions, err := windowRenditions(ctx, c, node)
 	if err != nil {
 		return selected, err
@@ -214,12 +214,19 @@ func selectWindowProfile(ctx context.Context, c *daemonconn.Connection, node api
 			return rendition, nil
 		}
 		name := windowProfileName(profiles, fingerprint)
+		if name == processing.WebPageTextProfileName {
+			page = rendition
+			continue
+		}
 		if name == fingerprint {
 			pins = append(pins, name+": --attachment "+rendition.AttachmentID)
 		} else {
 			pins = append(pins, "--profile "+name)
 		}
 		selected = rendition
+	}
+	if len(pins) == 0 && page.AttachmentID != "" {
+		return page, nil
 	}
 	if len(pins) == 0 {
 		return selected, fmt.Errorf("no readable rendition is currently available for this version: %w", corestore.ErrNotFound)

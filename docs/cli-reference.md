@@ -1971,7 +1971,8 @@ exit nonzero. The output includes the
 [Markdown envelope and body-relative navigation](architecture/document-derivatives.md#sanitized-markdown-contract).
 
 `window` reads bounded Markdown from the current version. It prefers supplied scan or photo text.
-Otherwise, it asks you to choose when several renditions have text.
+It uses built-in saved page text only when no other rendition has text.
+Otherwise, it asks you to choose between multiple remaining readings.
 You can pin the selection with `--version`, `--profile`, and
 `--attachment`. A rendition whose profile is no longer configured is identified
 by fingerprint. `window` prints a pinned continuation command and does not
