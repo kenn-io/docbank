@@ -537,3 +537,143 @@ func TestMailboxReportsHeaderDamage(t *testing.T) {
 		})
 	}
 }
+
+func TestMailboxImportsUUCPAndQuotedSenderMessagesSeparately(t *testing.T) {
+	raw := "From alice Sat Sep 12 10:00:00 2026 remote from mail.example.com\n" +
+		"Subject: First\n\nOne\n" +
+		`From "john smith"@example.com Tue Mar  5 10:15:00 2024` + "\n" +
+		"Subject: Second\n\nTwo\n" +
+		"From bob Sat Sep 12 10:02:00 2026 remote from relay.example.com\n" +
+		"Subject: Third\n\nThree\n"
+	ctx := t.Context()
+	f := mailboxFixture(t)
+	job := claimMailboxArchive(t, f, []byte(raw), false)
+	require.NoError(t, f.RunJob(ctx, job))
+	finished, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", finished.State)
+	require.Equal(t, int64(3), finished.Imported)
+	require.Equal(t, int64(0), finished.Rejected)
+	items, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+}
+
+func TestMailboxRecordsRejectedMessageSummaryAndFiltersByOutcome(t *testing.T) {
+	// Over-limit header block (> 1 MiB) triggers rejection after folded RFC 2047 headers.
+	hugeHeader := "Subject: =?UTF-8?Q?Quarterly_report?=\r\n\t=?UTF-8?Q?_Q4?=\n" +
+		"From: Finance Team <finance@example.test>\n" +
+		"Date: Sat, 12 Sep 2026 10:05:00 +0000\n" +
+		"X-Padding: " + strings.Repeat("a", (1<<20)+1024) + "\n\nBody\n"
+	// Too many MIME parts (> 1,000) triggers part_count_limit rejection with decoded headers.
+	manyParts := "Subject: Too many attachments\n" +
+		"From: Alerts <alerts@example.test>\n" +
+		"Date: Sat, 12 Sep 2026 10:06:00 +0000\n" +
+		"Content-Type: multipart/mixed; boundary=p\n\n" +
+		strings.Repeat("--p\nContent-Type: text/plain\n\nx\n", 1005) +
+		"--p--\n"
+
+	raw := separator + "Subject: First good\n\nOne\n" +
+		separator + hugeHeader +
+		"From empty-sender@example.test Sat Sep 12 10:07:00 2026\n" +
+		separator + manyParts +
+		separator + "Subject: Last good\n\nTwo\n"
+
+	ctx := t.Context()
+	f := mailboxFixture(t)
+	job := claimMailboxArchive(t, f, []byte(raw), false)
+	require.NoError(t, f.RunJob(ctx, job))
+	finished, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "partial", finished.State)
+	require.True(t, finished.ScannedTail)
+	require.Equal(t, int64(2), finished.Imported)
+	require.Equal(t, int64(3), finished.Rejected)
+
+	rejected, err := f.Store.MailboxOccurrencesWithOutcome(ctx, job.Owner, job.ID, 0, 10, "rejected")
+	require.NoError(t, err)
+	require.Len(t, rejected, 3)
+
+	require.Equal(t, int64(2), rejected[0].Ordinal)
+	require.Equal(t, "Quarterly report Q4", rejected[0].Subject)
+	require.Equal(t, "Finance Team <finance@example.test>", rejected[0].From)
+	require.Equal(t, "Sat, 12 Sep 2026 10:05:00 +0000", rejected[0].Date)
+	require.Equal(t, "message header block exceeds the size limit", rejected[0].Reason)
+
+	require.Equal(t, int64(3), rejected[1].Ordinal)
+	require.Empty(t, rejected[1].Subject)
+	require.Equal(t, "empty-sender@example.test", rejected[1].From)
+	require.Equal(t, "Sat Sep 12 10:07:00 2026", rejected[1].Date)
+	require.Equal(t, "message is empty", rejected[1].Reason)
+
+	require.Equal(t, int64(4), rejected[2].Ordinal)
+	require.Equal(t, "Too many attachments", rejected[2].Subject)
+	require.Equal(t, "Alerts <alerts@example.test>", rejected[2].From)
+	require.NotEmpty(t, rejected[2].Date)
+	require.Equal(t, "message has too many MIME parts", rejected[2].Reason)
+
+	// Paginating filtered outcomes skips imported messages cleanly.
+	page1, err := f.Store.MailboxOccurrencesWithOutcome(ctx, job.Owner, job.ID, 0, 2, "rejected")
+	require.NoError(t, err)
+	require.Len(t, page1, 2)
+	page2, err := f.Store.MailboxOccurrencesWithOutcome(ctx, job.Owner, job.ID, page1[1].Ordinal, 2, "rejected")
+	require.NoError(t, err)
+	require.Len(t, page2, 1)
+	require.Equal(t, rejected[2].Ordinal, page2[0].Ordinal)
+
+	imported, err := f.Store.MailboxOccurrencesWithOutcome(ctx, job.Owner, job.ID, 0, 10, "imported")
+	require.NoError(t, err)
+	require.Len(t, imported, 2)
+	require.Equal(t, []int64{1, 5}, []int64{imported[0].Ordinal, imported[1].Ordinal})
+
+	require.NoError(t, f.Store.ValidateMetadata(ctx))
+}
+
+func TestMailboxV1JobResumesAcrossUUCPSeparator(t *testing.T) {
+	first := separator + "Subject: First\n\nOne\n"
+	secondMerged := separator + "Subject: Second\n\nBody before UUCP\n" +
+		"From alice Sat Sep 12 10:01:00 2026 remote from mail.example.com\n" +
+		"Subject: Merged in v1\n\nBody after UUCP\n"
+	raw := []byte(first + secondMerged)
+	ctx := t.Context()
+	f := mailboxFixture(t)
+	request := queuedArchive(t, f, raw, "mbox")
+	job, err := f.Store.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+
+	// Rewrite the job to a v1 recipe as if it started before v2 separator support.
+	v1Recipe := strings.Replace(job.Settings.Recipe, "docbank-mailbox/v2:", productionstore.MailboxFormatV1, 1)
+	_, err = f.Store.DB.ExecContext(ctx, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,?) WHERE id=?`, job.Settings.Recipe, v1Recipe, job.ID)
+	require.NoError(t, err)
+	request.Settings.Recipe = v1Recipe
+
+	// Interrupt after recording occurrence 2 as pending under v1 boundaries.
+	stop := errors.New("interrupted import")
+	f.Mutate = func(ctx context.Context, fn func() error) error {
+		if err := fn(); err != nil {
+			return err
+		}
+		current, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+		if current.Imported == 1 && current.Pending == 1 {
+			f.Mutate = nil
+			return stop
+		}
+		return err
+	}
+	v1Job, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+	require.NoError(t, err)
+	v1Job.Claim = job.Claim
+	require.ErrorIs(t, f.RunJob(ctx, v1Job), stop)
+
+	_, err = f.Store.ResumeMailboxJob(ctx, job.Owner, request, true)
+	require.NoError(t, err)
+	resumed, err := f.Store.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.RunJob(ctx, resumed))
+
+	done, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", done.State)
+	require.Equal(t, int64(2), done.Imported)
+	require.Equal(t, int64(0), done.Pending)
+}

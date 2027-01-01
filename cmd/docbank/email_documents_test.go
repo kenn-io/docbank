@@ -78,3 +78,26 @@ func TestEmailDocumentsCLIReleasesTrashBlocker(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, child.TrashedAt)
 }
+
+func TestEmailDocumentsReleaseExplainsMailboxReceiptRetention(t *testing.T) {
+	setupVaultHome(t)
+	eml := writeSourceFile(t, "transferred.eml", "From: sender@example.test\r\nSubject: Retained\r\n\r\nBody\r\n")
+	_, err := runCLI(t, "email", "mailbox", "register", "release-archive", "Synthetic archive")
+	require.NoError(t, err)
+	out, err := runCLI(t, "email", "mailbox", "transfer", eml, "--archive", "release-archive", "--reference", "item-1", "--dest", "/retained")
+	require.NoError(t, err)
+	var transfer struct {
+		DocumentPublicationID string `json:"document_publication_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &transfer))
+	require.NotEmpty(t, transfer.DocumentPublicationID)
+
+	showOut, err := runCLI(t, "email", "documents", "show", transfer.DocumentPublicationID)
+	require.NoError(t, err)
+	var publication document.EmailDocumentPublicationReceipt
+	require.NoError(t, json.Unmarshal([]byte(showOut), &publication))
+
+	_, err = runCLI(t, "email", "documents", "release", publication.OperationID, "--request-digest", publication.RequestDigest)
+	require.ErrorContains(t, err, "is retained by a mailbox import receipt and cannot be released")
+	require.NotContains(t, err.Error(), "mailbox source, settings or target conflicts")
+}

@@ -352,6 +352,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "149" // Before the export job list.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without the export job list must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 149 daemons")
+	rec.Metadata[metaProtocolVersion] = "151" // Before mailbox occurrence outcome filtering.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without mailbox occurrence outcome filtering must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 151 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"

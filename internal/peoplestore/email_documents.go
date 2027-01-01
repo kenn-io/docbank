@@ -231,6 +231,11 @@ func (s *People) EmailDocumentPublication(ctx context.Context, operationID strin
 	return v.Receipt, err
 }
 
+type mailboxRetentionConflictError string
+
+func (e mailboxRetentionConflictError) Error() string { return string(e) }
+func (mailboxRetentionConflictError) Unwrap() error   { return corestore.ErrMailboxConflict }
+
 // RemoveEmailDocumentPublication releases one exact receipt and its references.
 // Ordinary child files survive; callers explicitly give up this retry identity.
 func (s *People) RemoveEmailDocumentPublication(ctx context.Context, operationID, digest string) error {
@@ -247,7 +252,7 @@ func (s *People) RemoveEmailDocumentPublication(ctx context.Context, operationID
 			return err
 		}
 		if retained {
-			return corestore.ErrMailboxConflict
+			return mailboxRetentionConflictError(fmt.Sprintf("operation %s is retained by a mailbox import receipt and cannot be released", operationID))
 		}
 		if err = corestore.QueryRows(ctx, tx, `SELECT canonical_json FROM export_documents`, nil, func(rows *sql.Rows) error {
 			var raw []byte

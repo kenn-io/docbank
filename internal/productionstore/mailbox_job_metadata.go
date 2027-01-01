@@ -69,7 +69,7 @@ func exportMailboxJobs(ctx context.Context, q corestore.MetadataQuerier, write c
 				break
 			}
 			for _, o := range page {
-				if o.Ordinal != ordinal+1 || o.Location.ContainerID != j.ContainerID || o.Location.Sequence < 1 || o.Location.Start < 0 || o.Location.End <= o.Location.Start || !mailboxHash(o.Location.RawSHA256) || !mailboxHash(o.Location.EntrySHA256) || len(o.Location.Separator) > 4096 || len(o.Location.Labels) > 100 {
+				if o.Ordinal != ordinal+1 || o.Location.ContainerID != j.ContainerID || o.Location.Sequence < 1 || o.Location.Start < 0 || o.Location.End <= o.Location.Start || !mailboxHash(o.Location.RawSHA256) || !mailboxHash(o.Location.EntrySHA256) || len(o.Location.Separator) > 4096 || len(o.Location.Labels) > 100 || !validOccurrenceSummary(o) {
 					return ErrMailboxInvalid
 				}
 				switch o.Outcome {

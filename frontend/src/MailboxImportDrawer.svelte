@@ -24,6 +24,7 @@
     type MailboxChannel,
     type MailboxContainer,
     type MailboxJob,
+    type MailboxOccurrence,
     type MailboxPreview,
   } from "./mailbox.js";
 
@@ -66,8 +67,16 @@
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
     prior = $state<MailboxJob[]>([]),
-    unfinished = $state<UnfinishedUpload[]>([]);
+    unfinished = $state<UnfinishedUpload[]>([]),
+    rejected = $state<MailboxOccurrence[]>([]),
+    rejectedLoading = $state(false),
+    rejectedHasMore = $state(false),
+    rejectedError = $state("");
   let controller: AbortController | null = null;
+  let rejectedController: AbortController | null = null;
+  let rejectedJobID = "";
+  let lastRejectedCount = 0;
+  const rejectedPageSize = 20;
   const lifecycle = new AbortController();
   let refreshing = false;
   onMount(() => {
@@ -88,10 +97,82 @@
     const timer = setInterval(() => void refreshJobs(), 1000);
     return () => clearInterval(timer);
   });
+  $effect(() => {
+    const currentID = job?.id ?? "";
+    const rejectedCount = job?.rejected ?? 0;
+    if (currentID !== rejectedJobID) {
+      rejectedJobID = currentID;
+      lastRejectedCount = rejectedCount;
+      rejectedController?.abort();
+      rejectedController = null;
+      rejected = [];
+      rejectedHasMore = false;
+      rejectedError = "";
+      rejectedLoading = false;
+      if (currentID && rejectedCount > 0) void loadRejected(currentID, false);
+      return;
+    }
+    if (rejectedCount === lastRejectedCount) return;
+    lastRejectedCount = rejectedCount;
+    if (!currentID || rejectedCount <= 0) {
+      rejectedController?.abort();
+      rejectedController = null;
+      rejected = [];
+      rejectedHasMore = false;
+      rejectedError = "";
+      rejectedLoading = false;
+      return;
+    }
+    if (rejected.length === 0) {
+      void loadRejected(currentID, false);
+    } else if (rejected.length < rejectedPageSize) {
+      void loadRejected(currentID, true);
+    } else {
+      rejectedHasMore = rejected.length < rejectedCount;
+    }
+  });
   onDestroy(() => {
     controller?.abort();
+    rejectedController?.abort();
     lifecycle.abort();
   });
+  async function loadRejected(targetJobID: string, append: boolean): Promise<void> {
+    rejectedController?.abort();
+    const request = new AbortController();
+    rejectedController = request;
+    rejectedLoading = true;
+    rejectedError = "";
+    try {
+      const after = append && rejected.length ? rejected[rejected.length - 1]!.ordinal : 0;
+      const query = new URLSearchParams({
+        outcome: "rejected",
+        limit: String(rejectedPageSize),
+      });
+      if (after > 0) query.set("after", String(after));
+      const page = await mailboxJSON<MailboxOccurrence[]>(
+        session,
+        `/jobs/${encodeURIComponent(targetJobID)}/occurrences?${query.toString()}`,
+        undefined,
+        request.signal,
+      );
+      if (lifecycle.signal.aborted || request.signal.aborted || job?.id !== targetJobID) return;
+      const next = append
+        ? [...rejected, ...page.filter((item) => !rejected.some((r) => r.ordinal === item.ordinal))]
+        : page;
+      rejected = next;
+      rejectedHasMore = page.length > 0 && next.length < (job?.rejected ?? 0);
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (lifecycle.signal.aborted || request.signal.aborted || job?.id !== targetJobID) return;
+      rejectedError = cause instanceof Error ? cause.message : String(cause);
+      if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
+    } finally {
+      if (rejectedController === request) {
+        rejectedController = null;
+        rejectedLoading = false;
+      }
+    }
+  }
   // A failed status read is cleared by the next good one; errors from actions stay.
   function fail(cause: unknown, fromRefresh = false): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
@@ -449,6 +530,55 @@
         </dl>
         {#if !job.scanned_tail}<p class="tool-muted">Unscanned messages remain.</p>{/if}
         {#if job.reason}<p>{job.reason}</p>{/if}
+        {#if job.rejected > 0}
+          <div class="rejected-messages" role="region" aria-labelledby="mailbox-rejected-heading">
+            <div class="tool-heading">
+              <h4 id="mailbox-rejected-heading">Rejected messages</h4>
+              {#if rejectedLoading && rejected.length === 0}
+                <span class="tool-muted"><Spinner size={12} /></span>
+              {/if}
+            </div>
+            {#if rejectedError}
+              <p role="alert" class="tool-error">{rejectedError}</p>
+              {#if !rejectedHasMore}
+                <div class="tool-actions tool-actions--start">
+                  <Button
+                    size="sm"
+                    disabled={rejectedLoading}
+                    onclick={() => job && void loadRejected(job.id, rejected.length > 0)}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              {/if}
+            {/if}
+            {#if rejected.length > 0}
+              <ul class="tool-list">
+                {#each rejected as item (item.ordinal)}
+                  {@const meta = [item.from, item.date].filter(Boolean).join(" · ")}
+                  <li>
+                    <span class="tool-row-main">
+                      <strong>{item.subject || "(No subject)"}</strong>
+                      <span>{meta || `Message #${item.location.sequence}`}</span>
+                      <small class="tool-row-wrap">{item.reason}</small>
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if rejectedHasMore}
+              <div class="tool-actions tool-actions--start">
+                <Button
+                  size="sm"
+                  disabled={rejectedLoading}
+                  onclick={() => job && void loadRejected(job.id, true)}
+                >
+                  Show more
+                </Button>
+              </div>
+            {/if}
+          </div>
+        {/if}
         <p class="tool-muted">Import {job.id}</p>
         <div class="tool-actions">
           {#if ["queued", "running"].includes(job.state)}
@@ -534,5 +664,19 @@
   progress {
     width: 100%;
     height: 4px;
+  }
+
+  .rejected-messages {
+    display: grid;
+    align-content: start;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .rejected-messages h4 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-semibold, 600);
   }
 </style>

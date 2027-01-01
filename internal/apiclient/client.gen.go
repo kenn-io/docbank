@@ -30281,6 +30281,15 @@ const (
 	ListDocumentsQueryDirectionDesc ListDocumentsQueryDirection = "desc"
 )
 
+type MailboxOccurrencesQueryOutcome string
+
+const (
+	Canceled                              MailboxOccurrencesQueryOutcome = "canceled"
+	Imported                              MailboxOccurrencesQueryOutcome = "imported"
+	MailboxOccurrencesQueryOutcomePending MailboxOccurrencesQueryOutcome = "pending"
+	Rejected                              MailboxOccurrencesQueryOutcome = "rejected"
+)
+
 type ListChildrenQuerySort string
 
 const (
@@ -31869,6 +31878,9 @@ type MailboxOccurrencesQuery struct {
 
 	// Limit Page size, 1 through 100
 	Limit *int `json:"limit,omitempty"`
+
+	// Outcome Filter receipts by occurrence outcome
+	Outcome *MailboxOccurrencesQueryOutcome `json:"outcome,omitempty"`
 }
 
 type ListMediaOccurrencesQuery struct {

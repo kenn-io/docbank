@@ -149,15 +149,23 @@ Imports stream caller-selected files to the daemon, and their upload progress
 goes to stderr. Output is JSON. `watch` prints newline-delimited job snapshots
 until the job reaches a terminal state. Canceling `watch` closes the observer
 without stopping the job; to stop the import itself, run `cancel`. `import`
-creates missing `--dest` folders. Pass `--preview` to retain a verified source
-without creating folders or importing messages. Receipt
-pages contain at most 100 occurrences, and you can pass the final ordinal as
-`--after` to read the next page.
+and `transfer` create missing `--dest` folders. Pass `--preview` to retain a
+verified source without creating folders or importing messages. Receipt pages contain at most 100 occurrences, and you can pass the final
+ordinal as `--after` to read the next page.
 
 `--id` identifies the source upload and, by default, the import job. Repeat the
 same ID to retry without resending verified chunks. To import the same sealed
 source with different settings or a different destination, pass a distinct
 `--job-id`.
+
+Not in the latest release yet
+
+```text
+docbank email mailbox receipts <job-id> [--after ORDINAL] [--limit 100] [--outcome imported|rejected|pending|canceled]
+```
+
+Pass `--outcome rejected` to list only rejected messages with their subject,
+sender, date, and reason.
 
 Not in the latest release yet
 

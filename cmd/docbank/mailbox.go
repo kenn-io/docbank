@@ -60,6 +60,10 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				return fmt.Errorf("%s is empty", args[0])
 			case info.Size() > productionstore.MailboxContainerBytes:
 				return fmt.Errorf("%s is larger than %d GiB: %w", args[0], productionstore.MailboxContainerBytes>>30, productionstore.ErrMailboxLimit)
+			case strings.EqualFold(filepath.Ext(args[0]), ".eml"):
+				return fmt.Errorf("%s is a single .eml message, not an .mbox archive; use docbank document add (or docbank email mailbox transfer for tracked transfers)", args[0])
+			case strings.EqualFold(filepath.Ext(args[0]), ".pst"):
+				return fmt.Errorf("%s is an Outlook .pst archive, which is not supported; export the mailbox as .mbox first", args[0])
 			}
 			hash, err := daemonconn.HashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
@@ -135,12 +139,20 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 	for _, action := range []string{"status", "watch", "resume", "continue", "cancel", "receipts"} {
 		var after int64
 		var limit int
+		var outcome string
 		command := &cobra.Command{
 			Use:     action + " <job-id>",
 			Short:   shorts[action],
 			Example: "  docbank email mailbox " + action + " <job-id>",
 			Args:    cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
+				if action == "receipts" && outcome != "" {
+					switch outcome {
+					case "imported", "rejected", "pending", "canceled":
+					default:
+						return usageError(fmt.Errorf("unknown --outcome %q: use imported, rejected, pending, or canceled", outcome))
+					}
+				}
 				c, err := daemonconn.Ensure(cmd.Context())
 				if err != nil {
 					return err
@@ -154,7 +166,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					})
 				}
 				if action == "receipts" {
-					out, err := c.MailboxOccurrences(cmd.Context(), args[0], after, limit)
+					out, err := c.MailboxOccurrencesWithOutcome(cmd.Context(), args[0], after, limit, outcome)
 					if err != nil {
 						return err
 					}
@@ -175,6 +187,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 		if action == "receipts" {
 			command.Flags().Int64Var(&after, "after", 0, "return occurrences after this ordinal")
 			command.Flags().IntVar(&limit, "limit", 100, "page size, at most 100")
+			command.Flags().StringVar(&outcome, "outcome", "", "filter by outcome: imported, rejected, pending, or canceled")
 		}
 		root.AddCommand(command)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -226,4 +227,97 @@ func TestMailboxInterruptedUploadSuggestsJobIDOnlyWhenPassed(t *testing.T) {
 	require.ErrorContains(t, err, "retry with --id source: ")
 	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--job-id", "second")
 	require.ErrorContains(t, err, "retry with --id source --job-id second: ")
+}
+
+func TestMailboxImportExplainsUnsupportedFiles(t *testing.T) {
+	setupVaultHome(t)
+	eml := writeSourceFile(t, "single.eml", "From: sender@example.test\nSubject: Single\n\nBody\n")
+	pst := writeSourceFile(t, "outlook.pst", "!BDNsynthetic")
+
+	_, err := runCLI(t, "email", "mailbox", "import", eml, "--id", "eml-upload")
+	require.ErrorContains(t, err, "single .eml message")
+	require.ErrorContains(t, err, "docbank document add")
+
+	_, err = runCLI(t, "email", "mailbox", "import", pst, "--id", "pst-upload")
+	require.ErrorContains(t, err, "Outlook .pst")
+
+	// Rejected before creating any upload container on the daemon.
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	for _, id := range []string{"eml-upload", "pst-upload"} {
+		_, err = c.MailboxContainer(t.Context(), id)
+		require.ErrorIs(t, err, corestore.ErrNotFound)
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("mail/one.eml")
+	require.NoError(t, err)
+	_, err = io.WriteString(w, "From: sender@example.test\nSubject: One\n\nHi\n")
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	emlZip := writeSourceFile(t, "eml-only.zip", buf.String())
+
+	_, err = runCLI(t, "email", "mailbox", "import", emlZip, "--id", "eml-zip")
+	require.ErrorContains(t, err, "ZIP archive has no .mbox files")
+	require.ErrorContains(t, err, "docbank document add")
+}
+
+func TestMailboxReceiptsFilterRejectedWithSummary(t *testing.T) {
+	setupVaultHome(t)
+	raw := syntheticMbox +
+		"From empty-sender@example.test Sat Sep 12 10:01:00 2026\n" +
+		syntheticMbox
+	source := writeSourceFile(t, "mixed.mbox", raw)
+	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "mixed")
+	require.NoError(t, err)
+	_, err = runCLI(t, "email", "mailbox", "watch", "mixed")
+	require.NoError(t, err)
+
+	out, err := runCLI(t, "email", "mailbox", "receipts", "mixed", "--outcome", "rejected")
+	require.NoError(t, err)
+	var rejected []productionstore.MailboxOccurrence
+	require.NoError(t, json.Unmarshal([]byte(out), &rejected))
+	require.Len(t, rejected, 1)
+	require.Equal(t, int64(2), rejected[0].Ordinal)
+	require.Equal(t, "empty-sender@example.test", rejected[0].From)
+	require.Equal(t, "Sat Sep 12 10:01:00 2026", rejected[0].Date)
+	require.Equal(t, "message is empty", rejected[0].Reason)
+
+	_, err = runCLI(t, "email", "mailbox", "receipts", "mixed", "--outcome", "bogus")
+	require.ErrorContains(t, err, "unknown --outcome")
+}
+
+func TestMailboxTransferCreatesMissingDestinationFolder(t *testing.T) {
+	setupVaultHome(t)
+	eml := writeSourceFile(t, "message.eml", "From: sender@example.test\r\nSubject: Transferred\r\n\r\nHello\r\n")
+	empty := writeSourceFile(t, "empty.eml", "")
+	_, err := runCLI(t, "email", "mailbox", "register", "case-archive", "Synthetic archive")
+	require.NoError(t, err)
+
+	// Invalid file or settings fail before creating the destination folder.
+	_, err = runCLI(t, "email", "mailbox", "transfer", empty, "--archive", "case-archive", "--reference", "r0", "--dest", "/never/created")
+	require.Error(t, err)
+	_, err = runCLI(t, "email", "mailbox", "transfer", eml, "--archive", "case-archive", "--reference", "r0", "--settings", "", "--dest", "/never/created")
+	require.Error(t, err)
+	_, err = runCLI(t, "email", "mailbox", "transfer", eml, "--archive", "case-archive", "--reference", "r0", "--settings", strings.Repeat("s", 24000), "--dest", "/never/created")
+	require.Error(t, err)
+	_, err = runCLI(t, "ls", "/never")
+	require.ErrorIs(t, err, corestore.ErrNotFound)
+
+	out, err := runCLI(t, "email", "mailbox", "transfer", eml, "--archive", "case-archive", "--reference", "r1", "--dest", "/cases/new/sub")
+	require.NoError(t, err)
+	var receipt productionstore.MailboxTransferReceipt
+	require.NoError(t, json.Unmarshal([]byte(out), &receipt))
+	require.Equal(t, "imported", receipt.Outcome)
+
+	lsOut, err := runCLI(t, "ls", "/cases/new/sub")
+	require.NoError(t, err)
+	require.Contains(t, lsOut, ".eml")
+
+	// Existing file as --dest is refused with ErrNotDir.
+	_, err = runCLI(t, "document", "add", eml, "--dest", "/docs")
+	require.NoError(t, err)
+	_, err = runCLI(t, "email", "mailbox", "transfer", eml, "--archive", "case-archive", "--reference", "r2", "--dest", "/docs/message.eml")
+	require.ErrorIs(t, err, corestore.ErrNotDir)
 }

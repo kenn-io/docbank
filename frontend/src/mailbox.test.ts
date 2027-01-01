@@ -135,3 +135,21 @@ it("keeps a passed-in identity without listing unfinished uploads", async () => 
   ]);
   expect(request.mock.calls[0][1].method).toBe("POST");
 });
+
+it.each([
+  ["message.eml", /single \.eml messages/i],
+  ["archive.pst", /Outlook \.pst/i],
+])("explains unsupported %s files before uploading", async (filename, pattern) => {
+  const request = vi.spyOn(api, "sessionJSON");
+  await expect(
+    uploadMailboxArchive(
+      "session",
+      { uploadMailboxChunk: vi.fn() },
+      new File(["data"], filename),
+      "",
+      new AbortController().signal,
+      () => {},
+    ),
+  ).rejects.toThrow(pattern);
+  expect(request).not.toHaveBeenCalled();
+});

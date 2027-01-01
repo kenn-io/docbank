@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -132,6 +133,7 @@ func (s *Service) runJob(ctx context.Context, j productionstore.MailboxJob, segm
 			return errors.Join(err, stream.Close())
 		}
 		scan.offset, scan.sequence = offset, sequence
+		scan.legacySeparators = strings.HasPrefix(j.Settings.Recipe, productionstore.MailboxFormatV1)
 		finished, scanErr := func() (bool, error) {
 			for {
 				if err := ctx.Err(); err != nil {
@@ -187,19 +189,35 @@ func (s *Service) runJob(ctx context.Context, j productionstore.MailboxJob, segm
 func (s *Service) importOccurrence(ctx context.Context, j productionstore.MailboxJob, entry Entry, m *Message, ordinal int64, settings string) (retErr error) {
 	defer func() { retErr = errors.Join(retErr, m.Close()) }()
 	location := productionstore.MailboxLocation{ContainerID: j.ContainerID, Entry: entry.Name, EntryIndex: entry.Index, EntrySHA256: entry.SHA256, Sequence: m.Sequence, Start: m.Start, End: m.End, Separator: m.Separator, RawSHA256: m.RawSHA256, EMLSHA256: m.EMLSHA256, EMLSize: m.EMLSize, Labels: []string{}}
-	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: ordinal, Location: location, Outcome: "rejected", Reason: cmp.Or(m.Rejection, m.Note)}
+	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: ordinal, Location: location, Outcome: "rejected", Reason: cmp.Or(scannerRejectionReason(m.Rejection), m.Note)}
 	if err := s.mutate(ctx, func() error { return s.Store.StartMailboxOccurrence(ctx, j.ID, j.Claim, o) }); err != nil {
 		return err
 	}
 	if m.Rejection == "" {
 		request := productionstore.MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: fmt.Sprintf("%d:%d", entry.Index, m.Sequence), SHA256: m.EMLSHA256, Size: m.EMLSize, Settings: settings, DestinationID: j.Settings.DestinationID, Name: "message.eml"}
-		_, err := s.transferSource(ctx, j.Owner, j.IngestRun(), request, m.EML, &location, &occurrenceCommit{job: j, occurrence: o})
+		commit := &occurrenceCommit{job: j, occurrence: o}
+		_, err := s.transferSource(ctx, j.Owner, j.IngestRun(), request, m.EML, &location, commit)
 		if !errors.Is(err, ErrRejected) {
 			return err
 		}
-		o.Reason = err.Error()
+		o.Subject = commit.occurrence.Subject
+		o.From = commit.occurrence.From
+		o.Date = commit.occurrence.Date
+		o.Reason = strings.TrimPrefix(err.Error(), ErrRejected.Error()+": ")
 	}
+	fillRejectedSummary(&o, m.headerSnippet, m.Separator)
 	return s.mutate(ctx, func() error { return s.Store.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, nil) })
+}
+
+func scannerRejectionReason(code string) string {
+	switch code {
+	case "empty_message":
+		return "message is empty"
+	case "message_too_large":
+		return "message exceeds the 128 MiB size limit"
+	default:
+		return code
+	}
 }
 
 func (s *Service) resumeCheckpoint(ctx context.Context, j productionstore.MailboxJob, c productionstore.MailboxContainer, entries []Entry) (productionstore.MailboxLocation, error) {

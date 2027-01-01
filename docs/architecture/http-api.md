@@ -81,7 +81,7 @@ authenticated vault principal, never from a supplied owner field.
 | `POST /containers/{id}/preview` | Supply `dialect`. Inspect up to three messages, reading at most 16 MiB of expanded message data, and 100 entry descriptors, with total `entry_count` and `has_more`. |
 | `POST /jobs` | Supply `id`, `container_id`, `container_sha256` and `settings.destination_id`. Dialect defaults to `mboxrd`; recipe and label-to-tag mappings are optional. The response includes normalized settings and the parser/MIME recipe identity. |
 | `GET /jobs` · `GET /jobs/{id}` | Inspect durable work. Lists return newest first and use `after` job ID and `limit` (maximum 100). |
-| `GET /jobs/{id}/occurrences` | Read up to 100 receipts after the `after` ordinal. |
+| `GET /jobs/{id}/occurrences` | Read up to 100 receipts after the `after` ordinal, optionally filtered by `outcome` (`imported`, `rejected`, `pending`, or `canceled`). Rejected receipts include best-effort `subject`, `from`, and `date` fields alongside `reason`. |
 | `GET /jobs/{id}/events` | NDJSON `progress`, `result` or `error` events. Disconnecting does not cancel the job. |
 | `POST /jobs/{id}/cancel` · `POST /jobs/{id}/resume` | Cancel, or supply the exact prior `request` and boolean `continuation` to resume/continue. |
 | `POST /archives` | Register `id` and `description` for an application-independent source archive. |

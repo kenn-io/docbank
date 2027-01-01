@@ -18,6 +18,11 @@ import (
 	"unicode/utf8"
 )
 
+type invalidInputError string
+
+func (e invalidInputError) Error() string { return string(e) }
+func (invalidInputError) Unwrap() error   { return productionstore.ErrMailboxInvalid }
+
 type ArchiveLimits struct {
 	EntryBytes, ExpandedBytes int64
 	Entries                   int
@@ -63,7 +68,7 @@ func (r archiveCommentReader) ReadAt(p []byte, off int64) (int, error) {
 
 // preflightDirectory bounds central-directory work before archive/zip allocates
 // its File slice. ZIP64 is supported within the same explicit resource bounds.
-func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bool) (io.ReaderAt, error) {
+func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) (io.ReaderAt, error) {
 	if size < 22 || size > productionstore.MailboxContainerBytes || maxEntries < 1 {
 		return nil, productionstore.ErrMailboxInvalid
 	}
@@ -120,7 +125,7 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bo
 		length = binary.LittleEndian.Uint64(record[40:])
 		offset = binary.LittleEndian.Uint64(record[48:])
 	}
-	if (!allowEmpty && count == 0) || count > uint64(maxEntries) || length > maxDirectoryBytes || offset > uint64(size) || length > uint64(size)-offset {
+	if count > uint64(maxEntries) || length > maxDirectoryBytes || offset > uint64(size) || length > uint64(size)-offset {
 		return nil, productionstore.ErrMailboxLimit
 	}
 	// archive/zip first tries the declared offset when it contains a valid
@@ -203,7 +208,7 @@ func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader,
 	if limits.Entries > 1000 || limits.EntryBytes <= 0 || limits.EntryBytes > 50<<30 || limits.ExpandedBytes <= 0 || limits.ExpandedBytes > 200<<30 {
 		return nil, nil, productionstore.ErrMailboxInvalid
 	}
-	r, err := preflightDirectory(r, size, limits.Entries, false)
+	r, err := preflightDirectory(r, size, limits.Entries)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -214,6 +219,7 @@ func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader,
 	names := map[string]bool{}
 	entries := []Entry{}
 	var total int64
+	var hasEML, hasZIP, hasOther bool
 	// Preview inspects only bounded directory metadata and sampled messages.
 	for i, f := range archive.File {
 		name := strings.ReplaceAll(f.Name, "\\", "/")
@@ -230,13 +236,33 @@ func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader,
 		}
 		size := int64(f.UncompressedSize64) //nolint:gosec // Bounded by EntryBytes above.
 		total += size
-		if !f.FileInfo().IsDir() && strings.EqualFold(path.Ext(f.Name), ".mbox") {
+		if !f.FileInfo().IsDir() {
 			metadata := strings.HasPrefix(path.Base(clean), "._") || slices.Contains(strings.Split(clean, "/"), "__MACOSX")
-			entries = append(entries, Entry{Index: i, Name: name, Size: size, File: f, metadata: metadata})
+			ext := strings.ToLower(path.Ext(f.Name))
+			switch {
+			case ext == ".mbox":
+				entries = append(entries, Entry{Index: i, Name: name, Size: size, File: f, metadata: metadata})
+			case metadata:
+			case ext == ".eml":
+				hasEML = true
+			case ext == ".zip":
+				hasZIP = true
+			default:
+				hasOther = true
+			}
 		}
 	}
 	if len(mailboxes(entries)) == 0 {
-		return nil, nil, productionstore.ErrMailboxInvalid
+		switch {
+		case hasEML:
+			return nil, nil, invalidInputError("ZIP archive has no .mbox files (found .eml files; extract them and import with docbank document add or upload them as files)")
+		case hasZIP:
+			return nil, nil, invalidInputError("ZIP archive has no .mbox files (nested .zip archives are not unpacked; extract the inner archive first)")
+		case hasOther:
+			return nil, nil, invalidInputError("ZIP archive has no .mbox files (rename mailbox files inside the archive to end in .mbox, or import an .mbox file directly)")
+		default:
+			return nil, nil, invalidInputError("ZIP archive has no .mbox files")
+		}
 	}
 	return archive, entries, nil
 }
