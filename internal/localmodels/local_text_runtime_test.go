@@ -278,6 +278,16 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 			require.NoError(t, err)
 			defer service.Stop()
+			if tc.provider == "configured" && tc.endpoint != "" {
+				t.Run("turn_on_without_local_model_directory", func(t *testing.T) {
+					t.Setenv("HOME", "")
+					t.Setenv("USERPROFILE", "")
+					setup := &processing.LocalTextSetup{Service: service}
+					status, err := TextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{Off: true}, true, true, false, phaseNone)
+					require.NoError(t, err)
+					require.True(t, status.RestartRequired)
+				})
+			}
 			if tc.inherited {
 				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}
 				service.SetBuilding(true)

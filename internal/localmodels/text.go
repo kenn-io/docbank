@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -799,6 +800,10 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 		return status, nil
 	}
 	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+	if status.RestartRequired {
+		// A built-in download estimate mustn't block a configured server restart.
+		return status, nil
+	}
 	return status, err
 }
 
@@ -812,7 +817,7 @@ func TextDownloadBytes(ctx context.Context, models ...string) (int64, error) {
 		}
 		files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
 		if err != nil {
-			return 0, fmt.Errorf("inspect local embeddings: %w", err)
+			return 0, fmt.Errorf("inspect local embeddings: %w", modelruntime.BuiltInModelError(runtime.GOOS, runtime.GOARCH, err))
 		}
 		total += files.DownloadBytes
 	}

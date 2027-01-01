@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/secretref"
 )
 
@@ -481,6 +483,17 @@ func classifyVoyageEmbeddingError(err error) (processing.EmbeddingProviderFailur
 	return processing.EmbeddingProviderPermanent, 0
 }
 
+// BuiltInModelError translates only the missing server bundle error.
+func BuiltInModelError(goos, goarch string, err error) error {
+	if err != nil && goos == "darwin" && goarch == "amd64" {
+		// Kit returns a fresh error for each lookup, so errors.Is can't match it.
+		if _, missing := embedassets.PinnedBundle(goos, goarch); missing != nil && strings.Contains(err.Error(), missing.Error()) {
+			return processing.ErrBuiltInModelUnsupported
+		}
+	}
+	return err
+}
+
 func LocalEmbeddingOrigin(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 	return LocalEmbeddingOriginWithRuntime(ctx, model, confirm, embedlocal.Endpoint, embedlocal.Install)
 }
@@ -505,7 +518,7 @@ func LocalEmbeddingOriginWithRuntime(ctx context.Context, model string, confirm 
 	// A nil Confirm allows installed-file reuse without approving a download.
 	installation, err := install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: confirm})
 	if err != nil {
-		return "", fmt.Errorf("reuse local embeddings installation: %w", err)
+		return "", fmt.Errorf("reuse local embeddings installation: %w", BuiltInModelError(runtime.GOOS, runtime.GOARCH, err))
 	}
 	if restart != nil {
 		return "", restart

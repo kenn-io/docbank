@@ -329,8 +329,9 @@ the request must come directly from a loopback address; others get `403`
 check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
 server may require a different key, or may not allow requests from the daemon
 host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
-Setup returns the same code, with the cause, when the built-in model can't be
-downloaded or started.
+Setup returns the same code, with the cause, when the built-in model can't be downloaded or started.
+If the computer can't run the built-in model, preview and setup return this code for both search by meaning and face suggestions.
+The search by meaning status endpoint also returns it.
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
