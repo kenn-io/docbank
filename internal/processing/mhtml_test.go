@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/mhtml"
 )
 
@@ -19,6 +20,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 	}{
 		{"binary.mhtml", "application/x-mimearchive", false},
 		{"page.mhtml", "multipart/related", false},
+		{"mail.eml", "multipart/related; type=\"text/html\"", false},
 		{"saved.mht", "multipart/related; type=\"text/html\"", true},
 		{"export.doc", "application/msword", true},
 		{"withheld.doc", "application/msword", false},
@@ -52,6 +54,10 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			node := storeFile(t, fixture.catalog, fixture.blobs, tc.name, data, tc.mediaType)
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "web"}
 			plan := mustPlan(t, service, selector)
+			if tc.name == "mail.eml" {
+				require.Equal(t, string(media.CapabilityReasonMalformed), plan.RenditionIneligibleReason)
+				return
+			}
 			require.Empty(t, plan.RenditionIneligibleReason)
 			require.Equal(t, "local_process", plan.Flow[0].TrustBoundary)
 			_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})

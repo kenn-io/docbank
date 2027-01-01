@@ -3049,6 +3049,10 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 		return media.CapabilityRecord{Reason: media.CapabilityReasonEmptySource}, nil
 	case version.Size > admittedSourceBytes(policy, profile):
 		return media.CapabilityRecord{Reason: media.CapabilityReasonSourceBytes}, nil
+	case policy.DeclaredMediaType == "multipart/related" && node.Name != "" && !media.IsMHTMLFilename(node.Name):
+		// Check the original name at admission. The worker receives an empty
+		// name when disclosure is off and reinspects the sealed media type.
+		return media.CapabilityRecord{Reason: media.CapabilityReasonMalformed}, nil
 	}
 	reader, size, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 	if err != nil {
@@ -3138,13 +3142,10 @@ func renditionInspectionPolicy(
 	// Select the archive inspector before withholding the source name. It must
 	// prove the MIME tree from bytes, and seal the type and name the worker
 	// will use. Plaintext profiles keep inspecting the original stored type.
-	switch strings.ToLower(filepath.Ext(node.Name)) {
-	case ".mhtml", ".mht", ".doc":
-		if profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
-			MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
-		}) {
-			version.MimeType = "multipart/related"
-		}
+	if media.IsMHTMLFilename(node.Name) && profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+		MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
+	}) {
+		version.MimeType = "multipart/related"
 	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
 	return inspectionPolicy(filename, version, profile)

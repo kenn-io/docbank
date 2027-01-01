@@ -208,7 +208,7 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	switch {
 	case baseType == mhtmlparse.MediaType:
 		record = inspectMHTML(ctx, data, policy)
-		if record.Eligible && !filenameAllowsFormat(ext, record.Format) {
+		if record.Eligible && !IsMHTMLFilename(policy.Filename) {
 			record.Eligible, record.Reason = false, CapabilityReasonMalformed
 		}
 	case isTextFamily(ext, baseType):
@@ -2457,10 +2457,19 @@ func requiresDocumentFormatDetection(family string) bool {
 	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook"}, family)
 }
 
+// IsMHTMLFilename reports whether a saved page can be read under this name.
+func IsMHTMLFilename(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case extensionMHTML, ".mht", ".doc":
+		return true
+	}
+	return false
+}
+
 func filenameAllowsFormat(extension, format string) bool {
 	allowed := map[string][]string{
 		"pdf": {".pdf"}, "docx": {".docx"}, "odt": {".odt"}, "pptx": {".pptx"}, "odp": {".odp"}, "xlsx": {".xlsx"}, "ods": {".ods"},
-		"mhtml": {extensionMHTML, ".mht", ".doc"}, "epub": {extensionEPUB}, "csv": {".csv"}, "txt": {".txt"},
+		"epub": {extensionEPUB}, "csv": {".csv"}, "txt": {".txt"},
 		"markdown": {".md", ".markdown"}, "rst": {".rst"}, "latex": {".tex", ".latex"},
 		"json": {".json"}, "jsonl": {".jsonl", ".ndjson"}, "xml": {".xml"},
 		"yaml": {".yaml", ".yml"}, "go": {".go"}, "python": {".py"},
