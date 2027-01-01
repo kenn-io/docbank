@@ -1,6 +1,7 @@
 package mailbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -186,7 +187,7 @@ func (s *Service) runJob(ctx context.Context, j productionstore.MailboxJob, segm
 func (s *Service) importOccurrence(ctx context.Context, j productionstore.MailboxJob, entry Entry, m *Message, ordinal int64, settings string) (retErr error) {
 	defer func() { retErr = errors.Join(retErr, m.Close()) }()
 	location := productionstore.MailboxLocation{ContainerID: j.ContainerID, Entry: entry.Name, EntryIndex: entry.Index, EntrySHA256: entry.SHA256, Sequence: m.Sequence, Start: m.Start, End: m.End, Separator: m.Separator, RawSHA256: m.RawSHA256, EMLSHA256: m.EMLSHA256, EMLSize: m.EMLSize, Labels: []string{}}
-	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: ordinal, Location: location, Outcome: "rejected", Reason: m.Rejection}
+	o := productionstore.MailboxOccurrence{JobID: j.ID, Ordinal: ordinal, Location: location, Outcome: "rejected", Reason: cmp.Or(m.Rejection, m.Note)}
 	if err := s.mutate(ctx, func() error { return s.Store.StartMailboxOccurrence(ctx, j.ID, j.Claim, o) }); err != nil {
 		return err
 	}
