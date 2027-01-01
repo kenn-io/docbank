@@ -126,6 +126,7 @@ function string(value: unknown, field: string): string {
 }
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
+const builtInTextTypes = new Set<string | null>(["application/pdf", "message/rfc822"]);
 
 // A saved result that recorded no rendition may get supplied recording text or built-in text.
 function pinnedObservation(
@@ -228,7 +229,7 @@ export async function resolveRenditionText(
   // Built-in text in place of a saved result's reader always has its own fingerprint.
   const substituted =
     !profileName &&
-    (parseMediaType(source.mimeType) === "application/pdf" || name === "docbank-web-page-text") &&
+    (builtInTextTypes.has(parseMediaType(source.mimeType)) || name === "docbank-web-page-text") &&
     configuration === "configured" &&
     fingerprint !== observed?.profileFingerprint;
   const suppliedBy =

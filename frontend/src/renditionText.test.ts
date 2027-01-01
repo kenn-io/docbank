@@ -100,7 +100,7 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
-it("accepts built-in PDF and web page text for a saved result that recorded no rendition", async () => {
+it("accepts built-in PDF, email, and web page text for a saved result that recorded no rendition", async () => {
   const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
   const reply = receipt({
     source: { ...(receipt().source as object), media_type: pdf.mimeType },
@@ -120,6 +120,17 @@ it("accepts built-in PDF and web page text for a saved result that recorded no r
   await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
     "profile does not match",
   );
+  const mail = { ...source, mimeType: "message/rfc822; charset=utf-8" };
+  reply.source = { ...(receipt().source as object), media_type: mail.mimeType };
+  reply.profile = {
+    name: "email-body-v1",
+    configuration: "configured",
+    fingerprint: "9".repeat(64),
+  };
+  await expect(
+    resolveRenditionText("session", mail, 9, "", unrecorded, signal),
+  ).resolves.toMatchObject({ profile: { fingerprint: "9".repeat(64) } });
+  reply.source = { ...(receipt().source as object), media_type: pdf.mimeType };
   // Only an answer from a reader can stand in for the saved one.
   reply.profile = {
     name: "notes-pdf-pages",

@@ -214,42 +214,42 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 
 // Prefer the decoded page over a default reader's raw source. A named reader
 // or a saved attachment or build keeps its own reading.
-func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+func fallbackTextSelection(ctx context.Context, d Deps, request renditionTextRequest, mediaType string, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
 	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
 		return request, selection, nil
 	}
-	active := func(fingerprint string) (bool, error) {
-		if fingerprint == "" {
-			return false, nil
-		}
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-		if errors.Is(err, corestore.ErrNotFound) {
-			return false, nil
-		}
-		return err == nil, FromStoreError(err)
+	var candidates []collectionProfileSelection
+	add := func(name string) {
+		candidates = append(candidates, selection.configured(name, processingProfileFingerprint(d, name)))
 	}
 	if request.Profile == "" {
-		fingerprint := processingProfileFingerprint(d, processing.WebPageTextProfileName)
-		if ok, err := active(fingerprint); err != nil {
-			return request, selection, err
-		} else if ok {
-			request.Observed = nil
-			return request, selection.configured(processing.WebPageTextProfileName, fingerprint), nil
+		add(processing.WebPageTextProfileName)
+		if photostore.EmailMIME(mediaType) {
+			fingerprint, err := processing.EmailBodyProfileFingerprint()
+			if err != nil {
+				return request, selection, FromStoreError(err)
+			}
+			candidates = append(candidates, selection.configured("email-body-v1", fingerprint))
 		}
 	}
 	if request.Observed == nil {
-		if ok, err := active(selection.Coverage.ProfileFingerprint); ok || err != nil {
-			return request, selection, err
-		}
+		candidates = append(candidates, selection)
 	}
-	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
-		fingerprint := processingProfileFingerprint(d, name)
-		if ok, err := active(fingerprint); err != nil {
-			return request, selection, err
-		} else if ok {
-			request.Observed = nil
-			return request, selection.configured(name, fingerprint), nil
+	add(processing.SuppliedMediaProfileName)
+	add(processing.SuppliedCaptionProfileName)
+	for _, candidate := range candidates {
+		if candidate.Coverage.ProfileFingerprint == "" {
+			continue
 		}
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, candidate.Coverage.ProfileFingerprint)
+		if errors.Is(err, corestore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return request, selection, FromStoreError(err)
+		}
+		request.Observed = nil
+		return request, candidate, nil
 	}
 	return request, selection, nil
 }
@@ -301,7 +301,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		} else if d.Processing != nil {
 			request, selection, scanned, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
 			if err == nil {
-				request, selection, err = fallbackTextSelection(ctx, d, request, selection)
+				request, selection, err = fallbackTextSelection(ctx, d, request, sourceView.Version.MimeType, selection)
 			}
 			if err != nil {
 				return renditionTextReceipt{}, err

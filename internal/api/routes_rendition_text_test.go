@@ -835,26 +835,39 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 		runner := &processing.PDFTextRunner{Service: service, Profile: name}
 		require.NoError(t, runner.Initialize(t.Context()))
 	})
-	node := createStoredFile(t, s, s.RootID(), "saved.mht", "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<html><body>watermelon</body></html>\r\n--b--\r\n", "text/plain")
+	const page = "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<html><body>watermelon</body></html>\r\n--b--\r\n"
+	node := createStoredFile(t, s, s.RootID(), "saved.mht", page, "text/plain")
 	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
 	publishRenditionTextSourceFixture(t, s, cfg, node, "MIME-Version: 1.0")
-	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
-		if observed != nil {
-			request["observed"] = observed
+	// Mail headers route a Confluence export to the email reader instead.
+	mail := createStoredFile(t, s, s.RootID(), "export.doc", "Subject: Exported From Confluence\r\n"+page, "message/rfc822")
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/versions/"+mail.CurrentVersionID+"/email", nil, struct{}{})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	fingerprint, err := processing.EmailBodyProfileFingerprint()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		node corestore.Node
+		want string
+	}{{node, `"name":"docbank-web-page-text"`}, {mail, fingerprint}} {
+		node := tc.node
+		request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+		for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
+			if observed != nil {
+				request["observed"] = observed
+			}
+			resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			require.Contains(t, body, tc.want)
+			require.Contains(t, body, `"state":"ready"`)
 		}
+		delete(request, "observed")
+		request["profile"] = "archive"
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		require.Contains(t, body, `"name":"docbank-web-page-text"`)
-		require.Contains(t, body, `"state":"ready"`)
+		require.Contains(t, body, `"name":"archive"`)
 	}
-	delete(request, "observed")
-	request["profile"] = "archive"
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.Contains(t, body, `"name":"archive"`)
 }

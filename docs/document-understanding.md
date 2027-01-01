@@ -158,8 +158,8 @@ takes longer, so a waiting redaction job can acquire it.
 
 The daemon reads new and existing `.mhtml`, `.mht`, and `.doc` files that contain
 a `multipart/related` web archive, including Confluence **Export to Word** files.
-The email reader handles files stored as `message/rfc822`. Read them on the
-**Email** tab. For other files, the built-in `docbank-web-page-text` profile
+The email reader handles files stored as `message/rfc822`. The **Text** tab shows
+the body published by that reader. For other files, the built-in `docbank-web-page-text` profile
 accepts archives up to 100 MiB and leaves the original file and type unchanged.
 
 The daemon skips damaged archives and binary Word documents until it restarts.
