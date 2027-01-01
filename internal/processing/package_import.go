@@ -160,9 +160,6 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 				return releaseErr
 			})
 			if releaseErr != nil && !errors.Is(releaseErr, querystore.ErrPackageConflict) {
-				if failureCode != "" && mediaDiskFull(releaseErr) {
-					failureCode = productionstore.PackageImportStorageFull
-				}
 				w.cfg.Catalog.RememberPackageImportFailure(job, failureCode)
 				err = errors.Join(err, releaseErr)
 			}

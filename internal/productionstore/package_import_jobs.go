@@ -236,7 +236,7 @@ type unsavedImportFailure struct {
 // RememberPackageImportFailure keeps status useful when the vault cannot
 // commit even the update that claims or releases an attempt.
 func (s *Productions) RememberPackageImportFailure(job PackageImportJob, code string) {
-	if code != "" && validPackageImportFailureCode(PackageJobQueued, code) {
+	if code != "" {
 		s.unsavedImportFailures.Store(job.ID, unsavedImportFailure{job.Epoch, code})
 	}
 }
@@ -246,7 +246,7 @@ func (s *Productions) PackageImportJob(ctx context.Context, owner, operationID s
 		return PackageImportJob{}, querystore.ErrPackageConflict
 	}
 	job, err := packageImportJobByOperationTx(ctx, s.DB, owner, operationID, s.PostgresSchema != "")
-	if err != nil || job.FailureCode != "" || job.State != PackageJobRunning && job.State != PackageJobQueued {
+	if err != nil || job.FailureCode != "" {
 		return job, err
 	}
 	if value, ok := s.unsavedImportFailures.Load(job.ID); ok {

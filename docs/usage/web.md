@@ -770,8 +770,7 @@ Uppercase and lowercase both work:
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
 imported, gap, and total counts along with the operation ID. If an attempt
-fails, the drawer shows a reason while the import waits to retry. The import
-may still say **running** if Docbank couldn't save the update. If disk space
+fails, the drawer shows a reason while the import waits to retry. If disk space
 runs out, free space on the vault drive and the drive holding the system
 temporary folder, where Docbank unpacks the ZIP. Docbank retries automatically.
 
