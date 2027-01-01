@@ -50,17 +50,45 @@ func TestSupervisedInspectReportsWhatStampingWouldRefuse(t *testing.T) {
 	ConfigureWorker(executable)
 	t.Cleanup(func() { ConfigureWorker("") })
 
-	pages, err := InspectSupervised(t.Context(), bytes.NewReader(syntheticNumberedPDF(t)))
+	source := syntheticNumberedPDF(t)
+	pages, err := InspectSupervised(t.Context(), bytes.NewReader(source), int64(len(source)))
 	require.NoError(t, err)
 	assert.Equal(t, 8, pages)
 
-	_, err = InspectSupervised(t.Context(), bytes.NewReader(syntheticAnnotated(t)))
+	source = syntheticAnnotated(t)
+	_, err = InspectSupervised(t.Context(), bytes.NewReader(source), int64(len(source)))
 	require.ErrorIs(t, err, ErrStampEngineFailure)
 	require.ErrorContains(t, err, "flatten annotations before stamping")
 	var refusal *SourceRefusalError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, "annotations", refusal.Reason)
 	require.Equal(t, 1, refusal.Page)
+}
+
+type countedPDFSource struct {
+	data  *bytes.Reader
+	reads int
+}
+
+func (s *countedPDFSource) Read(p []byte) (int, error) {
+	s.reads++
+	return s.data.Read(p) //nolint:wrapcheck // Preserve io.EOF for the worker input copy.
+}
+
+func TestSupervisedInspectStreamsLargeChunks(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	ConfigureWorker(executable)
+	t.Cleanup(func() { ConfigureWorker("") })
+
+	// Pad before startxref without moving any object or the xref table.
+	padded := append(bytes.Repeat([]byte("% padding line!\n"), 1<<17), "startxref"...)
+	data := bytes.Replace(syntheticNumberedPDF(t), []byte("startxref"), padded, 1)
+	source := &countedPDFSource{data: bytes.NewReader(data)}
+	pages, err := InspectSupervised(t.Context(), source, int64(len(data)))
+	require.NoError(t, err)
+	require.Equal(t, 8, pages)
+	require.LessOrEqual(t, source.reads, 3)
 }
 
 func TestRunWorkerRejectsMalformedFraming(t *testing.T) {

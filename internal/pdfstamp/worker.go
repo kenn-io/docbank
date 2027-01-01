@@ -56,7 +56,7 @@ func StampSelectedSupervised(ctx context.Context, source io.ReadSeeker, labels [
 	if err != nil {
 		return SelectedResult{}, err
 	}
-	pageCount, result, err := runWorker(ctx, workerRequest{Operation: "stamp_selected", Labels: labels, Recipe: recipe, Sources: 1}, [][]byte{data})
+	pageCount, result, err := runWorker(ctx, workerRequest{Operation: "stamp_selected", Labels: labels, Recipe: recipe, Sources: 1}, bufferedSource(data))
 	if err != nil {
 		return SelectedResult{}, err
 	}
@@ -79,7 +79,7 @@ func SelectPagesSupervised(ctx context.Context, source io.ReadSeeker, pages []in
 	if err != nil {
 		return SelectedResult{}, err
 	}
-	pageCount, result, err := runWorker(ctx, workerRequest{Operation: "select", Pages: pages, Sources: 1}, [][]byte{data})
+	pageCount, result, err := runWorker(ctx, workerRequest{Operation: "select", Pages: pages, Sources: 1}, bufferedSource(data))
 	if err != nil {
 		return SelectedResult{}, err
 	}
@@ -98,7 +98,11 @@ func CombineStampedSupervised(ctx context.Context, groups [][]byte, labels []Pag
 	if configuredWorker() == "" {
 		return CombineStamped(ctx, groups, labels, output)
 	}
-	pageCount, result, err := runWorker(ctx, workerRequest{Operation: "combine", Labels: labels, Sources: len(groups)}, groups)
+	sources := make([]workerSource, len(groups))
+	for i, group := range groups {
+		sources[i] = bufferedSource(group)
+	}
+	pageCount, result, err := runWorker(ctx, workerRequest{Operation: "combine", Labels: labels, Sources: len(groups)}, sources...)
 	if err != nil {
 		return Result{}, err
 	}
@@ -111,17 +115,27 @@ func CombineStampedSupervised(ctx context.Context, groups [][]byte, labels []Pag
 
 // InspectSupervised runs the stamper's source checks without stamping and
 // returns the page count. Callers use it before reserving Bates numbers, so a
-// source the stamper would refuse never consumes a range.
-func InspectSupervised(ctx context.Context, source io.ReadSeeker) (int, error) {
+// source the stamper would refuse never consumes a range. The caller must
+// validate that size is between 1 and MaxOutputBytes before calling.
+func InspectSupervised(ctx context.Context, source io.Reader, size int64) (int, error) {
 	if configuredWorker() == "" {
-		return Inspect(ctx, source)
+		data := make([]byte, size)
+		if _, err := io.ReadFull(source, data); err != nil {
+			return 0, stampFailure("read worker source", err)
+		}
+		return Inspect(ctx, bytes.NewReader(data))
 	}
-	data, err := readWorkerSource(source)
-	if err != nil {
-		return 0, err
-	}
-	pageCount, _, err := runWorker(ctx, workerRequest{Operation: "inspect", Sources: 1}, [][]byte{data})
+	pageCount, _, err := runWorker(ctx, workerRequest{Operation: "inspect", Sources: 1}, workerSource{source, size})
 	return pageCount, err
+}
+
+type workerSource struct {
+	reader io.Reader
+	size   int64
+}
+
+func bufferedSource(data []byte) workerSource {
+	return workerSource{bytes.NewReader(data), int64(len(data))}
 }
 
 func readWorkerSource(source io.ReadSeeker) ([]byte, error) {
@@ -138,8 +152,16 @@ func readWorkerSource(source io.ReadSeeker) ([]byte, error) {
 	return data, nil
 }
 
+type workerInput struct{ io.Reader }
+
+func (input workerInput) WriteTo(dst io.Writer) (int64, error) {
+	// The default 32 KiB writes slow down Windows pipes. Hide both copy
+	// fast paths so neither the multi-reader nor the pipe picks the buffer.
+	return io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{input.Reader}, make([]byte, 1<<20))
+}
+
 // runWorker returns the page count the worker verified and the PDF bytes it wrote.
-func runWorker(ctx context.Context, request workerRequest, sources [][]byte) (int, []byte, error) {
+func runWorker(ctx context.Context, request workerRequest, sources ...workerSource) (int, []byte, error) {
 	executable := configuredWorker()
 	encoded, err := json.Marshal(request)
 	if err != nil {
@@ -153,22 +175,20 @@ func runWorker(ctx context.Context, request workerRequest, sources [][]byte) (in
 		return 0, nil, stampFailure("encode worker request",
 			fmt.Errorf("request declares %d sources but %d were supplied", request.Sources, len(sources)))
 	}
-	var input bytes.Buffer
-	_ = binary.Write(&input, binary.BigEndian, uint64(len(encoded)))
-	_, _ = input.Write(encoded)
+	input := []io.Reader{bytes.NewReader(binary.BigEndian.AppendUint64(nil, uint64(len(encoded)))), bytes.NewReader(encoded)}
 	var total int64
 	for _, source := range sources {
-		total += int64(len(source))
-		if len(source) == 0 || total > MaxOutputBytes {
+		if source.size < 1 || source.size > MaxOutputBytes-total {
 			return 0, nil, stampFailure("encode worker source",
 				fmt.Errorf("sources must be non-empty and total at most %d bytes", MaxOutputBytes))
 		}
-		_ = binary.Write(&input, binary.BigEndian, uint64(len(source)))
-		_, _ = input.Write(source)
+		total += source.size
+		header := binary.BigEndian.AppendUint64(nil, uint64(source.size))
+		input = append(input, bytes.NewReader(header), io.LimitReader(source.reader, source.size))
 	}
 	command := exec.CommandContext(ctx, executable, "internal-pdfstamp-worker") //nolint:gosec // executable is the running Docbank binary.
 	consolewindow.Hide(command)
-	command.Stdin = &input
+	command.Stdin = workerInput{io.MultiReader(input...)}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &limitedStampWriter{Writer: &stdout, Remaining: MaxOutputBytes + 8}
 	command.Stderr = &limitedStampWriter{Writer: &stderr, Remaining: 64 << 10}
