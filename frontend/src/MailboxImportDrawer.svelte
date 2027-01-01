@@ -540,6 +540,17 @@
             </div>
             {#if rejectedError}
               <p role="alert" class="tool-error">{rejectedError}</p>
+              {#if !rejectedHasMore}
+                <div class="tool-actions tool-actions--start">
+                  <Button
+                    size="sm"
+                    disabled={rejectedLoading}
+                    onclick={() => job && void loadRejected(job.id, rejected.length > 0)}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              {/if}
             {/if}
             {#if rejected.length > 0}
               <ul class="tool-list">

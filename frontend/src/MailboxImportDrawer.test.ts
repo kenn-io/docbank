@@ -509,11 +509,23 @@ it("clears previous rejected messages when switching to another import whose fet
       labels: [],
     },
   }));
+  let failJobB = true;
   vi.spyOn(api, "sessionJSON").mockImplementation(async (path) => {
     if (path.endsWith("/containers")) return [];
     if (path.includes("/jobs?")) return [jobA, jobB];
     if (path.includes("/jobs/job-a/occurrences")) return pageA;
-    if (path.includes("/jobs/job-b/occurrences")) throw new Error("Occurrences unavailable");
+    if (path.includes("/jobs/job-b/occurrences")) {
+      if (failJobB) throw new Error("Occurrences unavailable");
+      return [
+        {
+          ...pageA[0]!,
+          job_id: "job-b",
+          ordinal: 1,
+          subject: "Job B rejected message",
+          reason: "message has too many MIME parts",
+        },
+      ];
+    }
     return [];
   });
   render(MailboxImportDrawer, props);
@@ -525,6 +537,12 @@ it("clears previous rejected messages when switching to another import whose fet
   expect(await screen.findByText("Occurrences unavailable")).toBeTruthy();
   expect(screen.queryByText("Job A message 1")).toBeNull();
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+
+  failJobB = false;
+  await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Job B rejected message")).toBeTruthy();
+  expect(screen.queryByText("Occurrences unavailable")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 it("preserves expanded rejection pages when a running import reports more rejections", async () => {
@@ -583,4 +601,69 @@ it("preserves expanded rejection pages when a running import reports more reject
   await fireEvent.click(screen.getByRole("button", { name: "Show more" }));
   await vi.advanceTimersByTimeAsync(0);
   expect(screen.getByText("Rejected #22")).toBeTruthy();
+});
+
+it("retries a failed automatic rejection append without discarding loaded rows", async () => {
+  vi.useFakeTimers();
+  let rejectedTotal = 1;
+  let failAppend = true;
+  const calls: string[] = [];
+  const makeRow = (ordinal: number) => ({
+    job_id: "job",
+    ordinal,
+    outcome: "rejected",
+    reason: "message is empty",
+    subject: `Rejected #${ordinal}`,
+    from: "sender@example.test",
+    date: "Sat, 12 Sep 2026 10:00:00 +0000",
+    location: {
+      container_id: "source",
+      entry: "source.mbox",
+      entry_index: 0,
+      entry_sha256: "a".repeat(64),
+      sequence: ordinal,
+      start: 0,
+      end: 10,
+      separator: "From sender@example.test Sat Sep 12 10:00:00 2026\n",
+      raw_sha256: "a".repeat(64),
+      eml_sha256: "b".repeat(64),
+      eml_size: 10,
+      labels: [],
+    },
+  });
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) => {
+    calls.push(path);
+    if (path.endsWith("/containers")) return [];
+    if (path.includes("/jobs?"))
+      return [{ ...job, state: "running", scanned_tail: false, rejected: rejectedTotal }];
+    if (path.includes("/occurrences?")) {
+      if (path.includes("after=1")) {
+        if (failAppend) throw new Error("Append failed");
+        return [makeRow(2)];
+      }
+      return [makeRow(1)];
+    }
+    return [];
+  });
+  render(MailboxImportDrawer, props);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("Rejected #1")).toBeTruthy();
+
+  rejectedTotal = 2;
+  await vi.advanceTimersByTimeAsync(1000);
+  await tick();
+  expect(screen.getByText("Append failed")).toBeTruthy();
+  expect(screen.getByText("Rejected #1")).toBeTruthy();
+
+  failAppend = false;
+  await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("Rejected #1")).toBeTruthy();
+  expect(screen.getByText("Rejected #2")).toBeTruthy();
+  expect(screen.queryByText("Append failed")).toBeNull();
+  expect(
+    calls.filter(
+      (p) => p === "/api/v1/mailbox/jobs/job/occurrences?outcome=rejected&limit=20&after=1",
+    ),
+  ).toHaveLength(2);
 });

@@ -140,7 +140,7 @@ ranges, retry behavior, and evidence compatibility.
 ```text
 docbank email mailbox import <mbox-or-zip> [--dest /] [--dialect mboxrd|mboxo] [--id ID] [--job-id ID] [--preview] [--label-tag LABEL=TAG-ID]
 docbank email mailbox status|watch|cancel|resume|continue <job-id>
-docbank email mailbox receipts <job-id> [--after ORDINAL] [--limit 100] [--outcome imported|rejected|pending|canceled]
+docbank email mailbox receipts <job-id> [--after ORDINAL] [--limit 100]
 docbank email mailbox register <archive-id> <description>
 docbank email mailbox transfer <message.eml> --archive ID --reference REF [--dest /] [--settings ID] [--if-rev REV]
 ```
@@ -150,15 +150,22 @@ goes to stderr. Output is JSON. `watch` prints newline-delimited job snapshots
 until the job reaches a terminal state. Canceling `watch` closes the observer
 without stopping the job; to stop the import itself, run `cancel`. `import`
 and `transfer` create missing `--dest` folders. Pass `--preview` to retain a
-verified source without creating folders or importing messages. Receipt
-pages contain at most 100 occurrences, and you can pass the final ordinal as
-`--after` to read the next page or `--outcome rejected` to list only rejected
-messages with their subject, sender, date, and reason.
+verified source without creating folders or importing messages. Receipt pages contain at most 100 occurrences, and you can pass the final
+ordinal as `--after` to read the next page.
 
 `--id` identifies the source upload and, by default, the import job. Repeat the
 same ID to retry without resending verified chunks. To import the same sealed
 source with different settings or a different destination, pass a distinct
 `--job-id`.
+
+Not in the latest release yet
+
+```text
+docbank email mailbox receipts <job-id> [--after ORDINAL] [--limit 100] [--outcome imported|rejected|pending|canceled]
+```
+
+Pass `--outcome rejected` to list only rejected messages with their subject,
+sender, date, and reason.
 
 Not in the latest release yet
 
