@@ -80,7 +80,7 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 	t.Parallel()
 	record, err := ComputeFormatCoverage(nil, SourceMetadataImplementationID)
 	require.NoError(t, err)
-	assert.Len(t, record.Formats, 53)
+	assert.Len(t, record.Formats, 54)
 	assert.Equal(t, SourceMetadataImplementationID, record.GeneratedBy.ExtractorID)
 
 	qualifiedDetect := map[string]bool{

@@ -30,6 +30,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/formatdetect"
+	"go.kenn.io/docbank/document/internal/mhtmlparse"
 )
 
 const (
@@ -208,6 +209,11 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	record := CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnsupported}
 	textFamily := isTextFamily(ext, baseType)
 	switch {
+	case baseType == mhtmlparse.MediaType:
+		record = inspectMHTML(ctx, data, policy)
+		if record.Eligible && !IsMHTMLFilename(policy.Filename) {
+			record.Eligible, record.Reason = false, CapabilityReasonMalformed
+		}
 	case textFamily:
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
@@ -228,7 +234,7 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 		record = CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnboundedFamily,
 			MediaFamily: "document", MediaType: baseType, Format: strings.TrimPrefix(ext, ".")}
 	}
-	if (record.Eligible || record.Reason == CapabilityReasonOfficeExternalReference) && requiresDocumentFormatDetection(record.MediaFamily) {
+	if (record.Eligible || record.Reason == CapabilityReasonOfficeExternalReference) && baseType != mhtmlparse.MediaType && requiresDocumentFormatDetection(record.MediaFamily) {
 		detected, detectErr := formatdetect.DetectFormat(
 			bytes.NewReader(data), int64(len(data)), baseType)
 		if detectErr != nil || !filenameAllowsFormat(ext, detected.ID) {
@@ -398,13 +404,55 @@ func validateInspectionPolicy(policy InspectionPolicy) error {
 			return errors.New("media: every finite inspection limit must be positive")
 		}
 	}
-	if policy.MaxNestingDepth != 1 {
+	if baseType != mhtmlparse.MediaType && policy.MaxNestingDepth != 1 {
 		return errors.New("media: the registered container inspector requires max nesting depth one")
 	}
 	if policy.MaxDurationMS < 0 || policy.MaxFrames < 0 || policy.MaxPixels < 0 || policy.MaxRecords < 0 {
 		return errors.New("media: optional inspection limits must not be negative")
 	}
 	return nil
+}
+
+// MHTMLMaxDepth bounds MIME nesting independently of other container formats.
+const MHTMLMaxDepth = mhtmlparse.MaxDepth
+
+func inspectMHTML(ctx context.Context, data []byte, policy InspectionPolicy) CapabilityRecord {
+	record := CapabilityRecord{MediaFamily: "text", MediaType: mhtmlparse.MediaType, Format: "mhtml"}
+	archive, err := mhtmlparse.Parse(ctx, data, mhtmlparse.Limits{
+		MaxDepth: policy.MaxNestingDepth, MaxPageBytes: min(policy.MaxEntryBytes, policy.MaxExpandedBytes),
+	})
+	record.Measurements = CapabilityMeasurements{
+		CompressedBytes: int64(len(data)), ExpandedBytes: archive.PageBytes,
+		Entries: archive.Parts, MaxEntryBytes: archive.PageBytes, NestingDepth: archive.Depth,
+	}
+	switch {
+	case errors.Is(err, mhtmlparse.ErrNotArchive):
+		record.Reason = CapabilityReasonUnsupported
+	case archive.Parts > policy.MaxEntries:
+		record.Reason = CapabilityReasonEntryCount
+	case errors.Is(err, mhtmlparse.ErrDepth):
+		record.Reason = CapabilityReasonNestedContainer
+	case errors.Is(err, mhtmlparse.ErrPageBytes):
+		record.Reason = CapabilityReasonEntryBytes
+	case err != nil:
+		record.Reason = CapabilityReasonMalformed
+	default:
+		text, err := document.RenditionMarkdownFromHTML(ctx, archive.HTML, archive.XHTML, int(min(policy.MaxCharacters, math.MaxInt)))
+		record.Measurements.Characters = int64(utf8.RuneCountInString(text))
+		record.Measurements.TextLines = int64(strings.Count(text, "\n"))
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			record.Measurements.TextLines++
+		}
+		switch {
+		case errors.Is(err, document.ErrRenditionXHTMLBudget), record.Measurements.TextLines > policy.MaxTextLines:
+			record.Reason = CapabilityReasonSemanticUnits
+		case err != nil || text == "":
+			record.Reason = CapabilityReasonMalformed
+		default:
+			record.Eligible, record.Reason = true, CapabilityReasonEligible
+		}
+	}
+	return record
 }
 
 func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) CapabilityRecord {
@@ -2413,6 +2461,15 @@ func looksNestedContainer(name string) bool {
 
 func requiresDocumentFormatDetection(family string) bool {
 	return slices.Contains([]string{"text", "structured", "source", "mail", "pdf", "word", "presentation", "spreadsheet", "ebook"}, family)
+}
+
+// IsMHTMLFilename reports whether a saved page can be read under this name.
+func IsMHTMLFilename(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case extensionMHTML, ".mht", ".doc":
+		return true
+	}
+	return false
 }
 
 func filenameAllowsFormat(extension, format string) bool {

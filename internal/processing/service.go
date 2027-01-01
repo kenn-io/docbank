@@ -2987,7 +2987,7 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 		return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, capability.Reason)
 	}
-	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
+	filename := capability.Policy.Filename
 	metadata := document.AuthorizedUploadMetadata{Filename: filename,
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType,
 		ByteLength: version.Size, SHA256: version.BlobHash,
@@ -3091,6 +3091,10 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 		return media.CapabilityRecord{Reason: media.CapabilityReasonEmptySource}, nil
 	case version.Size > admittedSourceBytes(policy, profile):
 		return media.CapabilityRecord{Reason: media.CapabilityReasonSourceBytes}, nil
+	case policy.DeclaredMediaType == "multipart/related" && node.Name != "" && !media.IsMHTMLFilename(node.Name):
+		// Check the original name at admission. The worker receives an empty
+		// name when disclosure is off and reinspects the sealed media type.
+		return media.CapabilityRecord{Reason: media.CapabilityReasonMalformed}, nil
 	}
 	reader, size, err := blobs.OpenStreamContext(ctx, version.BlobHash)
 	if err != nil {
@@ -3179,6 +3183,14 @@ func officeCharacterFailure(capability media.CapabilityRecord, profile configure
 func renditionInspectionPolicy(
 	node corestore.Node, version corestore.ContentVersion, profile configuredProfile,
 ) media.InspectionPolicy {
+	// Select the archive inspector before withholding the source name. It must
+	// prove the MIME tree from bytes, and seal the type and name the worker
+	// will use. Plaintext profiles keep inspecting the original stored type.
+	if media.IsMHTMLFilename(node.Name) && profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+		MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile,
+	}) {
+		version.MimeType = "multipart/related"
+	}
 	filename := syntheticFilename(node.Name, version.MimeType, profile.portable.Rendition.DiscloseFilename)
 	return inspectionPolicy(filename, version, profile)
 }
@@ -3210,7 +3222,11 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
 		declaredMediaType = canonicalMediaType(baseType)
 	}
+	maxDepth := int64(1)
 	maxCharacters := int64(1_000_000_000)
+	if declaredMediaType == "multipart/related" {
+		maxDepth = media.MHTMLMaxDepth
+	}
 	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
 		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
 	}
@@ -3226,7 +3242,7 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 		DisclosureFingerprint: profile.portable.Rendition.DisclosureFingerprint,
 		InputKind:             document.RenditionInputOriginalFile, MaxSourceBytes: maximum,
 		MaxExpandedBytes: maximum, MaxEntryBytes: maximum, MaxEntries: 100_000,
-		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
+		MaxNestingDepth: maxDepth, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
 		MaxRecords: 10_000_000, MaxPages: maxUnits, MaxSlides: maxUnits,
 		MaxSheets: maxUnits, MaxCells: 100_000_000, MaxSpineItems: 1_000_000,
 		MaxResources: 1_000_000, MaxPixels: 1_000_000_000, MaxFrames: 1_000_000,

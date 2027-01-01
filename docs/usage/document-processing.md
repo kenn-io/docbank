@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: 2026-12-31
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -1334,7 +1334,10 @@ useful:
   Its plan reports `local_process`
   and the `in-process` destination before consent; see
   [local EPUB extraction](../document-understanding.md#extract-epub-locally) for
-  limits and counting rules. The `docbank-pdftext-rendition/v1` adapter reads
+  limits and counting rules. For saved web pages and Confluence `.doc` web
+  archives, select the [local MHTML adapter](configuration.md#local-mhtml-rendition).
+  It extracts the root page without contacting the original site.
+  The `docbank-pdftext-rendition/v1` adapter reads
   existing PDF text locally and records exact page omissions for pages with no
   text layer. An image-only PDF completes with those omissions and an empty text
   body. See
