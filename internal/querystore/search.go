@@ -3633,12 +3633,12 @@ func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match,
 	if (filter != "" && opts.TagID == "" && opts.MIMEType == "") || len(opts.SelectedBuilds) != 0 || len(opts.ContentVersionIDs) != 0 {
 		return false, nil
 	}
-	from, where, rank, args := contentRankSource(match, generation)
+	from, where, index, args := contentRankSource(match, generation)
 	const sampleSize = 128
 	var eligible, files, largestTie int
 	err := q.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT id),coalesce(max(tied),0) FROM (
 		SELECT id,count(*) OVER (PARTITION BY score) AS tied FROM (
-			SELECT n.id, (n.trashed_at IS NULL `+filter+`) AS eligible, `+rank+` AS score FROM `+from+`
+			SELECT n.id, (n.trashed_at IS NULL `+filter+`) AS eligible, `+index+`.rank AS score FROM `+from+`
 			WHERE `+where+` LIMIT ?
 		) WHERE eligible
 	)`, slices.Concat(filterArgs, args, []any{sampleSize})...).Scan(&eligible, &files, &largestTie)
@@ -3652,27 +3652,25 @@ func streamContentRanks(ctx context.Context, q corestore.MetadataQuerier, match,
 	if eligible < 8 || largestTie*2 >= eligible {
 		return false, nil
 	}
-	// Estimate how many index rows yield two pages of distinct files.
-	// If the word has fewer matches, sorting avoids scattered reads over
-	// most of the index. Probe only the posting list, without catalog joins.
-	index := "content_fts"
-	if generation != "" {
-		index = "rendition_lexical_fts"
-	}
+	// Require two pages of both tag assignments and estimated matching files.
+	// An imported batch can fill the sample but contain the entire tag.
 	var enough bool
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+index+` WHERE `+index+` MATCH ? LIMIT 1 OFFSET ?)`, match, 2*remaining*sampleSize/files).Scan(&enough)
+	err = q.QueryRowContext(ctx, `SELECT
+		(?='' OR EXISTS(SELECT 1 FROM node_tags WHERE tag_id=? LIMIT 1 OFFSET ?))
+		AND EXISTS(SELECT 1 FROM `+index+` WHERE `+index+` MATCH ? LIMIT 1 OFFSET ?)`,
+		opts.TagID, opts.TagID, 2*remaining, match, 2*remaining*sampleSize/files).Scan(&enough)
 	if err != nil {
 		return false, fmt.Errorf("checking content match count: %w", err)
 	}
 	return enough, nil
 }
 
-func contentRankSource(match, generation string) (from, where, rank string, args []any) {
+func contentRankSource(match, generation string) (from, where, index string, args []any) {
 	from, where, args = photostore.ContentSearchSource(match, generation, nil, "CROSS JOIN")
 	var version string
-	rank, version = `rendition_lexical_fts.rank`, `a.content_version_id`
+	index, version = `rendition_lexical_fts`, `a.content_version_id`
 	if generation == "" {
-		rank, version = `content_fts.rank`, `cv.version_id`
+		index, version = `content_fts`, `cv.version_id`
 		from += ` CROSS JOIN content_versions cv ON cv.blob_hash=content_fts.blob_hash`
 	} else {
 		from += ` CROSS JOIN content_versions cv ON cv.version_id=a.content_version_id`
@@ -3681,13 +3679,13 @@ func contentRankSource(match, generation string) (from, where, rank string, args
 	if generation == "" {
 		from += ` CROSS JOIN text_searchable_versions tsv ON tsv.version_id=cv.version_id`
 	}
-	return from, where, rank, args
+	return from, where, index, args
 }
 
 func LeadingContentHits(ctx context.Context, queryer corestore.MetadataQuerier, query, match, generation string, seen map[int64]struct{}, n int, filter string, filterArgs []any) ([]SearchHit, error) {
-	from, where, rank, args := contentRankSource(match, generation)
+	from, where, index, args := contentRankSource(match, generation)
 	args = append(args, filterArgs...)
-	streamRows, err := queryer.QueryContext(ctx, `SELECT n.id,n.name,`+rank+` FROM `+from+` WHERE `+where+` AND n.trashed_at IS NULL `+filter+` ORDER BY `+rank, args...)
+	streamRows, err := queryer.QueryContext(ctx, `SELECT n.id,n.name,`+index+`.rank FROM `+from+` WHERE `+where+` AND n.trashed_at IS NULL `+filter+` ORDER BY `+index+`.rank`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("streaming content hits: %w", err)
 	}
