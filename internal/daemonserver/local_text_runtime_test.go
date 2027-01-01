@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -59,6 +60,14 @@ func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 			connection := daemonservertest.Client(t)
 			defer func() { require.NoError(t, connection.Close()) }()
 			status, err := connection.API().GetLocalTextStatus(t.Context())
+			if runtime.GOOS == "darwin" && runtime.GOARCH == "amd64" {
+				httpStatus, _ := daemonconn.ResponseStatus(err)
+				require.Equal(t, http.StatusServiceUnavailable, httpStatus)
+				code, _ := daemonconn.ProblemCode(err)
+				require.Equal(t, "embedding_runtime_unavailable", code)
+				require.ErrorContains(t, err, processing.ErrBuiltInModelUnsupported.Error())
+				return
+			}
 			require.NoError(t, err)
 			require.False(t, status.Active)
 			require.False(t, status.RestartRequired)
