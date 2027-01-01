@@ -1403,3 +1403,26 @@ func TestEmptyTrashLeavesFailedDeletionsToGarbageCollection(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
+
+// Removing text rebuilds the search index, so only the last batch does it.
+func TestEmptyTrashInBatchesForgetsTextOnce(t *testing.T) {
+	t.Parallel()
+	vault := newMaintenanceVault(t, modernc.Driver{})
+	trashDocumentWithText(t, vault)
+	_, err := vault.Put(t.Context(), "/other.txt", strings.NewReader("other"), PutOptions{})
+	require.NoError(t, err)
+	_, err = vault.TrashPath(t.Context(), "/other.txt", RevisionOptions{})
+	require.NoError(t, err)
+
+	for _, step := range []struct {
+		dryRun, more bool
+		unattached   int
+	}{{false, true, 1}, {true, false, 1}, {false, false, 0}} {
+		report, err := vault.EmptyTrash(t.Context(), TrashEmptyOptions{MaxRoots: 1, DryRun: step.dryRun})
+		require.NoError(t, err)
+		require.Equal(t, step.more, report.More)
+		count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, step.unattached, count)
+	}
+}
