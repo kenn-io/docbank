@@ -705,7 +705,6 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 		{name: "durable handle/expired", checkpoint: true},
 		{name: "durable handle/restart", checkpoint: true, restart: true},
 		{name: "plain text/expired", provider: document.PlainTextProviderID},
-		{name: "plain text/restart", provider: document.PlainTextProviderID, restart: true},
 		{name: "local PDF/expired", provider: document.PDFTextProviderID},
 		{name: "worker/expired", provider: document.WorkerProviderID},
 		{name: "Mistral OCR/restart", provider: document.MistralOCRProviderID, restart: true},

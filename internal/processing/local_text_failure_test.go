@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
-	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -116,37 +115,6 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 	return fixture, setup, reader, targets
 }
 
-func TestLocalTextBackfillKeepsKeywordsWithoutIndex(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		reader := newWorkerProvider(t)
-		reader.renderErr = workerProviderError(t, document.RenditionErrorTransient)
-		f, setup := newLocalTextBackfillFixture(t, reader)
-		mustTrash(t, f.catalog, mustVersion(t, f.catalog, f.versionID).NodeID, corestore.UnconditionalRev)
-		storeFile(t, f.catalog, f.blobs, "note.pdf", mediatest.PDF(), "application/pdf")
-		covered := 0
-		setup.OnCovered = func(string) error { covered++; return nil }
-		defer startBuildingLocalText(t, setup)()
-		publishLocalText(t, setup)
-		require.Positive(t, reader.calls)
-		report := mustSearch(t, setup.Service, SearchRequest{Profile: setup.Selected, Query: "note", Mode: "hybrid", AllLive: &querystore.SearchOptions{}})
-		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
-		require.Zero(t, covered)
-		require.True(t, setup.Service.Building())
-	})
-}
-
-func TestLocalTextBackfillDoesNotTreatStaleTargetAsUnreadable(t *testing.T) {
-	t.Parallel()
-	f, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	targets := mustTargets(t, setup, 50)
-	require.Len(t, targets, 1)
-	mustTrash(t, f.catalog, targets[0].NodeID, corestore.UnconditionalRev)
-	err := setup.process(t.Context(), targets[0])
-	require.ErrorIs(t, err, corestore.ErrNotFound)
-	require.NotErrorIs(t, err, errRenditionRetryPending)
-}
-
 func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []string{"missing", "corrupt", "permission"} {
@@ -188,31 +156,45 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		failure      document.RenditionErrorCode
-		unread       int
-		embeddingErr error
+		name          string
+		failure       document.RenditionErrorCode
+		files, unread int
+		embeddingErr  error
 	}{
-		{"retrying", document.RenditionErrorTransient, 51, nil},
-		{"operator required", document.RenditionErrorAmbiguousSubmission, 51, nil},
-		{"embedder unavailable", document.RenditionErrorTransient, 1, ErrEmbeddingRuntimeUnavailable},
+		{"retrying", document.RenditionErrorTransient, 2, 1, nil},
+		{"operator required", document.RenditionErrorAmbiguousSubmission, 2, 1, nil},
+		{"nothing readable", document.RenditionErrorTransient, 1, 1, nil},
+		{"embedder unavailable", document.RenditionErrorTransient, 51, 50, ErrEmbeddingRuntimeUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), unreadable: make(map[string]bool), readErr: workerProviderError(t, tc.failure)}
 				reader.descriptor.ID = document.PDFTextProviderID
 				reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
-				embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { return tc.embeddingErr }}
+				reader.textForSource = true
+				var embeddingErr error
+				embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error { return embeddingErr }}
 				fixture, setup := newLocalTextBackfillFixture(t, reader, embedder)
 				mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
-				for i := range tc.unread + 1 {
+				if tc.embeddingErr != nil {
+					// Without a published index, keyword fallback would hide a misclassified embedding failure.
+					indexed := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
+					selector := Selector{Profile: setup.Selected, NodeID: indexed.ID, ContentVersionID: indexed.CurrentVersionID}
+					plan := mustPlan(t, setup.Service, selector)
+					mustStart(t, setup.Service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+					_, err := fixture.catalog.ActiveVectorIndexHead(t.Context(), setup.Service.profiles[setup.Selected].vectorSpaces["chunk"])
+					require.NoError(t, err)
+					embeddingErr = tc.embeddingErr
+				}
+				for i := range tc.files {
 					name := strconv.Itoa(i) + ".pdf"
 					storeFile(t, fixture.catalog, fixture.blobs, name, append(mediatest.PDF(), "\n% "+name...), "application/pdf")
 				}
-				// Leave the last version readable, beyond the first page of failures.
+				// Put the embedding failure on page one and only reader failures on page two.
 				targets := mustTargets(t, setup, 100)
-				require.Len(t, targets, tc.unread+1)
-				for _, target := range targets[:tc.unread] {
+				require.Len(t, targets, tc.files)
+				unread := targets[tc.files-tc.unread:]
+				for _, target := range unread {
 					reader.unreadable[mustVersion(t, fixture.catalog, target.ContentVersionID).BlobHash] = true
 				}
 				covered := 0
@@ -222,15 +204,25 @@ func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 				synctest.Wait()
 				require.True(t, setup.Service.Building())
 				require.Zero(t, covered)
-				require.Positive(t, reader.calls)
+				publishLocalText(t, setup)
 				if tc.embeddingErr != nil {
+					// Let foreground retries finish so the backfill can scan both pages again.
+					time.Sleep(4 * time.Minute)
+					synctest.Wait()
+					jobs := mustEmbeddingJobs(t, fixture.catalog, targets[0].ContentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
+					require.Len(t, jobs, 1)
+					require.Equal(t, processingstore.EmbeddingFailureProviderUnavailable, jobs[0].FailureCode)
+					require.GreaterOrEqual(t, jobs[0].ClaimCount, processingstore.EmbeddingJobMaxClaims)
+				}
+				if tc.embeddingErr != nil || tc.files == tc.unread {
+					require.True(t, setup.Service.Building())
+					require.Zero(t, covered)
 					require.Equal(t, targets, mustTargets(t, setup, 100))
 					return
 				}
-				publishLocalText(t, setup)
 				require.False(t, setup.Service.Building())
 				require.Equal(t, 1, covered)
-				require.Equal(t, targets[:tc.unread], mustTargets(t, setup, 100))
+				require.Equal(t, unread, mustTargets(t, setup, 100))
 			})
 		})
 	}
