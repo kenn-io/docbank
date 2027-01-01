@@ -71,6 +71,51 @@ func TestInspectBindsFiniteTextToPolicyAndSource(t *testing.T) {
 	assert.False(t, local, "a portable record must not recreate local upload authority")
 }
 
+func TestInspectTextReadability(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, file, mediaType, content string
+		reason                         media.CapabilityReason
+	}{
+		{"whitespace", "notes.txt", "text/plain", " \t\r\n\u2003", media.CapabilityReasonNoReadableText},
+		{"blank reStructuredText", "notes.rst", "text/x-rst", " \n", media.CapabilityReasonNoReadableText},
+		{"bell", "notes.txt", "text/plain", "\a", media.CapabilityReasonNoReadableText},
+		{"bell with final CR", "notes.txt", "text/plain", "\a\r", media.CapabilityReasonNoReadableText},
+		{"heading sentinel", "notes.txt", "text/plain", "\ue000", media.CapabilityReasonNoReadableText},
+		{"comment", "notes.md", "text/markdown", "<!-- comment -->", media.CapabilityReasonNoReadableText},
+		{"thematic break", "notes.md", "text/markdown", "---", media.CapabilityReasonNoReadableText},
+		{"empty heading", "notes.md", "text/markdown", "#   ", media.CapabilityReasonNoReadableText},
+		{"empty link", "notes.md", "text/markdown", "[](https://example.com)", media.CapabilityReasonNoReadableText},
+		{"Markdown control", "notes.md", "text/markdown", "\a\n", media.CapabilityReasonNoReadableText},
+		{"empty literal", "notes.md", "text/markdown", "```text\n\n```", media.CapabilityReasonNoReadableText},
+		{"link definition", "notes.md", "text/markdown", "[label]:\n/target", media.CapabilityReasonNoReadableText},
+		{"link definition across 4 KiB", "notes.md", "text/markdown", strings.Repeat("\n", 4087) + "[label]:\n/target", media.CapabilityReasonNoReadableText},
+		{"prose", "notes.md", "text/markdown", "Résumé", media.CapabilityReasonEligible},
+		{"heading", "notes.md", "text/markdown", "# Book\n\nChapter one", media.CapabilityReasonEligible},
+		{"heading after breaks", "notes.md", "text/markdown", "\ufeff\n--- \r\n\n---\n######  東京", media.CapabilityReasonEligible},
+		{"breaks without text", "notes.md", "text/markdown", "---\n\n---\n######  ", media.CapabilityReasonNoReadableText},
+		{"literal tags", "notes.txt", "text/plain", "<div></div>", media.CapabilityReasonEligible},
+		{"empty element", "data.xml", "application/xml", "<a/>", media.CapabilityReasonEligible},
+		{"CSV field", "data.csv", "text/csv", "---", media.CapabilityReasonEligible},
+		{"literal newline", "notes.txt", "text/plain", "\a\n", media.CapabilityReasonEligible},
+		{"literal CRLF", "notes.txt", "text/plain", "\a\r\n", media.CapabilityReasonEligible},
+		{"literal tab", "notes.txt", "text/plain", "\a\t", media.CapabilityReasonEligible},
+		{"literal spaces", "notes.md", "text/markdown", "```text\n   \n```", media.CapabilityReasonEligible},
+		{"indented code", "notes.md", "text/markdown", "    <!-- comment -->", media.CapabilityReasonEligible},
+		{"visible text", "notes.md", "text/markdown", "<!-- comment -->\n# Title", media.CapabilityReasonEligible},
+		{"XML with byte order mark", "data.xml", "application/xml", "\ufeff<a>value</a>", media.CapabilityReasonEligible},
+		{"blank YAML", "data.yaml", "application/yaml", " \n", media.CapabilityReasonMalformed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy := inspectionPolicy([]byte(test.content), test.file, test.mediaType)
+			policy.MaxTextLines = 5_000
+			record := mustInspect(t, strings.NewReader(test.content), policy)
+			require.Equal(t, test.reason, record.Reason)
+			require.NoError(t, media.ValidateCapabilityRecord(record))
+		})
+	}
+}
+
 func TestInspectRejectsDeclaredSourceMismatchAndExcessiveUnits(t *testing.T) {
 	t.Parallel()
 	data := []byte("alpha\nbeta\n")

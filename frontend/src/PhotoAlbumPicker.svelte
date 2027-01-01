@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { KbdBadge, Typeahead } from "@kenn-io/kit-ui";
+  import { KbdBadge, Typeahead, matchesWords } from "@kenn-io/kit-ui";
   import type { Photos } from "./photos.svelte.js";
   import { type PhotoAlbums } from "./photoAlbums.svelte.js";
   import type { PhotoAlbum, PhotoAlbumMembersRequest } from "./generated/docbank.js";
@@ -15,6 +15,13 @@
 
   // Keys aren't names, so Typeahead can't see an exact name match itself; hide Create for one.
   let query = $state("");
+  // Typeahead also searches keys. Require every word to match the visible name.
+  const matchesName = $derived(matchesWords(query));
+  const options = $derived(
+    albums.items
+      .filter((album) => matchesName([album.name]))
+      .map((album) => ({ name: choiceKey(album.id), label: album.name })),
+  );
   const oversized = $derived(!photos.allResults && photos.selectedIDs.size > 1000);
   const exactName = $derived(albums.items.some((album) => album.name === query.trim()));
 
@@ -65,7 +72,7 @@
 
 <div class="album-picker" bind:this={element}>
   <Typeahead
-    options={albums.items.map((album) => ({ name: choiceKey(album.id), label: album.name }))}
+    {options}
     value={albums.targetID ? choiceKey(albums.targetID) : ""}
     fallbackLabel="Add to album"
     triggerPrefix={target ? "Add to album · " : ""}

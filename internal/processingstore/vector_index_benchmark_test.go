@@ -2,6 +2,7 @@ package processingstore_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -122,6 +123,63 @@ func BenchmarkVectorIndexSourceSearch(b *testing.B) {
 						require.NoError(b, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+// BenchmarkVectorIndexIdleCheck measures an unchanged space's pending-work
+// check (used by the daemon index worker and idle shutdown checks).
+func BenchmarkVectorIndexIdleCheck(b *testing.B) {
+	for _, members := range []int{4000, 16000} {
+		b.Run(fmt.Sprintf("members=%d", members), func(b *testing.B) {
+			s, first, _ := storetest.NewPublishedVectorIndexFixture(b)
+			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
+			space := first.VectorSpace.ID
+			storetest.PublishVectorIndexForTest(b, s, space, time.Now().UTC(), storetest.VectorIndexPublish{})
+			for _, warm := range []bool{false, true} {
+				b.Run(fmt.Sprintf("warm=%t", warm), func(b *testing.B) {
+					if warm {
+						require.NoError(b, s.WithStorageTx(b.Context(), func(tx *sql.Tx) error {
+							_, err := s.VectorIndexSourceChecksumTx(b.Context(), tx, space)
+							return err
+						}))
+					}
+					for b.Loop() {
+						if !warm {
+							clear(s.VectorSourceMemos)
+						}
+						pending, err := s.VectorIndexPublicationPending(b.Context(), space)
+						require.NoError(b, err)
+						require.False(b, pending)
+					}
+				})
+			}
+		})
+	}
+}
+
+// BenchmarkVectorIndexReclaimPartial measures generation reclamation when an
+// unpublished partial generation exists, verifying reclaim reuses the warm
+// checksum cache inside its write transaction.
+func BenchmarkVectorIndexReclaimPartial(b *testing.B) {
+	for _, members := range []int{4000, 16000} {
+		b.Run(fmt.Sprintf("members=%d", members), func(b *testing.B) {
+			s, first, _ := storetest.NewPublishedVectorIndexFixture(b)
+			storetest.PublishVectorIndexMembersForTest(b, s, first, members)
+			space := first.VectorSpace.ID
+			now := time.Now().UTC()
+			source, err := s.CaptureVectorIndexSource(b.Context(), space)
+			require.NoError(b, err)
+			claim, claimed, err := s.ClaimVectorIndexBuild(b.Context(), space, source.ManifestChecksum, "bench", now, time.Hour)
+			require.NoError(b, err)
+			require.True(b, claimed)
+			storetest.StageVectorIndexForTest(b, s, claim, source, now, storetest.VectorIndexPublish{})
+			require.NoError(b, s.AbandonVectorIndexBuild(b.Context(), claim, now))
+			for b.Loop() {
+				removed, err := s.ReclaimVectorIndexGenerations(b.Context(), now.Add(time.Minute))
+				require.NoError(b, err)
+				require.Zero(b, removed)
 			}
 		})
 	}

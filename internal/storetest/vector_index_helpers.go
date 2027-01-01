@@ -1,6 +1,10 @@
 package storetest
 
 import (
+	"context"
+	"database/sql"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -9,6 +13,25 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/store"
 )
+
+// CountVectorSourceCaptures counts full membership scans on the read pool.
+func CountVectorSourceCaptures(t *testing.T, s *store.Store) *atomic.Int64 {
+	t.Helper()
+	var captures atomic.Int64
+	release := make(chan struct{})
+	close(release)
+	readDB := s.DB
+	s.DB = sql.OpenDB(PhotoSearchBeginConnector{Db: readDB, Start: func() {}, Release: release, Query: func(_ context.Context, query string) {
+		if strings.Contains(query, "JOIN embedding_vector_sets") {
+			captures.Add(1)
+		}
+	}})
+	t.Cleanup(func() {
+		require.NoError(t, s.DB.Close())
+		require.NoError(t, readDB.Close())
+	})
+	return &captures
+}
 
 // VectorIndexPublish configures publishVectorIndexForTest.
 type VectorIndexPublish struct {

@@ -232,13 +232,19 @@ func (part EmailPartV1) IsAttachmentLike() bool {
 	if part.Filename.State != EmailInterpretationMissing || part.Disposition != nil && *part.Disposition != "inline" {
 		return true
 	}
+	dispositions := part.DispositionCount()
+	return dispositions > 1 || dispositions > 0 && part.Disposition == nil
+}
+
+// DispositionCount counts Content-Disposition headers, including duplicates.
+func (part EmailPartV1) DispositionCount() int {
 	dispositions := 0
 	for _, header := range part.Headers {
 		if header.Name != nil && *header.Name == "content-disposition" {
 			dispositions++
 		}
 	}
-	return dispositions > 1 || dispositions > 0 && part.Disposition == nil
+	return dispositions
 }
 
 // ExcludedFromBody is IsAttachmentLike, except that a message's own part named

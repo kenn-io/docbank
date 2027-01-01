@@ -56,6 +56,7 @@ type VectorIndexCatalog interface {
 	RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID string, at time.Time) error
 	AbandonVectorIndexBuild(ctx context.Context, claim processingstore.VectorIndexBuildClaim, at time.Time) error
 	CaptureVectorIndexSource(ctx context.Context, vectorSpaceID string) (processingstore.VectorIndexSource, error)
+	CaptureVectorIndexSourceChecksum(ctx context.Context, vectorSpaceID string) (string, error)
 	ListVectorIndexSpaces(ctx context.Context) ([]string, error)
 	ClaimVectorIndexBuild(ctx context.Context, vectorSpaceID, sourceChecksum, owner string, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, bool, error)
 	RenewVectorIndexBuild(ctx context.Context, claim processingstore.VectorIndexBuildClaim, at time.Time, lease time.Duration) (processingstore.VectorIndexBuildClaim, error)
@@ -647,7 +648,7 @@ func (worker *IndexWorker) scan(ctx context.Context) error {
 // refresh updates a space whose published head does not match its current
 // membership.
 func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
-	source, err := worker.catalog.CaptureVectorIndexSource(ctx, space)
+	checksum, err := worker.catalog.CaptureVectorIndexSourceChecksum(ctx, space)
 	if err != nil && !errors.Is(err, corestore.ErrNotFound) {
 		return err
 	}
@@ -656,7 +657,7 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		return headErr
 	}
 	if err == nil {
-		if headErr == nil && head.SourceManifestChecksum == source.ManifestChecksum {
+		if headErr == nil && head.SourceManifestChecksum == checksum {
 			worker.mu.Lock()
 			delete(worker.unsupportedSpaces, space)
 			worker.mu.Unlock()
@@ -665,7 +666,7 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		worker.mu.Lock()
 		memo, skipped := worker.unsupportedSpaces[space]
 		worker.mu.Unlock()
-		if skipped && memo.checksum == source.ManifestChecksum {
+		if skipped && memo.checksum == checksum {
 			// Avoid churning build claims/abandons every scan tick while the
 			// space's unsupported source membership is unchanged.
 			return memo.err
@@ -684,7 +685,7 @@ func (worker *IndexWorker) refresh(ctx context.Context, space string) error {
 		worker.rebuilt.Store(true)
 	} else if errors.Is(rebuildErr, processingstore.ErrVectorIndexSpaceUnsupported) && err == nil {
 		worker.mu.Lock()
-		worker.unsupportedSpaces[space] = unsupportedSpaceMemo{checksum: source.ManifestChecksum, err: rebuildErr}
+		worker.unsupportedSpaces[space] = unsupportedSpaceMemo{checksum: checksum, err: rebuildErr}
 		worker.mu.Unlock()
 	}
 	return rebuildErr

@@ -20,6 +20,76 @@ import (
 	"go.kenn.io/docbank/internal/querystore"
 )
 
+type retryingLocalReader struct {
+	*workerProvider
+
+	unreadable string
+	readErr    error
+	recovered  atomic.Bool
+}
+
+func (r *retryingLocalReader) Render(ctx context.Context, upload document.AuthorizedUpload, auth document.RenditionAuthorization) (document.RenditionResult, error) {
+	if auth.SourceSHA256 == r.unreadable && !r.recovered.Load() {
+		return document.RenditionResult{}, r.readErr
+	}
+	return r.workerProvider.Render(ctx, upload, auth)
+}
+
+func newRetryingLocalReaderFixture(t *testing.T, providers ...document.EmbeddingProvider) (publicationFixture, *LocalTextSetup, *retryingLocalReader, []processingstore.DocumentSummary) {
+	t.Helper()
+	reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: workerProviderError(t, document.RenditionErrorTransient)}
+	reader.descriptor.ID = document.PDFTextProviderID
+	reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+	fixture, setup := newLocalTextBackfillFixture(t, reader, providers...)
+	mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+	storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
+	storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
+	// The lane orders documents by version ID, independent of import order.
+	targets := mustTargets(t, setup, 50)
+	require.Len(t, targets, 2)
+	reader.unreadable = mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash
+	return fixture, setup, reader, targets
+}
+
+func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, setup, reader, targets := newRetryingLocalReaderFixture(t)
+		version := mustVersion(t, fixture.catalog, targets[0].ContentVersionID)
+		node := mustNode(t, fixture.catalog, targets[0].NodeID)
+		profile := setup.Service.profiles[setup.Selected]
+		queued, _, err := setup.Service.enqueueRendition(t.Context(), node, version, profile, setup.Service.renditionConsentRequest(profile), "")
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+
+		synctest.Wait()
+		embeddings := mustEmbeddingJobs(t, fixture.catalog, targets[1].ContentVersionID, profile.record.Fingerprint)
+		require.Len(t, embeddings, 1)
+		require.Equal(t, "completed", embeddings[0].State)
+		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
+
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		job := mustRenditionJob(t, fixture.catalog, queued.ID)
+		require.Equal(t, reader.unreadable, job.SourceSHA256)
+		require.Equal(t, processingstore.RenditionJobRetryWait, job.State)
+		require.Equal(t, processingstore.RenditionFailureTransient, job.FailureCode)
+		require.Equal(t, 2, job.ProviderAttempts)
+		require.Equal(t, targets[:1], mustTargets(t, setup, 50))
+
+		reader.recovered.Store(true)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		view := mustActiveRendition(t, fixture.catalog, targets[0].ContentVersionID, profile.record.Fingerprint)
+		require.Equal(t, job.ID, view.Build.ID)
+		require.Equal(t, processingstore.RenditionJobCompleted, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		require.Empty(t, mustTargets(t, setup, 50))
+	})
+}
+
 // docbank#2497: one rejected key stops setup before it sends another file.
 func TestLocalTextSetupStopsAtRejectedKey(t *testing.T) {
 	t.Parallel()
@@ -253,6 +323,86 @@ func NewLocalTextLimitFixture(t *testing.T, saved *string, output string, format
 	}
 }
 
+func setLocalTextCandidateTarget(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	source := setup.Service
+	setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+		profile := source.profiles[name]
+		portable := profile.portable
+		portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+		portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: source.catalog, Blobs: source.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
+		return service, nil, err
+	}
+}
+
+func TestLocalTextSetupMovesPastRetryingReader(t *testing.T) {
+	t.Parallel()
+	for _, server := range []bool{false, true} {
+		t.Run("server="+strconv.FormatBool(server), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				descriptor := embeddingWorkerDescriptor(t)
+				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+				fixture, original, reader, targets := newRetryingLocalReaderFixture(t, localTextEmbeddingProvider{descriptor: mustEmbeddingDescriptor(t, descriptor)})
+				first, second := targets[0], targets[1]
+
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+				defer cancel()
+				var saved string
+				setup := newLocalTextMoveSetup(t, original.Service, &saved)
+				var logs bytes.Buffer
+				setup.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+				var applied LocalTextPlan
+				var switched *Service
+				if server {
+					setLocalTextCandidateTarget(t, setup)
+					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
+					target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+					plan, err := setup.PlanTarget(ctx, target)
+					require.NoError(t, err)
+					applied, err = setup.ApplyTarget(ctx, target, plan.Fingerprint)
+					require.NoError(t, err)
+					require.Equal(t, "server", saved)
+					switched, _, err = setup.CandidateTarget(target, "pdf")
+					require.NoError(t, err)
+					t.Cleanup(switched.Stop)
+				} else {
+					plan, err := setup.Plan(ctx, "local")
+					require.NoError(t, err)
+					applied, err = setup.Apply(ctx, "local", plan.Fingerprint)
+					require.NoError(t, err)
+					require.Equal(t, "pdf", saved)
+					switched, err = setup.Candidate("local", saved)
+					require.NoError(t, err)
+				}
+				require.Equal(t, []LocalTextSkipped{{Path: "/" + first.Name, Code: "retry_wait"}}, applied.Skipped)
+				require.Contains(t, logs.String(), `"code":"retry_wait"`)
+				items, err := fixture.catalog.ResolveDocumentSummaries(ctx, []querystore.DocumentCatalogIdentity{{NodeID: first.NodeID, ContentVersionID: first.ContentVersionID, Path: "/" + first.Name}})
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				require.Equal(t, string(processingstore.RenditionJobRetryWait), items[0].LatestProcessingState)
+				requireEmbedded := func(version string) {
+					t.Helper()
+					jobs := mustEmbeddingJobs(t, fixture.catalog, version, switched.profiles["pdf"].record.Fingerprint)
+					require.Len(t, jobs, 1)
+					require.Equal(t, "completed", jobs[0].State)
+				}
+				requireEmbedded(second.ContentVersionID)
+
+				reader.recovered.Store(true)
+				restarted := &LocalTextSetup{Service: switched, Selected: "pdf"}
+				done := make(chan error, 1)
+				go func() { done <- restarted.Backfill(ctx, nil) }()
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+				requireEmbedded(first.ContentVersionID)
+			})
+		})
+	}
+}
+
 // A file the provider refuses is listed, and setup still finishes.
 func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 	t.Parallel()
@@ -279,14 +429,7 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 				if server {
 					// Both profiles move to the new server and share one conversion.
 					source.profiles["other"] = source.profiles["pdf"]
-					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
-						profile := source.profiles[name]
-						portable := profile.portable
-						portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
-						portable.Embeddings[0].AuthorizationFingerprint = processingstore.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
-						service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
-						return service, nil, err
-					}
+					setLocalTextCandidateTarget(t, setup)
 					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
 				}
 				callsPerRun := 2

@@ -61,8 +61,9 @@ Before publishing any message from a Google Takeout ZIP, the background job
 verifies the entire archive. It refuses unsafe paths, symlinks, bad CRCs, and
 excessive expanded data, never extracts files to a caller-selected directory,
 and skips empty mailbox entries and the `__MACOSX` and `._` files that macOS
-adds to a ZIP. An earlier version stopped at those files; run
-`docbank email mailbox continue <id>` to finish such an import. When you resume
+adds to a ZIP. If an earlier version stopped at one of those files or a
+malformed message, run
+`docbank email mailbox continue <id>` to finish the import. When you resume
 a job, Docbank reuses the verified entry hashes and continues after the last
 committed message, though compressed entries still require decompression through
 that position.
@@ -93,10 +94,13 @@ and grant consent. Mailbox import does not provide PDF email export.
 
 Docbank stores each container as ordered, verified 64 MiB chunks up to 256 GiB,
 with each MBOX or ZIP entry limited to 50 GiB. A ZIP is limited to 1,000
-entries and 200 GiB of expanded data. Each emitted EML message is limited to
-128 MiB, and Docbank records malformed or oversized messages as rejected. A
-message cut off before its closing boundary is imported with the parts that
-arrived. There are at most two active uploads per owner and eight globally;
+entries and 200 GiB of expanded data. Docbank rejects empty messages, messages
+over 128 MiB, and messages that exceed other size or count limits, such as
+1,000 parts or 8 MiB of headers in total. When a header or part is malformed,
+Docbank keeps the original message and the parts it could read, flags the
+message in its receipt, and continues the import.
+
+There are at most two active uploads per owner and eight globally;
 incomplete uploads expire 24 hours after creation, while sealed sources have no
 expiry. Globally, at most two jobs run at once and at most eight are queued or
 running, with at most two queued or running per owner. These limits bound work

@@ -44,6 +44,7 @@ type VectorIndexSource struct {
 	VectorSpaceID    string
 	ManifestChecksum string
 	Members          []VectorIndexMember
+	hasFaces         bool
 }
 
 type VectorIndexBuildClaim struct {
@@ -91,12 +92,28 @@ func (s *Processing) CaptureVectorIndexSource(ctx context.Context, vectorSpaceID
 		return VectorIndexSource{}, err
 	}
 	var source VectorIndexSource
-	err := s.WithStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		source, err = s.CaptureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
 		return err
 	})
 	return source, err
+}
+
+// CaptureVectorIndexSourceChecksum returns the current manifest checksum for
+// vectorSpaceID on a read snapshot, reusing the warm checksum cache when the
+// space's membership revision has not changed.
+func (s *Processing) CaptureVectorIndexSourceChecksum(ctx context.Context, vectorSpaceID string) (string, error) {
+	if err := ValidateCatalogSHA256(vectorSpaceID, "vector index vector-space ID"); err != nil {
+		return "", err
+	}
+	var checksum string
+	err := s.WithReadTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		checksum, err = s.VectorIndexSourceChecksumTx(ctx, tx, vectorSpaceID)
+		return err
+	})
+	return checksum, err
 }
 
 func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx, vectorSpaceID string) (_ VectorIndexSource, retErr error) {
@@ -157,6 +174,7 @@ func (s *Processing) CaptureVectorIndexSourceTx(ctx context.Context, tx *sql.Tx,
 	if err := rows.Close(); err != nil {
 		return VectorIndexSource{}, err
 	}
+	source.hasFaces = len(faceMembers) > 0
 	for _, member := range faceMembers {
 		set, err := LoadEmbeddingSetTx(ctx, tx, member.EmbeddingSetID)
 		if err != nil {
@@ -198,6 +216,10 @@ func (s *Processing) VectorIndexSourceChecksumTx(ctx context.Context, tx *sql.Tx
 	source, err := s.CaptureVectorIndexSourceTx(ctx, tx, space)
 	if err != nil {
 		return "", err
+	}
+	// Face edits can change eligibility without advancing the revision.
+	if source.hasFaces {
+		return source.ManifestChecksum, nil
 	}
 	s.vectorSourceMu.Lock()
 	defer s.vectorSourceMu.Unlock()
@@ -1257,7 +1279,7 @@ func (s *Processing) VectorIndexPublicationPending(ctx context.Context, space st
 	} else if err != nil {
 		return false, err
 	}
-	source, err := s.CaptureVectorIndexSource(ctx, space)
+	checksum, err := s.CaptureVectorIndexSourceChecksum(ctx, space)
 	if errors.Is(err, corestore.ErrNotFound) {
 		return false, nil
 	}
@@ -1273,7 +1295,7 @@ func (s *Processing) VectorIndexPublicationPending(ctx context.Context, space st
  ) AND NOT EXISTS (
  SELECT 1 FROM vector_index_unsupported_spaces
  WHERE vector_space_id=$5 AND source_manifest_checksum=$6
- )`, space, source.ManifestChecksum, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
+ )`, space, checksum, space, checksum, space, checksum).Scan(&pending)
 	return pending, err
 }
 

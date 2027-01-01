@@ -165,7 +165,7 @@ func malformedTransferError(err error, encoding string) bool {
 		var corrupt base64.CorruptInputError
 		return errors.As(err, &corrupt) || errors.Is(err, io.ErrUnexpectedEOF)
 	case "quoted-printable":
-		return strings.HasPrefix(err.Error(), "quotedprintable:") || errors.Is(err, io.ErrUnexpectedEOF)
+		return errors.Is(err, bufio.ErrBufferFull) || strings.HasPrefix(err.Error(), "quotedprintable:") || errors.Is(err, io.ErrUnexpectedEOF)
 	default:
 		return false
 	}

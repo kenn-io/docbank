@@ -280,6 +280,10 @@ it("renders Protected folders and scrolls its category into view", async () => {
   expect(location.hash).toBe("#protected-folders");
 });
 
+function expectRestartStatus(message: string) {
+  expect(screen.getAllByRole("status").map((item) => item.textContent?.trim())).toContain(message);
+}
+
 it.each([
   [
     "accepted",
@@ -294,9 +298,7 @@ it.each([
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
-      expect(screen.getByRole("status").textContent?.trim()).toBe(
-        "If a new window didn't open, run docbank web.",
-      );
+      expectRestartStatus("If a new window didn't open, run docbank web.");
       expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
     () => Response.json({ open_window: true }, { status: 202 }),
@@ -331,9 +333,7 @@ it.each([
       expect(screen.getByText("Reload this page and sign in again.")).toBeTruthy();
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
-      expect(screen.getByRole("status").textContent?.trim()).toBe(
-        "If Docbank isn't back yet, wait a moment, then reload this page.",
-      );
+      expectRestartStatus("If Docbank isn't back yet, wait a moment, then reload this page.");
     },
     () => Response.json({ open_window: false }, { status: 202 }),
   ],
@@ -373,7 +373,7 @@ it.each([
   vi.useFakeTimers();
   await fireEvent.click(restart);
   await vi.advanceTimersByTimeAsync(0);
-  expect(screen.getByRole("status").textContent?.trim()).toBe("Docbank is restarting");
+  expectRestartStatus("Docbank is restarting");
   if (section === "search-by-meaning") {
     expect(screen.getByText("Restarting")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
