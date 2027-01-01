@@ -216,6 +216,7 @@ func BenchmarkFilteredLexicalSearch(b *testing.B) {
 }
 
 func benchmarkFilteredLexicalSearch(b *testing.B, tied bool) {
+	b.Helper()
 	const docs = 10000
 	s, _ := benchmarkLexicalDocuments(b, docs, func(i int) string {
 		text := fmt.Sprintf("invoice %05d", i)
