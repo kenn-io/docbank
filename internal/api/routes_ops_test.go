@@ -1000,13 +1000,18 @@ func checkGCRemovesDeletedDocument(t *testing.T, packed bool) {
 	require.True(t, backedUp(kept.node.BlobHash))
 	require.True(t, backedUp(markdown(kept)))
 
-	require.Zero(t, gc(false).UnattachedTexts)
+	preview := gc(false)
+	require.Zero(t, preview.UnattachedTexts)
 	exists, err := s.HasBlob(t.Context(), deleted.node.BlobHash)
 	require.NoError(t, err)
 	require.True(t, exists, "emptying the trash leaves the document's bytes to garbage collection")
 	before := packs()
 	removed := gc(true)
 	require.Equal(t, packed, removed.PendingPackedBlobs > 0)
+	require.Equal(t, removed.CandidateBlobs, preview.CandidateBlobs)
+	require.Equal(t, removed.ReclaimableBytes, preview.ReclaimableBytes)
+	require.Equal(t, removed.PendingPackedBlobs, preview.PendingPackedBlobs)
+	require.Equal(t, removed.PendingPackedBytes, preview.PendingPackedBytes)
 	require.Equal(t, before, packs(), "rewriting packs is left to storage repack")
 
 	for _, blob := range []struct {

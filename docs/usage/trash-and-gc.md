@@ -106,8 +106,9 @@ no remaining reference becomes a GC candidate.
 
 Text that Docbank extracted from the deleted documents is removed right away,
 unless another document still uses it. Backups you make afterward contain
-neither the deleted documents nor their text, even before you run GC. Backups
-you made earlier keep both.
+neither the deleted documents nor their text, even before you run GC. If a
+search is reading that text at the same moment, both stay until you run GC, also
+in backups you make before then. Backups you made earlier keep both.
 
 Trash previews and deletion serialize with mutations through the maintenance
 gate. Large photo cleanups keep other writes waiting or returning busy for
