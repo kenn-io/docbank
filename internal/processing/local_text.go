@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -1136,7 +1135,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
 			if !setup.retryUnavailable && (errors.Is(planErr, packstore.ErrPhysicalMissing) ||
-				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, packstore.ErrStoreUnavailable) || errors.Is(planErr, fs.ErrPermission)) {
+				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, packstore.ErrStoreUnavailable)) {
 				return fmt.Errorf("%w: %w", errRenditionRetryPending, planErr)
 			}
 			return planErr
@@ -1414,7 +1413,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 			for _, item := range items {
 				onlyUnread = onlyUnread && unread[item.ContentVersionID]
 			}
-			if err == nil && !pending && onlyUnread && (after == "" || setup.Service.Building()) {
+			if err == nil && !pending && onlyUnread {
 				pending, err = setup.publicationPending(ctx)
 				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
 					err = setup.finishCoverage(ctx, after != "")
