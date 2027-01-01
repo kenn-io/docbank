@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/mhtml"
+	"go.kenn.io/docbank/internal/processingstore"
 )
 
 func TestProcessingServiceMHTML(t *testing.T) {
@@ -20,6 +21,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 	}{
 		{"binary.mhtml", "application/x-mimearchive", false},
 		{"page.mhtml", "multipart/related", false},
+		{"long.mht", "multipart/related", false},
 		{"mail.eml", "multipart/related; type=\"text/html\"", false},
 		{"saved.mht", "multipart/related; type=\"text/html\"", true},
 		{"export.doc", "application/msword", true},
@@ -40,6 +42,9 @@ func TestProcessingServiceMHTML(t *testing.T) {
 				profile.Rendition.MaxDocumentBytes = 16 << 20
 				profile.Rendition.MaxUnits = 1
 				profile.Rendition.DiscloseFilename = tc.disclose
+				if tc.name == "long.mht" {
+					profile.EvidenceLexical.MaxDocumentChars = 5
+				}
 			})
 			var profile document.ProcessingProfileV1
 			require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &profile))
@@ -51,6 +56,9 @@ func TestProcessingServiceMHTML(t *testing.T) {
 				"<html><body>banner<svg><title/><style/><script/></svg><p>Orch=\r\nard caf=C3=A9</p><script>secretcode</script>" +
 				"<ol start=3D-4><li>first</li><li>second</li><li value=3D-1>third</li><li>fourth</li></ol>" +
 				"<template shadowmode=3Dinvalid>phantomword</template><template shadowmode=3D''>emptyword</template></body></html>\r\n------=_Part_123--\r\n")
+			if tc.name == "long.mht" {
+				data = []byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: text/html\r\n\r\n<p>Résumé</p>\r\n--x--\r\n")
+			}
 			node := storeFile(t, fixture.catalog, fixture.blobs, tc.name, data, tc.mediaType)
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "web"}
 			plan := mustPlan(t, service, selector)
@@ -61,6 +69,14 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			require.Empty(t, plan.RenditionIneligibleReason)
 			require.Equal(t, "local_process", plan.Flow[0].TrustBoundary)
 			_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+			if tc.name == "long.mht" {
+				var failed *processingstore.RenditionJobFailedError
+				require.ErrorAs(t, err, &failed)
+				require.Equal(t, processingstore.RenditionFailureDocumentCharsExceeded, failed.Code)
+				require.Equal(t, 6, failed.Characters)
+				require.Equal(t, 5, failed.CharacterLimit)
+				return
+			}
 			require.NoError(t, err)
 			rendition, err := service.Rendition(t.Context(), selector, 1<<20)
 			require.NoError(t, err)

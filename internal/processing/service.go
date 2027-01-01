@@ -3182,7 +3182,6 @@ func inspectionPolicy(filename string, version corestore.ContentVersion, profile
 	maxCharacters := int64(1_000_000_000)
 	if declaredMediaType == "multipart/related" {
 		maxDepth = media.MHTMLMaxDepth
-		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
 	}
 	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
 		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
