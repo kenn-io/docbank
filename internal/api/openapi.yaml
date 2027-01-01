@@ -37005,6 +37005,11 @@ paths:
           schema:
             minLength: 1
             type: string
+        - description: Source file's modified time, RFC 3339; recorded as its original modified time. An unreadable value records none.
+          in: query
+          name: modified_at
+          schema:
+            type: string
         - description: JSON URL fetch evidence
           in: header
           name: X-Docbank-URL-Fetch

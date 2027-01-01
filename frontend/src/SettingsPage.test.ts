@@ -31,7 +31,10 @@ const schedule = (fields: Record<string, unknown> = {}) => ({
 function serve(routes: Record<string, Handler>) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
-    const handler = routes[key];
+    // Watched folders also reads the job list; a test without watch jobs need not say so.
+    const handler =
+      routes[key] ??
+      (key === "GET /api/v1/jobs" ? () => Response.json({ items: [], lanes: [] }) : undefined);
     if (!handler) throw new Error(`unexpected ${key}`);
     return handler(
       init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
@@ -1111,6 +1114,37 @@ it("shows saved watch tags as tags beside one Edit action", async () => {
   const remove = screen.getByRole("button", { name: "Remove Receipts" });
   await fireEvent.click(remove);
   expect(screen.queryByRole("button", { name: "Remove Receipts" })).toBeNull();
+});
+
+it("shows each watched folder's state and error", async () => {
+  const job = (name: string, fields: object) => ({
+    name: `watch:${name}`,
+    status: "running",
+    busy: false,
+    ...fields,
+  });
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({
+        items: [inbox, { ...inbox, name: "scans" }],
+        revision: "one",
+        restart_required: false,
+      }),
+    "GET /api/v1/jobs": () =>
+      Response.json({
+        items: [
+          job("inbox", {}),
+          job("scans", { status: "failed", error: "Source folder not found." }),
+        ],
+        lanes: [],
+      }),
+  });
+  open("watched-folders");
+  const state = async (name: string) =>
+    (await screen.findByText(name)).closest(".watch")?.textContent;
+  expect(await state("inbox")).toContain("Idle");
+  expect(await state("scans")).toContain("Failed");
+  expect(await state("scans")).toContain("Source folder not found.");
 });
 
 it("reloads watched folders changed in another window", async () => {

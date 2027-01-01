@@ -3125,6 +3125,11 @@ multipart envelope:
 - `X-Docbank-Blob-Size`: raw byte length, up to Docbank's 64 TiB
   logical-object admission ceiling.
 
+The optional `modified_at` query parameter is the source file's modified time in
+RFC 3339, such as `2020-02-02T10:00:00Z`. A new document records it as its
+original modified time. A missing or unreadable value records none and does not
+refuse the upload.
+
 The server streams the file once through Kit's durable writer and independently
 computes both values. Only after the values match, the closing multipart
 boundary verifies, and no extra parts remain does one metadata transaction grant

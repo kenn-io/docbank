@@ -56,6 +56,7 @@
     acceptPartial = $state(false),
     indexText = $state(true);
   let busy = $state(false),
+    importing = $state(false),
     error = $state(""),
     stage = $state(""),
     processed = $state(0),
@@ -145,6 +146,8 @@
         sourceSealed = true;
       }
       stage = "Checking package";
+      // The upload's byte counts do not describe the check that follows it.
+      total = 0;
       preview = await preflightPackageZIP(
         session,
         containerID,
@@ -153,7 +156,6 @@
         encoding,
         controller.signal,
       );
-      stage = "Preview ready";
     } catch (cause) {
       fail(cause);
     } finally {
@@ -162,7 +164,7 @@
   }
   async function start(): Promise<void> {
     if (!preview || busy) return;
-    busy = true;
+    busy = importing = true;
     error = "";
     if (!operationID) operationID = randomUUID();
     const submitted = details();
@@ -186,7 +188,7 @@
     } catch (cause) {
       fail(cause);
     } finally {
-      busy = false;
+      busy = importing = false;
     }
   }
   async function refresh(id: string, signal: AbortSignal): Promise<void> {
@@ -275,7 +277,7 @@
       {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
       {#if !job}
         <div class="tool-actions">
-          {#if busy}
+          {#if busy && !preview}
             <span class="tool-muted" role="status">
               <Spinner size={14} />
               {stage}{#if total}
@@ -286,6 +288,8 @@
           <Button
             tone="info"
             surface="solid"
+            busy={busy && !importing && preview !== null}
+            busyLabel="Checking package"
             disabled={busy || !file || Boolean(disabledReason)}
             onclick={() => void previewPackage()}
           >
@@ -369,15 +373,10 @@
             </p>
           {/if}
           <div class="tool-actions">
-            {#if busy}
-              <span class="tool-muted" role="status">
-                <Spinner size={14} />
-                {stage}
-              </span>
-            {/if}
             <Button
               tone="info"
               surface="solid"
+              busy={importing}
               disabled={
                 busy ||
                 currentPreview.blocking ||
