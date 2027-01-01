@@ -30,6 +30,9 @@ import (
 	"go.kenn.io/kit/packstore"
 )
 
+// ErrBuiltInModelUnsupported means there's no built-in model server for this platform.
+var ErrBuiltInModelUnsupported = errors.New("Docbank's built-in models don't run on Intel Macs.") //nolint:revive,staticcheck // Shown verbatim in the CLI and web app.
+
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
 
@@ -38,17 +41,29 @@ type LocalTextStartupError struct{ Cause error }
 func (e *LocalTextStartupError) Error() string { return e.Cause.Error() }
 func (e *LocalTextStartupError) Unwrap() error { return e.Cause }
 
-func (e *LocalTextStartupError) Summary() string {
-	failure, _ := errors.AsType[*url.Error](e.Cause)
-	failure = cmp.Or(failure, &url.Error{Err: e.Cause})
-	root := failure.Err
+// ModelErrorCause removes wrappers such as file paths and download URLs.
+func ModelErrorCause(root error) error {
 	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
 		root = next
 	}
+	return root
+}
+
+func (e *LocalTextStartupError) Summary() string {
+	if errors.Is(e.Cause, ErrBuiltInModelUnsupported) {
+		return ErrBuiltInModelUnsupported.Error()
+	}
+	return modelDownloadSummary(e.Cause)
+}
+
+func modelDownloadSummary(cause error) string {
+	failure, _ := errors.AsType[*url.Error](cause)
+	failure = cmp.Or(failure, &url.Error{Err: cause})
+	root := ModelErrorCause(failure.Err)
 	if target, err := url.Parse(failure.URL); err == nil && target.Scheme == "https" && target.Hostname() != "" {
 		return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
 	}
-	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok || strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+	if errno, ok := errors.AsType[syscall.Errno](cause); ok || strings.Contains(strings.ToLower(cause.Error()), syscall.ENOSPC.Error()) {
 		root = cmp.Or(errno, syscall.ENOSPC)
 	} else if !strings.HasPrefix(root.Error(), "HTTP ") {
 		return "Docbank couldn't download or start the model."

@@ -21,6 +21,8 @@ docbank processing profiles
 
 ## Set up local text search
 
+The built-in model doesn't run on Intel Macs.
+
 To turn on local text search from the CLI, run:
 
 ```bash

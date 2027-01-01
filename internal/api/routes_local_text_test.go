@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,11 +46,20 @@ func TestLocalTextEnabledRoute(t *testing.T) {
 	require.True(t, disabled.Load())
 }
 
+func requireUnsupportedModel(t *testing.T, response *http.Response, body string) {
+	t.Helper()
+	problem := decodeReply[api.Error](t, http.StatusServiceUnavailable, response, body)
+	require.Equal(t, "embedding_runtime_unavailable", problem.Code)
+	require.Equal(t, "Docbank's built-in models don't run on Intel Macs.", problem.Detail)
+}
+
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	var startupFailure, restartRequired, saveFailure atomic.Bool
+	var unsupported atomic.Bool
+	modelErr := fmt.Errorf("local embeddings: %w", processing.ErrBuiltInModelUnsupported)
 	startupFailure.Store(true)
 	ts, live := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
@@ -65,6 +75,9 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
 			Startup: func(_ context.Context, _ bool, model string) error {
 				assert.Equal(t, "synthetic-model", model)
+				if unsupported.Load() {
+					return modelErr
+				}
 				if restartRequired.Load() {
 					return &embedlocal.RestartRequiredError{PID: 42}
 				}
@@ -95,10 +108,16 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		}
 		deps.TextDownloadBytes = func(_ context.Context, models ...string) (int64, error) {
 			assert.Equal(t, []string{"synthetic-model"}, models)
+			if unsupported.Load() {
+				return 0, modelErr
+			}
 			return 274000000, nil
 		}
 		deps.LocalText = setup
 		deps.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+			if unsupported.Load() {
+				return api.LocalTextStatus{}, modelErr
+			}
 			return api.LocalTextStatus{DownloadBytes: 295000000}, nil
 		}
 	})
@@ -251,6 +270,14 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
 	request.Consent = true
+	unsupported.Store(true)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})
+	requireUnsupportedModel(t, response, body)
+	response, body = do(t, ts, http.MethodGet, "/api/v1/processing/local/status", nil, nil)
+	requireUnsupportedModel(t, response, body)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
+	requireUnsupportedModel(t, response, body)
+	unsupported.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
 	require.Contains(t, body, "Docbank couldn't download or start the model ("+syscall.ENOSPC.Error()+").")

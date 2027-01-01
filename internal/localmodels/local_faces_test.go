@@ -58,8 +58,12 @@ func TestFaceDownloadReviewDoesNotRemoveInstallStage(t *testing.T) {
 	stage := filepath.Join(dir, ".install-stage-synthetic")
 	require.NoError(t, os.Mkdir(stage, 0700))
 	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
-	require.NoError(t, err)
-	require.Positive(t, reviewed)
+	if intelMac {
+		require.ErrorIs(t, err, processing.ErrBuiltInModelUnsupported)
+	} else {
+		require.NoError(t, err)
+		require.Positive(t, reviewed)
+	}
 	require.DirExists(t, stage)
 }
 

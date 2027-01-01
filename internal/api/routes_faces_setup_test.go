@@ -36,7 +36,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	t.Parallel()
 	var starts atomic.Int32
 	var restartRequested atomic.Bool
-	var startupErr error
+	var startupErr, downloadErr error
 	var reviewed atomic.Int64
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		profile, descriptor, err := config.LocalFaces()
@@ -56,7 +56,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(service.Stop)
 		deps.Processing = service
-		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, nil }
+		deps.FaceDownloadBytes = func(context.Context) (int64, error) { return 90000000, downloadErr }
 		deps.Faces = &processing.FaceSetup{Service: service, Startup: func(_ context.Context, restart bool, bytes int64) error {
 			starts.Add(1)
 			restartRequested.Store(restart)
@@ -64,7 +64,11 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 			return startupErr
 		}}
 	})
+	downloadErr = fmt.Errorf("inspect face download: %w", processing.ErrBuiltInModelUnsupported)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
+	requireUnsupportedModel(t, response, body)
+	downloadErr = nil
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
 	plan := decodeReply[api.LocalTextPlan](t, http.StatusOK, response, body)
 	require.Equal(t, config.LocalFacesProfile, plan.Profile)
 	require.False(t, *plan.Enabled)
@@ -83,6 +87,9 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 			require.Zero(t, starts.Load(), "refusing HTTP consent must precede runtime startup")
 		}
 	}
+	startupErr = fmt.Errorf("install: %w", processing.ErrBuiltInModelUnsupported)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
+	requireUnsupportedModel(t, response, body)
 	restartErr := &embedlocal.RestartRequiredError{PID: 1234}
 	startupErr = fmt.Errorf("start helper: %w", restartErr)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})

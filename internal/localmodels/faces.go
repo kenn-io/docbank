@@ -40,7 +40,7 @@ func FaceDownloadBytes(ctx context.Context) (int64, error) {
 func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
 	status, err := embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir, Model: embedlocal.FaceModel, SkipOllama: true})
 	if err != nil {
-		return 0, fmt.Errorf("inspect face download: %w", err)
+		return 0, fmt.Errorf("inspect face download: %w", modelruntime.BuiltInModelError(err))
 	}
 	return status.DownloadBytes, nil
 }
