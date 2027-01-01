@@ -33,6 +33,9 @@ type PhotoImportMember struct {
 	// CaptureTime is a UTC RFC 3339 date recorded beside the file, used when
 	// the file has none of its own.
 	CaptureTime string
+	// Description is text recorded beside the file. It becomes the caption of a
+	// photo file that has none.
+	Description string
 	Physical    corestore.BlobPhysical
 }
 
@@ -95,7 +98,8 @@ type PhotoImportRequest struct {
 // PhotoImportReceipt is the progress and final receipt JSON of a
 // photo_import operation. Final receipts include every scanned ambiguity.
 // Unsupported counts scanned files whose type the import does not read, and
-// DateFiles the Google Takeout .json files matched to a picture or video.
+// DateFiles the Google Takeout .json files matched to a picture or video that
+// gave it a date or a description.
 type PhotoImportReceipt struct {
 	Added       int64                  `json:"added"`
 	Skipped     int64                  `json:"skipped"`
@@ -959,7 +963,7 @@ func (s *Photos) IngestPhotoGroup(ctx context.Context, run IngestRun, group Phot
 			result.Ambiguity = photoImportAmbiguity(reason, group.Members, nodes, roles, owners)
 			result.Added = added || created
 			result.Skipped = !result.Added
-			return s.savePhotoCaptureTimesTx(ctx, tx, group.Members)
+			return s.savePhotoSourceFactsTx(ctx, tx, group.Members, nodes)
 		}
 
 		targetID := ""
@@ -1033,9 +1037,43 @@ func (s *Photos) IngestPhotoGroup(ctx context.Context, run IngestRun, group Phot
 		result.Asset = target
 		result.Added = added || attached
 		result.Skipped = !result.Added
-		return s.savePhotoCaptureTimesTx(ctx, tx, group.Members)
+		return s.savePhotoSourceFactsTx(ctx, tx, group.Members, nodes)
 	})
 	return result, retErr
+}
+
+// savePhotoSourceFactsTx saves what was recorded beside each member.
+func (s *Photos) savePhotoSourceFactsTx(ctx context.Context, tx *sql.Tx, members []PhotoImportMember, nodes []corestore.Node) error {
+	if err := s.savePhotoCaptureTimesTx(ctx, tx, members); err != nil {
+		return err
+	}
+	return s.savePhotoDescriptionsTx(ctx, tx, members, nodes)
+}
+
+// savePhotoDescriptionsTx gives each member's description to its photo file as a
+// caption. A caption someone set or cleared stays, and the file's first XMP
+// sidecar wins over the description.
+func (s *Photos) savePhotoDescriptionsTx(ctx context.Context, tx *sql.Tx, members []PhotoImportMember, nodes []corestore.Node) error {
+	for i, member := range members {
+		if member.Description == "" {
+			continue
+		}
+		file, err := scanPhotoFile(tx.QueryRowContext(ctx, `SELECT `+photoFileLookupColumns+` FROM photo_files WHERE node_id=$1`, nodes[i].ID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading photo file of %q: %w", member.Name, err)
+		}
+		if file.Role == PhotoRoleSidecar {
+			continue
+		}
+		described := PhotoFile{Caption: member.Description, Confirmed: vaultrecord.PhotoConfirmedCaption}
+		if err := s.inheritPhotoAuthoredTx(ctx, tx, described, file); err != nil {
+			return fmt.Errorf("saving description of %q: %w", member.Name, err)
+		}
+	}
+	return nil
 }
 
 // savePhotoCaptureTimesTx records each member's date against its bytes. The

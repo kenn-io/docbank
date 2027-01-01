@@ -83,6 +83,50 @@ func TestImageEmbeddingEligibilityUsesVersionIndex(t *testing.T) {
 	require.Contains(t, plan, "SEARCH n USING INTEGER PRIMARY KEY", plan)
 }
 
+func TestVectorIndexSetCoverageUsesFullStampKey(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	plan := storetest.ExplainQueryPlan(t, s, processingstore.VectorIndexSetCoverageSQL(false), "generation")
+	require.Contains(t, plan, "(ordinal=? AND doc_key=?)", plan)
+}
+
+func TestVectorIndexSQLiteStampCoverage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := storetest.NewVectorIndexDocuments(t, storetest.New, 2)
+	source, err := d.S.CaptureVectorIndexSource(ctx, d.Space)
+	require.NoError(t, err)
+	claim, claimed, err := d.S.ClaimVectorIndexBuild(ctx, d.Space, source.ManifestChecksum, "builder", now, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan, err := d.S.PrepareVectorIndexUpdate(ctx, claim, source, false, now)
+	require.NoError(t, err)
+	require.Len(t, plan.Add, 2)
+	first, missing := plan.Add[0], plan.Add[1]
+	require.NoError(t, d.S.SaveVectorIndexSets(ctx, claim, plan.GenerationID, []processingstore.IndexedVectorSet{{
+		VectorSetID: first.VectorSetID,
+		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.Space, Vectors: [][]float32{storetest.VectorIndexQuery(1, 0)}},
+	}}, now))
+
+	_, err = d.S.PublishVectorIndexGeneration(ctx, claim, plan.GenerationID, now)
+	require.ErrorIs(t, err, processingstore.ErrVectorIndexCandidateIncomplete)
+	resumed := storetest.StageVectorIndexForTest(t, d.S, claim, source, now, storetest.VectorIndexPublish{})
+	require.Equal(t, plan.GenerationID, resumed.GenerationID)
+	require.Equal(t, []processingstore.VectorIndexMember{missing}, resumed.Add)
+	head, err := d.S.PublishVectorIndexGeneration(ctx, claim, resumed.GenerationID, now)
+	require.NoError(t, err)
+	intact, err := d.S.VectorIndexGenerationIntact(ctx, head.ID)
+	require.NoError(t, err)
+	require.True(t, intact)
+
+	ordinal := vectorStoreOrdinalForTest(t, d.S, head.ID)
+	storetest.MustExec(t, d.S.WriteDB, `INSERT INTO vector_store_stamps(ordinal,doc_key) VALUES($1,-1)`, ordinal)
+	intact, err = d.S.VectorIndexGenerationIntact(ctx, head.ID)
+	require.NoError(t, err)
+	require.False(t, intact, "an extra stamp has no matching set")
+}
+
 func TestVectorIndexSourceRejectsFuturePreview(t *testing.T) {
 	t.Parallel()
 	f := storetest.NewImageEmbeddingCatalogFixture(t)

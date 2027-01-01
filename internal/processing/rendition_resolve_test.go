@@ -199,8 +199,30 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	ref := *page.Items[0].Reference
 	_, err = s.RenditionTextWindow(ctx, RenditionWindowRequest{VaultUID: ref.VaultUID, NodeID: ref.NodeID, ContentVersionID: ref.ContentVersionID, AttachmentID: ref.RenditionAttachmentID})
 	require.NoError(t, err)
+	citation := document.TextCitation{Version: 1, VaultUID: uuid.MustParse(ref.VaultUID), NodeID: ref.NodeID,
+		ContentVersionID: uuid.MustParse(ref.ContentVersionID), ContentSHA256: ref.ContentSHA256,
+		RenditionAttachmentID: ref.RenditionAttachmentID, BuildID: ref.BuildID, RenditionSHA256: ref.RenditionSHA256, End: 1}
+	_, err = s.ResolveTextCitation(ctx, citation)
+	require.NoError(t, err)
+	outline, err := s.GetTextOutline(ctx, document.TextOutlineRequest{Citation: citation})
+	require.NoError(t, err)
+	section := document.TextSectionRequest{Citation: citation, Section: outline.EnclosingSection, MaxChars: 100}
+	_, err = s.ReadTextSection(ctx, section)
+	require.NoError(t, err)
 	_, err = s.RevokeMediaOccurrence(ctx, uuid.New().String(), receipt.OccurrenceID, "1")
 	require.NoError(t, err)
+	t.Run("saved quotation", func(t *testing.T) {
+		_, err := s.ResolveTextCitation(ctx, citation)
+		require.ErrorIs(t, err, document.ErrCitationUnavailable)
+	})
+	t.Run("saved outline", func(t *testing.T) {
+		_, err := s.GetTextOutline(ctx, document.TextOutlineRequest{Citation: citation})
+		require.ErrorIs(t, err, document.ErrCitationUnavailable)
+	})
+	t.Run("saved section", func(t *testing.T) {
+		_, err := s.ReadTextSection(ctx, section)
+		require.ErrorIs(t, err, document.ErrCitationUnavailable)
+	})
 	t.Run("selector", func(t *testing.T) {
 		result, err := s.Rendition(ctx, f.selector, 0)
 		if err == nil {

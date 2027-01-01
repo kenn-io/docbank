@@ -41,6 +41,8 @@ type xmpEnv struct {
 	blobs   *blob.Store
 	root    string
 	assetID string
+	// description is recorded beside every file the test imports.
+	description string
 }
 
 func newXMPEnv(t *testing.T, files ...photoGroupFile) *xmpEnv {
@@ -124,7 +126,7 @@ func (e *xmpEnv) importRunWithCapture(run photostore.IngestRun, folder string, c
 		require.NoError(e.t, err)
 		encoding, err := receipt.EncodingName()
 		require.NoError(e.t, err)
-		group.Members = append(group.Members, photostore.PhotoImportMember{Name: file.name, Role: file.role, BlobHash: receipt.Hash, Size: receipt.Size, MediaType: file.mime, OriginalPath: filepath.Join(e.root, folder, file.name), Physical: corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created}})
+		group.Members = append(group.Members, photostore.PhotoImportMember{Name: file.name, Role: file.role, BlobHash: receipt.Hash, Size: receipt.Size, MediaType: file.mime, OriginalPath: filepath.Join(e.root, folder, file.name), Description: e.description, Physical: corestore.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created}})
 	}
 	imported, err := e.catalog.IngestPhotoGroup(ctx, run, group)
 	require.NoError(e.t, err)
@@ -2606,6 +2608,47 @@ func TestPhotoXMPFirstSidecarBeatsCopiedValue(t *testing.T) {
 				}
 				assert.Equal(t, tc.rating, packet.Rating)
 				assert.Equal(t, tc.label, packet.Label)
+			})
+		})
+	}
+}
+
+// A picture's XMP wins over the description recorded beside the picture, whether
+// they arrive together or the XMP comes later.
+func TestPhotoXMPFirstSidecarBeatsDescription(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, caption string
+		later               bool
+	}{
+		{name: "together", body: `<dc:description>From XMP</dc:description>`, caption: "From XMP"},
+		{name: "later", body: `<dc:description>From XMP</dc:description>`, caption: "From XMP", later: true},
+		{name: "XMP without a caption", caption: "From Takeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newXMPStore(t)
+				raw := photoGroupFile{xmpRaw, photostore.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+				e.description = "From Takeout"
+				files := []photoGroupFile{raw, xmpSidecar("", tc.body)}
+				if tc.later {
+					e.assetID = e.importFiles(raw).Asset.ID
+					e.extract()
+					e.drain()
+					assert.Equal(t, "From Takeout", e.raw().Caption)
+					e.importFiles(files...)
+				} else {
+					e.assetID = e.importFiles(files...).Asset.ID
+					e.extract()
+				}
+				e.drain()
+				e.state("synced")
+				assert.Equal(t, tc.caption, e.raw().Caption)
+
+				e.importFiles(files...)
+				e.drain()
+				e.state("synced")
+				assert.Equal(t, tc.caption, e.raw().Caption, "importing again")
 			})
 		})
 	}

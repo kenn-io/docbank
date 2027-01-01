@@ -929,7 +929,7 @@ Do not treat a `409 exists` response as automatic success. Resolve the existing
 name and verify that it is the directory your workflow intended.
 
 `POST /api/v1/ingest` reads absolute paths on the daemon host and is restricted
-to loopback callers. It is not a file-upload endpoint.
+to direct loopback requests, without forwarding headers. It is not a file-upload endpoint.
 
 Before ingesting a large tree, inventory the selection first. This request
 reads filesystem metadata without opening file content or mutating the vault:

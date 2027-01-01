@@ -137,7 +137,7 @@ jobs:
           group: linux-race
           save-owner: ${{ matrix.version == 18 && matrix.suite == 'other' }}
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -504,7 +504,7 @@ jobs:
       - name: Check Huma API contract
         if: matrix.shard == 1
         run: |
-          huma=go.kenn.io/kit/cmd/huma-check@3e1f59e9011e878ec595aa04aebc8a77c5292c4d
+          huma=go.kenn.io/kit/cmd/huma-check@v0.82.0
           kit-retry 3 5 go run -n "$huma"
           go run "$huma" -fix=false -tags fts5 ./...
 
@@ -553,7 +553,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -648,7 +648,7 @@ jobs:
         run: go vet -tags fts5 ./...
 
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.6.2
         with:
           cache: true
           install: true
@@ -767,10 +767,12 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.82.0
 
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
+
       - name: Build golangci-lint
-        run: |
-          GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
-          kit-retry 3 5 make custom-gcl
+        run: kit-retry 3 5 make custom-gcl lint-workflow-retries
 
       - name: Run golangci-lint for Linux, Windows, and macOS
         run: make lint-ci LINT_GOOS=linux,windows,darwin
@@ -782,6 +784,8 @@ jobs:
     needs: changes
     if: *go-changed-outside-queue
     env:
+      # After an update, change the name and the checksum below too.
+      # renovate: datasource=github-releases depName=mstorsjo/llvm-mingw versioning=loose
       LLVM_MINGW_VERSION: "20260602"
       LLVM_MINGW_NAME: llvm-mingw-20260602-ucrt-aarch64
       LLVM_MINGW_SHA256: cb5c20fbe1808e31ada5cbe4efd9daa2fee19c91dac6ec5ca1ac46a9c7247e37

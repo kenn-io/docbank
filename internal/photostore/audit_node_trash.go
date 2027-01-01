@@ -9,7 +9,22 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 )
 
+// TrashAuditedTx is TrashNodeTx for an audited vault. The imported text of each
+// recording is trashed as its own audited operation.
 func (s *Photos) TrashAuditedTx(
+	ctx context.Context, tx *sql.Tx, node corestore.Node, ifRev int64, wholePhoto bool,
+) (corestore.Node, string, error) {
+	trashed, path, err := s.trashSubtreeAuditedTx(ctx, tx, node, ifRev, wholePhoto)
+	if err != nil {
+		return corestore.Node{}, "", err
+	}
+	if err := s.trashRecordingTextTx(ctx, tx, `recording.trashed_at=$1`, *trashed.TrashedAt); err != nil {
+		return corestore.Node{}, "", err
+	}
+	return trashed, path, nil
+}
+
+func (s *Photos) trashSubtreeAuditedTx(
 	ctx context.Context, tx *sql.Tx, node corestore.Node, ifRev int64, wholePhoto bool,
 ) (corestore.Node, string, error) {
 	snapshot, err := s.PrepareAuditedTrash(ctx, tx, node, ifRev)

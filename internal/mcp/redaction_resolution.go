@@ -93,7 +93,7 @@ func resolveNativePDF(ctx context.Context, lease *daemonLease, raw []byte, logge
 			return resolveNativePDFOutput{}, invalidToolArgumentsError()
 		}
 	}
-	if err := validateExportDestination(input.DestinationPath, false); err != nil {
+	if err := validateExportDestination(input.DestinationPath, ".json", false); err != nil {
 		return resolveNativePDFOutput{}, resolutionDestinationError(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)

@@ -1396,40 +1396,47 @@ func TestEmbeddingWorkerFencesConsentThroughProviderCall(t *testing.T) {
 
 func checkEmbeddingWorkerFencesConsentThroughProviderCall(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
-	// The fence's waiters block on channels, so synctest.Wait returns while a
-	// revocation waits for the provider call.
-	synctest.Test(t, func(t *testing.T) {
-		fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		authorized, proceed, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		fake.runtime.block = true
-		fake.runtime.onBlock = func() { close(started) }
-		worker.catalog = &observedEmbeddingCatalog{Store: fixture.catalog, afterAuthorize: func() {
-			close(authorized)
-			select {
-			case <-proceed:
-			case <-ctx.Done():
+	for _, inFlight := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			authorized, proceed, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			fake.runtime.block = true
+			fake.runtime.onBlock = func() { close(started) }
+			worker.catalog = &observedEmbeddingCatalog{Store: fixture.catalog, afterAuthorize: func() {
+				close(authorized)
+				<-proceed
+			}}
+			done := make(chan error, 1)
+			go func() { _, err := worker.ScanOnce(ctx); done <- err }()
+			<-authorized
+			if inFlight {
+				close(proceed)
+				<-started
 			}
-		}}
-		done := make(chan error, 1)
-		go func() { _, err := worker.ScanOnce(ctx); done <- err }()
-		<-authorized
-		revoked := make(chan error, 1)
-		go func() {
-			_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
-			revoked <- err
-		}()
-		synctest.Wait()
-		requireStillWaiting(t, revoked, "revocation crossed authorized provider boundary")
-		close(proceed)
-		<-started
-		synctest.Wait()
-		requireStillWaiting(t, revoked, "revocation crossed active provider call")
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-		require.NoError(t, <-revoked)
-	})
+			revoked := make(chan error, 1)
+			go func() {
+				_, err := fixture.catalog.RevokeConsent(t.Context(), processingstore.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
+				revoked <- err
+			}()
+			synctest.Wait()
+			assert.Len(t, revoked, 1, "withdrawal must return without waiting for the provider")
+			if !inFlight {
+				close(proceed)
+			}
+			synctest.Wait()
+			assert.Len(t, done, 1, "withdrawal must cancel provider work")
+			cancel()
+			require.NoError(t, <-revoked)
+			require.NoError(t, <-done)
+			if inFlight {
+				require.Equal(t, 1, fake.runtime.calls())
+			} else {
+				require.Zero(t, fake.runtime.calls())
+			}
+		})
+	}
 }
 
 func TestEmbeddingWorkerRejectsConsentRevokedBeforeProviderCall(t *testing.T) {

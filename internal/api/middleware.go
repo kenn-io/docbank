@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"go.kenn.io/kit/localrequest"
 
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/hostedvault"
@@ -45,7 +45,7 @@ func clearRequestReadDeadline(ctx context.Context) error {
 }
 
 type authenticationContextKey struct{}
-type remoteAddressContextKey struct{}
+type localRequestContextKey struct{}
 type workspaceSnapshotOwnerContextKey struct{}
 
 func workspaceSnapshotOwner(ctx context.Context) (string, bool) {
@@ -328,12 +328,13 @@ func authMiddleware(next http.Handler, key string, sessions *webSessionRegistry,
 }
 
 // loopbackMiddleware fences endpoints that grant local-filesystem
-// capability (ingest and package preflight) to loopback peers, regardless of
-// bind address or key.
+// capability (ingest and package preflight) to direct loopback requests,
+// regardless of bind address or key.
 func loopbackMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), remoteAddressContextKey{}, r.RemoteAddr))
-		if r.Method == http.MethodPost && isServerPathIngestRoute(r.URL.Path) && !isLoopbackRemote(r.RemoteAddr) {
+		local := localrequest.IsDirect(r)
+		r = r.WithContext(context.WithValue(r.Context(), localRequestContextKey{}, local))
+		if r.Method == http.MethodPost && isServerPathIngestRoute(r.URL.Path) && !local {
 			message := "server-side path ingest is loopback-only; remote clients use POST /api/v1/uploads"
 			if r.URL.Path == "/api/v1/photos/checkouts" || strings.HasPrefix(r.URL.Path, "/api/v1/photos/checkouts/") && strings.HasSuffix(r.URL.Path, "/rebind") {
 				message = "photo checkout folder binding is loopback-only; run this command on the daemon's computer"
@@ -351,18 +352,9 @@ func isServerPathIngestRoute(path string) bool {
 		path == "/api/v1/packages/preflights" || path == "/api/v1/photos/imports" || path == "/api/v1/photos/checkouts" || strings.HasPrefix(path, "/api/v1/photos/checkouts/") && strings.HasSuffix(path, "/rebind")
 }
 
-func isLoopbackRemote(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		return false
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 func isLoopbackContext(ctx context.Context) bool {
-	remoteAddr, _ := ctx.Value(remoteAddressContextKey{}).(string)
-	return isLoopbackRemote(remoteAddr)
+	local, _ := ctx.Value(localRequestContextKey{}).(bool)
+	return local
 }
 
 func timeoutMiddleware(next http.Handler) http.Handler {

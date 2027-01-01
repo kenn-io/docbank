@@ -1,3 +1,4 @@
+import { fakeDelay } from "./test-settle.js";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import {
@@ -1031,7 +1032,9 @@ it.each(["initial load", "refresh"])(
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
       const timeout = new AbortController();
-      setTimeout(() => timeout.abort(new DOMException("Timed out", "TimeoutError")), milliseconds);
+      void fakeDelay(milliseconds).then(() =>
+        timeout.abort(new DOMException("Timed out", "TimeoutError")),
+      );
       return timeout.signal;
     });
     vi.mocked(api.listFaceCandidates).mockRestore();

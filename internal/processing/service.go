@@ -2019,7 +2019,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 			return retrieval.Report{}, processingstore.ErrVectorIndexBackendUnavailable
 		}
 	}
-	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
+	searchCtx, closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
 	if err != nil {
 		return retrieval.Report{}, err
 	}
@@ -2030,7 +2030,7 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
 	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
-	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
+	report, err := prepared.searcher.Search(searchCtx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
 		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
@@ -2070,32 +2070,29 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 
 // beginSearchEgress is shared by ordinary and selected-media retrieval. The
 // selected lane calls it only after it has eligible vector candidates.
-func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
+func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (context.Context, func(), error) {
 	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
 	available, err := service.catalog.VectorIndexAvailable(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !available {
-		return nil, processingstore.ErrVectorIndexBackendUnavailable
+		return nil, nil, processingstore.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, fence, err := service.catalog.BeginProviderEgress(ctx, processingstore.ProviderOperationAuthorizationRequest{
 		Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if prepared.rerankingAuthorizer != nil {
-		prepared.rerankingAuthorizer.queryFenceHeld = true
-	}
-	return fence.Close, nil
+	return fence.ProviderContext(ctx), fence.Close, nil
 }
 
 type preparedSearch struct {
@@ -2106,7 +2103,6 @@ type preparedSearch struct {
 	limit               int
 	bindingID           string
 	authorization       document.EmbeddingAuthorization
-	rerankingAuthorizer *rerankingAuthorizer
 }
 
 func (service *Service) prepareSearch(
@@ -2199,9 +2195,8 @@ func (service *Service) prepareSearch(
 		}
 		mode = retrieval.ModeLexical
 	}
-	var rerankingAuth *rerankingAuthorizer
 	if request.Rerank {
-		rerankingAuth = &rerankingAuthorizer{catalog: service.catalog, principal: service.principal,
+		rerankingAuth := &rerankingAuthorizer{catalog: service.catalog, principal: service.principal,
 			scope: service.scope, profileFingerprint: profile.record.Fingerprint,
 			disclosureFingerprint: profile.rerankingDisclosure.Deployment}
 		searcherConfig.Reranking = retrieval.RerankingConfig{Enabled: true,
@@ -2214,8 +2209,7 @@ func (service *Service) prepareSearch(
 		return preparedSearch{}, err
 	}
 	return preparedSearch{hybridWhileBuilding: building && requestedMode == retrieval.ModeHybrid, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
-		bindingID: request.BindingID, authorization: authorization,
-		rerankingAuthorizer: rerankingAuth}, nil
+		bindingID: request.BindingID, authorization: authorization}, nil
 }
 
 func (service *Service) runEmbeddings(ctx context.Context, version corestore.ContentVersion,

@@ -49,10 +49,11 @@ type CollectionLabel struct {
 }
 
 func fromStoreCollection(collection querystore.Collection) Collection {
+	fetch, description := ingest.ReadURLFetch(collection.SourceKind, collection.SourceDescription)
 	return Collection{
-		URLFetch: ingest.ParseURLFetch(collection.SourceKind, collection.SourceDescription),
+		URLFetch: fetch,
 		ID:       collection.ID, SourceKind: collection.SourceKind,
-		SourceDescription: collection.SourceDescription, StartedAt: collection.StartedAt,
+		SourceDescription: description, StartedAt: collection.StartedAt,
 		FileCount: collection.FileCount, TotalBytes: collection.TotalBytes,
 		Label: collection.Label, LabelRevision: collection.LabelRevision,
 		LabelUpdatedAt: collection.LabelUpdatedAt,

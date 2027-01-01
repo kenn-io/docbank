@@ -14,6 +14,10 @@ later are within the
 
 ### New features
 
+- See a one-time mention of the Kenn app private beta after
+  `docbank daemon start` or in the web app. Set `KENN_NO_PROMO=1` or
+  `disable_promo = true` to never see it (see
+  [Kenn app notice](configuration.md#kenn-app-notice)).
 - Keep document content for an embedded PostgreSQL vault in Google Cloud
   Storage or Amazon S3 with `InitializePostgresObjects` and
   `OpenPostgresObjects` (see

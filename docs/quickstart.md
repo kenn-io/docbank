@@ -14,6 +14,10 @@ scratch vault:
 export DOCBANK_HOME=$(mktemp -d)
 ```
 
+Docbank works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and background commit review to your
+coding agents. [Join the private beta](https://kenn.io/#waitlist).
+
 ## Import some documents
 
 `add` copies files into the vault without modifying or deleting the originals:

@@ -21,6 +21,7 @@ import * as upload from "./upload.js";
 import { DaemonSocket } from "./upload-test-fixtures.js";
 import { selectedSourceFromNode } from "./selectedSource.js";
 import type { Node } from "./generated/docbank.js";
+import { settle } from "./test-settle.js";
 
 const vaultUUID = "22222222-2222-4222-8222-abcdef012345";
 const versionUUID = "33333333-3333-4333-8333-333333333333";
@@ -1063,7 +1064,7 @@ describe("App hosted route restoration and cross-vault isolation", () => {
     );
 
     // Flush microtasks and confirm local data never appears in the hosted workspace.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(screen.queryByText("local-secret.pdf")).toBeNull();
     expect(within(table).getByText("hosted-public.txt")).toBeTruthy();
 
@@ -1609,7 +1610,7 @@ describe("HostedVaultWorkspace regressions", () => {
       onbacktolocal: vi.fn(),
       onrefreshvaults: vi.fn(),
     });
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(within(table).getByText("q4.txt")).toBeTruthy();
     expect(screen.getByText("Integrity verified")).toBeTruthy();
     expect(calls.filter((u) => u.endsWith("/api/v1/path?path=%2F"))).toHaveLength(1);
@@ -1690,7 +1691,7 @@ describe("HostedVaultWorkspace regressions", () => {
         hits: [{ node: { ...rootFile, id: 99, name: "stale-hit.txt" }, path: "/stale-hit.txt" }],
       }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(screen.queryByText("stale-hit.txt")).toBeNull();
     expect(within(table).getByText("readme.txt")).toBeTruthy();
 
@@ -2160,7 +2161,7 @@ describe("VerifiedUploadChannel hosted progress and flow control", () => {
 
     // Wait for the initial 2-chunk window (512 KiB) and verify chunk 3 is withheld.
     await waitForBinaryCount(2);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(binaryCount).toBe(2);
 
     // Acknowledging 256 KiB opens credit for exactly one more 256 KiB chunk.
@@ -2171,7 +2172,7 @@ describe("VerifiedUploadChannel hosted progress and flow control", () => {
       verified_size: 256 * 1024,
     });
     await thirdSent;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settle();
     expect(binaryCount).toBe(3);
 
     // Aborting while paused on flow-control credit sends cancel and keeps the socket open.

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/promo"
 )
 
 var daemonCmd = &cobra.Command{
@@ -73,6 +74,7 @@ daemon running.`,
 			return err
 		}
 		printEnsured(cmd, res)
+		showPromo(cmd, layout.Root)
 		return nil
 	},
 }
@@ -341,8 +343,17 @@ daemon was running.`,
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "started (was not running): pid %d at %s (%s)\n",
 				rec.PID, rec.Address, rec.Version)
 		}
+		showPromo(cmd, layout.Root)
 		return nil
 	},
+}
+
+// showPromo prints the one-time Kenn app notice after the daemon started. A
+// configuration that cannot be read skips it.
+func showPromo(cmd *cobra.Command, root string) {
+	if cfg, err := config.Load(root); err == nil {
+		promo.Show(root, cfg.DisablePromo, cmd.OutOrStdout(), cmd.ErrOrStderr())
+	}
 }
 
 func init() {

@@ -82,12 +82,12 @@ func (s *Service) SupplyDocumentText(ctx context.Context, versionID, providerNam
 		return "", err
 	}
 	mediaType, _, _ := mime.ParseMediaType(version.MimeType)
-	source := packageSuppliedSource{provider: providerName, digest: version.BlobHash, text: literalBlock(text)}
+	source := packageSuppliedSource{provider: providerName, digest: version.BlobHash, text: text}
 	provider, profile, err := documentTextProfile(mediaType, source)
 	if err != nil {
 		return "", err
 	}
-	if utf8.RuneCountInString(source.text) > profile.EvidenceLexical.MaxSegmentRunes {
+	if utf8.RuneCountInString(document.LiteralMarkdown(text)) > profile.EvidenceLexical.MaxSegmentRunes {
 		return "", fmt.Errorf("%w: text with its backtick fences must fit in 1,048,576 characters", ErrInvalidSuppliedText)
 	}
 	record, err := pdfProfileRecord(profile)

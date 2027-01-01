@@ -323,7 +323,9 @@ func ExecuteEmbedding(
 		authorized[index].Source = sealed
 		providerInputs[index].Source = sealed
 	}
-	result, err = provider.Embed(ctx, providerInputs, authorization)
+	if ctx.Err() == nil {
+		result, err = provider.Embed(ctx, providerInputs, authorization)
+	}
 	for _, upload := range sealedUploads {
 		_ = upload.Close()
 	}

@@ -37,7 +37,7 @@ func TestNetworkHostGuardPrecedesAuthentication(t *testing.T) {
 	}
 }
 
-func TestNetworkServerPathRoutesIgnoreForwardingHeaders(t *testing.T) {
+func TestNetworkServerPathRoutesRequireDirectPeer(t *testing.T) {
 	t.Parallel()
 	handler := loopbackMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	for _, test := range []struct {
@@ -53,7 +53,7 @@ func TestNetworkServerPathRoutesIgnoreForwardingHeaders(t *testing.T) {
 		{path: "/api/v1/photos/checkouts/00000000-0000-4000-8000-000000000001/rebind", deniedReason: "daemon's computer"},
 	} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://docbank:8485"+test.path, nil)
-		r.RemoteAddr = "192.0.2.20:1234"
+		r.RemoteAddr = "127.0.0.1:1234"
 		r.Header.Set("X-Forwarded-For", "127.0.0.1")
 		r.Header.Set("Forwarded", "for=127.0.0.1")
 		w := httptest.NewRecorder()
@@ -62,9 +62,19 @@ func TestNetworkServerPathRoutesIgnoreForwardingHeaders(t *testing.T) {
 		if test.deniedReason != "" {
 			assert.Contains(t, w.Body.String(), test.deniedReason)
 		}
-		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header = http.Header{}
 		w = httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		assert.Equal(t, http.StatusNoContent, w.Code, test.path)
 	}
+}
+
+func TestNetworkHostedBrowserRequiresDirectPeer(t *testing.T) {
+	t.Parallel()
+	d := Deps{Cfg: config.Default(), WebURL: "http://docbank-synthetic.localhost:1234/"}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, d.WebURL+"api/v1/providers", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	assert.True(t, hostedBrowserAllowed(r, d, false, false))
+	r.Header.Set("X-Forwarded-For", "192.0.2.20")
+	assert.False(t, hostedBrowserAllowed(r, d, false, false))
 }

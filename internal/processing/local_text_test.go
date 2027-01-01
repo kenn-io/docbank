@@ -28,6 +28,8 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/retrieval"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
@@ -1037,6 +1039,53 @@ func TestLocalTextInheritedStartupHoldsActivity(t *testing.T) {
 	require.Zero(t, activity.Load(), "startup must release activity after installation")
 }
 
+func TestLocalTextWithdrawalSurvivesRestore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	provider := newWorkerProvider(t)
+	var calls atomic.Int64
+	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error {
+		calls.Add(1)
+		return nil
+	}}
+	fixture, setup := newLocalTextBackfillFixture(t, provider, embedder)
+	mustServiceRevoke(t, setup.Service)
+	restored := storetest.New(t)
+	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(storetest.ExportMetadata(t, fixture.catalog))))
+	blobs := mustBlobs(t, store.NewPackCatalog(restored), t.TempDir())
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	node := storeFile(t, restored, blobs, "restored.pdf", mediatest.PDF(), "application/pdf")
+	item := processingstore.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	original := setup.Service.profiles["pdf"]
+	service := mustService(t, ServiceConfig{Catalog: restored, Blobs: blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+		Profiles: map[string]ProfileConfig{"pdf": {Profile: original.portable, RenditionProvider: provider,
+			EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
+	defer service.Stop()
+	var starts []string
+	inherited := LocalTextSetup{Service: service, Selected: "pdf", Startup: func(_ context.Context, _ bool, model string) error {
+		starts = append(starts, model)
+		return nil
+	}}
+	active, err := inherited.InitializeInherited(ctx, false)
+	require.NoError(t, err)
+	require.ErrorIs(t, inherited.process(ctx, item), ErrConsentRequired)
+	require.Empty(t, provider.authorizations)
+	require.Zero(t, calls.Load())
+	require.Empty(t, starts)
+	require.False(t, active)
+	grants := service.profileConsentGrants(service.profiles["pdf"], nil)
+	granted, err := restored.GrantConsentSetIfUndecided(ctx, grants)
+	require.NoError(t, err)
+	require.False(t, granted)
+	require.NoError(t, service.grantProfileConsent(ctx, service.profiles["pdf"], nil))
+	active, err = service.ProfileConsentActive(ctx, "pdf")
+	require.NoError(t, err)
+	require.True(t, active)
+	require.NoError(t, inherited.process(ctx, item))
+	require.Len(t, provider.authorizations, 1)
+	require.Positive(t, calls.Load())
+}
+
 func TestLocalTextInheritedGrantDoesNotUndoConcurrentRevocation(t *testing.T) {
 	t.Parallel()
 	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
@@ -1480,6 +1529,44 @@ func TestLocalTextBuildingFinishes(t *testing.T) {
 	})
 }
 
+func TestPhotoConsentCannotUndoWithdrawal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		service := original.Service
+		photo := service.profiles["pdf"]
+		photo.record.Fingerprint = workerHash("photo-profile")
+		service.profiles[config.LocalPhotosProfile] = photo
+		request := service.profileConsentRequests(service.profiles["pdf"])
+		query := request[len(request)-1]
+		require.Equal(t, []string{"query_text"}, query.InputClasses)
+		setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }}
+		withdrawn := make(chan error, 1)
+		var selections int
+		setup.PhotoTextConsent = func(ctx context.Context) (bool, *time.Time, error) {
+			auth, err := fixture.catalog.AuthorizeProviderOperation(ctx, query)
+			require.NoError(t, err)
+			// Race withdrawal with the final copy, after both eligibility checks.
+			selections++
+			if selections == 3 {
+				go func() {
+					_, err := fixture.catalog.RevokeConsent(ctx, processingstore.ProcessingConsentRevocationRequest{Principal: query.Principal, Scope: query.Scope})
+					withdrawn <- err
+				}()
+				synctest.Wait()
+			}
+			return true, auth.ExpiresAt(), nil
+		}
+		_, err := setup.InitializeInherited(t.Context(), true)
+		require.NoError(t, err)
+		require.Equal(t, 3, selections)
+		require.NoError(t, <-withdrawn)
+		active, err := service.ProfileConsentActive(t.Context(), config.LocalPhotosProfile)
+		require.NoError(t, err)
+		require.False(t, active)
+	})
+}
+
 func TestPhotoConsentAfterTextSearchReenabled(t *testing.T) {
 	t.Parallel()
 	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
@@ -1712,4 +1799,30 @@ func twoProfiles(t *testing.T, providers [2]document.RenditionProvider) map[stri
 			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"}}
 	}
 	return profiles
+}
+
+func TestDocumentSearchWithdrawalDuringQuery(t *testing.T) {
+	t.Parallel()
+	provider := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
+	selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	plan := mustPlan(t, setup.Service, selector)
+	mustStart(t, setup.Service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	request := SearchRequest{Profile: "pdf", Query: "synthetic", Mode: "semantic", Limit: 10, AllLive: &querystore.SearchOptions{}}
+	require.Len(t, mustSearch(t, setup.Service, request).Results, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	provider.embed = func(ctx context.Context) error {
+		cancel()
+		return ctx.Err()
+	}
+	_, err := setup.Service.Search(ctx, request)
+	require.ErrorIs(t, err, context.Canceled)
+	provider.embed = func(ctx context.Context) error {
+		mustServiceRevoke(t, setup.Service)
+		return ctx.Err()
+	}
+	_, err = setup.Service.Search(t.Context(), request)
+	require.ErrorIs(t, err, processingstore.ErrProcessingConsentRevoked)
 }

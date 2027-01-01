@@ -225,10 +225,10 @@ func TestExportLoadFilePackagePublishesIndependentlyVerifiedArchive(t *testing.T
 	require.Equal(t, archive.Bytes(), published)
 
 	require.NoError(t, os.Mkdir(filepath.Join(dataRoot, "packs"), 0o700))
-	destinations := []string{filepath.Join(dataRoot, "docbank.db"), filepath.Join(dataRoot, "packs", "pack.bin")}
+	destinations := []string{filepath.Join(dataRoot, "export.zip"), filepath.Join(dataRoot, "packs", "pack.zip")}
 	link := filepath.Join(t.TempDir(), "vault-link")
 	if err := os.Symlink(dataRoot, link); err == nil {
-		destinations = append(destinations, filepath.Join(link, "linked.bin"))
+		destinations = append(destinations, filepath.Join(link, "linked.zip"))
 	} else {
 		t.Logf("symlink case unavailable: %v", err)
 	}
