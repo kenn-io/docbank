@@ -154,6 +154,28 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 	assert.Contains(t, out.String(), sum, "reported checksum must match the release's SHA256SUMS entry")
 }
 
+func TestUpdateThroughALinkReplacesTheProgram(t *testing.T) {
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
+	c := newFakeClient(t, ts, "0.0.1")
+	dir := t.TempDir()
+	program, link := filepath.Join(dir, "program"), filepath.Join(dir, "docbank")
+	require.NoError(t, os.WriteFile(program, []byte("old"), 0o755))
+	if err := os.Symlink(program, link); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+
+	var out strings.Builder
+	require.NoError(t, Run(t.Context(), &out, withoutDaemon(Options{
+		Yes: true, Client: &c, Root: t.TempDir(), Destination: link,
+	})), out.String())
+	got, err := os.ReadFile(program)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(runnableReleaseBinary(t), got), "the linked program must be replaced")
+	target, err := os.Readlink(link)
+	require.NoError(t, err, "the link must stay a link")
+	assert.Equal(t, program, target)
+}
+
 func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		for _, installFails := range []bool{false, true} {
@@ -165,21 +187,21 @@ func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 
 func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails bool) {
 	t.Helper()
-	ts, _ := fakeReleaseServer(t, "9.9.9", "")
+	release := ""
+	if installFails {
+		release = "not a program"
+	}
+	ts, _ := fakeReleaseServer(t, "9.9.9", release)
 	c := newFakeClient(t, ts, "0.0.1")
 	root := t.TempDir()
 	dest := filepath.Join(t.TempDir(), "docbank")
 	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-	destination := dest
-	if installFails {
-		destination = filepath.Join(dest, "docbank") // A file cannot be the staging directory.
-	}
 
 	var locked bool
 	var order []string
 	var out strings.Builder
 	err := Run(t.Context(), &out, Options{
-		Yes: true, Client: &c, Root: root, Destination: destination,
+		Yes: true, Client: &c, Root: root, Destination: dest,
 		WithLaunchLock: func(_ context.Context, gotRoot string, fn func() error) error {
 			require.Equal(t, root, gotRoot)
 			order = append(order, "lock")

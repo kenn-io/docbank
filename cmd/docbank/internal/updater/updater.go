@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"go.kenn.io/kit/pathresolve"
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/docbank/internal/corestore"
@@ -134,6 +135,11 @@ func Run(ctx context.Context, out io.Writer, opts Options) error {
 		if dest, err = os.Executable(); err != nil {
 			return fmt.Errorf("resolving current executable: %w", err)
 		}
+	}
+	// macOS reports the link a program was started through. Replace the
+	// program itself, or the link would become a second copy.
+	if dest, err = pathresolve.EvalSymlinks(dest); err != nil {
+		return fmt.Errorf("resolving links to the installed program: %w", err)
 	}
 
 	lockFn := opts.WithLaunchLock

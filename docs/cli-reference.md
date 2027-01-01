@@ -2751,6 +2751,7 @@ stopped.
 
 - `--check` prints the current and latest versions without installing.
 - `--yes` skips confirmation and is required for noninteractive installation.
+  If input ends without an answer, `update` fails and installs nothing.
 - `--force` fetches release metadata again and allows replacing an unversioned
   development build, without reinstalling an already-current release.
 
