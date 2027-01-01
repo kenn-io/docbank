@@ -29,7 +29,9 @@ authority over one vault, and Docbank remains a single-owner service.
 
 The Host allowlist rejects unconfigured names, including on wildcard binds,
 though it does not authenticate peers. List the name and port clients use, such
-as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`.
+as `docbank:8485`, in `DOCBANK_ALLOWED_HOSTS`. A vault request without the key
+returns `401`, and one with an unconfigured Host returns `403`, even with a valid
+key.
 
 Server-path ingest and preflight, backup restore, and explicit backup
 repository paths still require a loopback peer, regardless of its key or Host. A
@@ -212,28 +214,6 @@ docker exec docbank docbank daemon restart
 
 Run Docbank in the foreground with `docbank daemon run` and use the matching CLI version.
 If a shell script starts Docbank, use `exec docbank daemon run` in the script.
-
-## Check from a second container
-
-A container on the same network can check liveness without a credential:
-
-```bash
-docker run --rm --network docbank-private curlimages/curl:latest \
-  --fail http://docbank:8485/health
-```
-
-To access the vault, supply the same key through an owner-controlled client
-secret. This example lets curl read the header from standard input:
-
-```bash
-{ printf 'Authorization: Bearer '; sudo cat secrets/api-key; } | \
-  docker run --rm -i --network docbank-private curlimages/curl:latest \
-    --fail --header @- http://docbank:8485/api/v1/info
-```
-
-The URL sends `Host: docbank:8485`. Without the key, the info request returns
-`401`. An unconfigured Host returns `403`, even with a valid key. `/health`
-checks liveness; see [Probe liveness and readiness](#probe-liveness-and-readiness).
 
 ## Probe liveness and readiness
 
