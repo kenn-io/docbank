@@ -145,6 +145,25 @@ func TestObjectVaultKeepsContentWithoutItsLocalDirectoryPostgres(t *testing.T) {
 	}
 }
 
+// The object store keeps the bytes, but backups read the catalog.
+func TestObjectVaultEmptyTrashForgetsExtractedTextPostgres(t *testing.T) {
+	t.Parallel()
+	ownerDB, owner := pgtest.NewDatabase(t)
+	v := newObjectVault(t, ownerDB, owner, "documents")
+	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "vault"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	trashDocumentWithText(t, vault)
+
+	for range 2 {
+		_, err = vault.EmptyTrash(t.Context(), TrashEmptyOptions{})
+		require.NoError(t, err)
+	}
+	count, err := vault.metadata.UnattachedRenditionBuilds(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
 func TestObjectVaultKeepsNothingFromARefusedWritePostgres(t *testing.T) {
 	t.Parallel()
 	ownerDB, owner := pgtest.NewDatabase(t)

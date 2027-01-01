@@ -1309,6 +1309,23 @@ func TestMaintenanceOversizedObjectBudgetsAreRejected(t *testing.T) {
 	require.Error(t, err)
 }
 
+// trashDocumentWithText puts a document with extracted text in the trash.
+func trashDocumentWithText(t *testing.T, vault *Vault) {
+	t.Helper()
+	created, err := vault.Put(t.Context(), "/scan.pdf",
+		bytes.NewReader(storetest.CatalogBlobContents[storetest.CatalogSourceHash]), PutOptions{})
+	require.NoError(t, err)
+	for _, hash := range []string{storetest.CatalogEvidenceBlobHash, storetest.CatalogMarkdownBlobHash} {
+		_, _, err := vault.blobs.WriteContext(t.Context(), bytes.NewReader(storetest.CatalogBlobContents[hash]))
+		require.NoError(t, err)
+	}
+	storetest.SeedRenditionCatalogArtifactBlobs(t, vault.metadata)
+	storetest.PublishCatalogHead(t, vault.metadata, created.Node.CurrentVersionID,
+		storetest.CatalogProcessingProfile(t, false), storetest.TestSHA256([]byte("first index")))
+	_, err = vault.TrashPath(t.Context(), "/scan.pdf", RevisionOptions{})
+	require.NoError(t, err)
+}
+
 // Extracted text names its document's bytes, so an embedded vault that kept it
 // would copy a deleted document into every later backup.
 func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
@@ -1317,19 +1334,8 @@ func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			vault := newMaintenanceVault(t, modernc.Driver{})
-			created, err := vault.Put(t.Context(), "/scan.pdf",
-				bytes.NewReader(storetest.CatalogBlobContents[storetest.CatalogSourceHash]), PutOptions{})
-			require.NoError(t, err)
-			for _, hash := range []string{storetest.CatalogEvidenceBlobHash, storetest.CatalogMarkdownBlobHash} {
-				content := storetest.CatalogBlobContents[hash]
-				_, _, err := vault.blobs.WriteContext(t.Context(), bytes.NewReader(content))
-				require.NoError(t, err)
-			}
-			storetest.SeedRenditionCatalogArtifactBlobs(t, vault.metadata)
-			storetest.PublishCatalogHead(t, vault.metadata, created.Node.CurrentVersionID,
-				storetest.CatalogProcessingProfile(t, false), storetest.TestSHA256([]byte("first index")))
-			_, err = vault.TrashPath(t.Context(), "/scan.pdf", RevisionOptions{})
-			require.NoError(t, err)
+			trashDocumentWithText(t, vault)
+			var err error
 
 			unattached := func() int {
 				t.Helper()
@@ -1357,6 +1363,9 @@ func TestMaintenanceRemovesDeletedDocumentsText(t *testing.T) {
 				_, err = vault.GarbageCollect(t.Context(), GCOptions{DryRun: true})
 				require.NoError(t, err)
 				require.Equal(t, 1, unattached(), "a dry run removes nothing")
+				_, err = vault.GarbageCollect(t.Context(), GCOptions{Budget: WorkBudget{MaxObjects: -1}})
+				require.Error(t, err)
+				require.Equal(t, 1, unattached(), "a refused pass removes nothing")
 			}
 			_, err = vault.GarbageCollect(t.Context(), GCOptions{})
 			require.NoError(t, err)

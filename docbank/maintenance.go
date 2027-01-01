@@ -112,6 +112,9 @@ func (v *Vault) GarbageCollect(ctx context.Context, opts GCOptions) (GCReport, e
 	// so it has to go before those bytes count as unreachable. It goes once,
 	// before the first page.
 	if !opts.DryRun && opts.Budget.Cursor == "" {
+		if err := internalBudget(opts.Budget).Validate(); err != nil {
+			return GCReport{}, err
+		}
 		if _, err := maintenance.CollectUnattachedText(ctx, v.metadata, v.blobs); err != nil {
 			return GCReport{}, err
 		}

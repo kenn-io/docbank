@@ -142,6 +142,12 @@ type cursor struct {
 	Set     bool      `json:"set"`
 }
 
+// Validate reports whether a pass would accept the budget's limits.
+func (b MaintenanceBudget) Validate() error {
+	_, err := normalizeBudget(b)
+	return err
+}
+
 func normalizeBudget(budget MaintenanceBudget) (MaintenanceBudget, error) {
 	if budget.MaxObjects < 0 || budget.MaxObjects > MaxMaintenanceObjectsPerOperation || budget.MaxBytes < 0 {
 		return MaintenanceBudget{}, ErrInvalidMaintenanceBudget
@@ -408,7 +414,19 @@ func PurgeDerivatives(
 func CollectUnattachedText(
 	ctx context.Context, metadata *store.Store, blobs *blob.Store,
 ) (GCReport, error) {
-	report, err := PurgeDerivatives(ctx, metadata, blobs, processingstore.PurgeRequest{Operator: true})
+	request := processingstore.PurgeRequest{Operator: true}
+	var report DerivativePurgeReport
+	var err error
+	if blobs.UsesObjects() {
+		// Nothing deletes from an object store, so only the catalog forgets
+		// the text. Backups read the catalog.
+		err = blobs.WithMaintenance(ctx, func() error {
+			_, err := metadata.PurgeDerivatives(ctx, request)
+			return err
+		})
+	} else {
+		report, err = PurgeDerivatives(ctx, metadata, blobs, request)
+	}
 	if err != nil {
 		return GCReport{}, fmt.Errorf("removing text of deleted documents: %w", err)
 	}
