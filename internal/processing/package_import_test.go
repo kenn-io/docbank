@@ -783,6 +783,77 @@ func TestPackageImportWorkerTreatsInvalidDestinationsAsTerminal(t *testing.T) {
 	require.True(t, terminalPackageImportError(corestore.ErrNotDir))
 }
 
+// These packages pass preflight, so their strict imports must finish.
+func TestPackageImportWorkerFinishesPackagesPreflightAccepts(t *testing.T) {
+	t.Parallel()
+	checkPackageImportWorkerFinishesPackagesPreflightAccepts(t, sqlitePackageImportCatalog)
+}
+
+func checkPackageImportWorkerFinishesPackagesPreflightAccepts(t *testing.T, openCatalog openPackageImportCatalog) {
+	t.Helper()
+	withheldKey, err := productionstore.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name           string
+		records, pages int
+		indexText      bool
+		native         []byte // content of the first record's A.txt when set
+		configure      func([]loadfile.Record, *loadfile.Mapping)
+		state          string
+		members        int
+		memberPages    int
+		gaps           []string
+		keptRecord     string
+	}{
+		{name: "unmapped BEGBATES names the pages beside document IDs", records: 2, pages: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				for index := range records {
+					records[index].Fields[0].Canonical = ""
+				}
+			}, state: "complete", members: 2, memberPages: 3, gaps: []string{}},
+		{name: "two rows share a first number that no page uses", records: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				for index := range records {
+					records[index].Fields[0].Raw = "WITHHELD"
+				}
+			}, state: "complete", members: 2, gaps: []string{}},
+		{name: "a withheld parent keeps its metadata and its child", records: 2,
+			configure: func(records []loadfile.Record, _ *loadfile.Mapping) {
+				records[1].Files = nil
+				records[0].Family.ParentDocID = "DOC-B"
+			}, state: "partial", members: 1, keptRecord: withheldKey,
+			gaps: []string{"VOL001/DATA.DAT row 2: no file; metadata kept as record " + withheldKey}},
+		{name: "an empty original with supplied text", records: 3, indexText: true, native: []byte{},
+			state: "partial", members: 3,
+			gaps: []string{"VOL001/A-supplied.txt: text not indexed: the original file is empty"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nativeName := ""
+			if tc.native != nil {
+				nativeName = "A.txt"
+			}
+			env := buildPackageImportPages(t, openCatalog, tc.records, false, tc.pages, tc.indexText,
+				nativeName, tc.native, tc.configure)
+			worker, err := NewPackageImportWorker(env.config())
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(t.Context())
+			require.NoError(t, err)
+			pkg := mustPackage(t, env)
+			assert.Equal(t, tc.state, pkg.State)
+			assert.Equal(t, tc.members, pkg.MemberCount)
+			assert.Equal(t, tc.memberPages, pkg.PageCount)
+			progress, err := env.Catalog.PackageImportProgress(t.Context(), env.PackageID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.gaps, progress.Gaps)
+			if tc.keptRecord != "" {
+				row, err := env.Catalog.PackageRecord(t.Context(), env.PackageID, tc.keptRecord)
+				require.NoError(t, err)
+				assert.Contains(t, string(row.RawJSON), `"doc_id":"DOC-B"`)
+			}
+		})
+	}
+}
+
 func TestPackageImportWorkerRetainsFamilyAndMissingDeclaredPage(t *testing.T) {
 	t.Parallel()
 	env := newPackageImportTestEnv(t, 2, true, true)
