@@ -17,7 +17,7 @@ import (
 )
 
 const PDFTextProfileName = "docbank-pdf-text"
-const WebPageTextProfileName = "docbank-web-page-text"
+const WebPageTextProfileName = document.WebPageTextProfileName
 const webPageMaxDocumentBytes = 100 << 20
 const PDFTextMaxDocumentBytes = 500 << 20
 

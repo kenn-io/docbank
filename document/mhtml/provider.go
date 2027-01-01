@@ -37,7 +37,7 @@ func New(profile Profile) (*Provider, error) {
 	}
 	identity := policyVersion + "\x00" + strconv.FormatInt(profile.MaxDocumentBytes, 10)
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
-		ID: "mhtml.in-process-v1", ContractVersion: document.RenditionProviderContractVersion,
+		ID: document.MHTMLProviderID, ContractVersion: document.RenditionProviderContractVersion,
 		PolicyFingerprint: providerutil.SHA256Hex([]byte(identity)), TrustBoundary: document.RenditionTrustLocalProcess,
 		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "text", MediaType: mhtmlparse.MediaType, InputKind: document.RenditionInputOriginalFile}},
 		ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},

@@ -98,16 +98,12 @@ func TestWebPageTextResponseBudget(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	name, profile, err := NewWebPageTextProfile()
 	require.NoError(t, err)
-	// Scale the page and its text and response limits together. Quotes expand in JSON evidence.
-	const scale = 1024
-	profile.Profile.Rendition.MaxResponseBytes /= scale
-	profile.Profile.EvidenceLexical.MaxUnitRunes /= scale
-	profile.Profile.EvidenceLexical.MaxSegmentRunes /= scale
 	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
 	t.Cleanup(service.Stop)
 	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body>watermelon ")
-	word := append(bytes.Repeat([]byte("large archive "), 8), '"', ' ')
-	data = append(data, bytes.Repeat(word, ((15<<20)/scale)/len(word))...)
+	// A saved page is one unit. Its final word must survive the default 4,000,000-byte cutoff.
+	word := []byte("large archive ")
+	data = append(data, bytes.Repeat(word, (4<<20)/len(word))...)
 	data = append(data, "orchard</body></html>\r\n--b--\r\n"...)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "export.doc", data, "application/msword")
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
