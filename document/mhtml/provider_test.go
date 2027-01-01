@@ -134,6 +134,8 @@ func TestMHTMLPageText(t *testing.T) {
 		{"implied table row end", "text/html", `<table><tr hidden><td>omit<tr><td>orchard</table>`},
 		{"saved shadow root", "text/html", `<div><template shadowmode="Open"><p>orchard</p><script>omit</script></template><template>omit</template></div>`},
 		{"saved XHTML shadow root", "application/xhtml+xml", `<html><body><div><template shadowmode="CLOSED">orchard</template><template shadowmode="invalid">omit</template><template shadowmode="">omit</template><template>omit</template></div></body></html>`},
+		{"dialogs", "text/html", `<dialog>omit</dialog><dialog open>orchard</dialog><dialog open hidden>omit</dialog>`},
+		{"XHTML dialogs", "application/xhtml+xml", `<html><body><dialog>omit</dialog><dialog open="">orchard</dialog></body></html>`},
 		{"fallback", "text/html", fallback},
 		{"XHTML fallback", "application/xhtml+xml", fallback},
 		{"empty SVG", "text/html", `<svg/><p>orchard</p>`},

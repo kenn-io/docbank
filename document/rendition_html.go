@@ -137,7 +137,7 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 }
 
 func webAttribute(tag, key string) bool {
-	return tag == "ol" && (key == "start" || key == "reversed") || tag == "li" && key == "value" || tag == "template" && key == "shadowmode"
+	return tag == "ol" && (key == "start" || key == "reversed") || tag == "li" && key == "value" || tag == "template" && key == "shadowmode" || tag == "dialog" && key == "open"
 }
 
 // Return the list frame if a countdown needs its item count as the start.
@@ -207,6 +207,13 @@ func hiddenWebTag(tag string, attrs []html.Attribute) bool {
 		}
 	}
 	switch tag {
+	case "dialog":
+		for _, attr := range attrs {
+			if attr.Key == "open" {
+				return false
+			}
+		}
+		return true
 	case "template":
 		// Chromium saves rendered shadow roots as otherwise inert templates.
 		for _, attr := range attrs {
