@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
-	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/querystore"
 	"go.kenn.io/docbank/internal/storetest"
 )
@@ -45,19 +44,14 @@ func TestWebPageTextBackfill(t *testing.T) {
 	}
 	process(2)
 	require.Len(t, runner.skips, 2)
-	pages := []struct{ file, prefix, stored, word string }{
-		{"browser.mht", "", "text/plain", "watermelon"},
-		{"confluence.doc", "Date: Mon, 1 Jan 2026 00:00:00 +0000\r\nMessage-ID: <1.2@x>\r\nSubject: Exported From Confluence\r\n", "", "confluenceword"},
-		{"legacy.DOC", "", "application/msword", "legacyword"},
-		{"upload.MHTML", "", "application/octet-stream", "uploadedword"},
+	pages := []struct{ file, stored, word string }{
+		{"browser.mht", "text/plain", "watermelon"},
+		{"legacy.DOC", "application/msword", "legacyword"},
+		{"upload.MHTML", "application/octet-stream", "uploadedword"},
 	}
 	for _, page := range pages {
-		data := []byte(page.prefix + header + "--b\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<html><body><p>" + page.word[:4] + "=\r\n" + page.word[4:] + "</p></body></html>\r\n--b--\r\n")
-		typ := page.stored
-		if typ == "" {
-			typ = ingest.DetectMIME(page.file, data)
-		}
-		node := storeFile(t, fixture.catalog, fixture.blobs, page.file, data, typ)
+		data := []byte(header + "--b\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<html><body><p>" + page.word[:4] + "=\r\n" + page.word[4:] + "</p></body></html>\r\n--b--\r\n")
+		node := storeFile(t, fixture.catalog, fixture.blobs, page.file, data, page.stored)
 		if page.file == "browser.mht" {
 			items, err := runner.targets(ctx, "", 1)
 			require.NoError(t, err)
