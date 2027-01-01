@@ -102,7 +102,7 @@ func builtinTextProfile(name, adapter string, provider document.RenditionProvide
 	descriptor := provider.Descriptor()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
-		Rendition: &document.RenditionBindingV1{ //nolint:gosec // Contains a stable non-secret local binding identity.
+		Rendition: &document.RenditionBindingV1{
 			Name: "docbank-" + name, AdapterContract: adapter,
 			Descriptor:               document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint},
 			AuthorizationFingerprint: id("authorization", sourceBinding),
