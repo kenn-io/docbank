@@ -29,6 +29,7 @@ import (
 
 type vectorClaimGate struct {
 	processingOperationGate
+
 	mutate func(func() error) error
 }
 

@@ -2460,7 +2460,7 @@ func (service *Service) rebuildVectorSpace(ctx context.Context, indexer *IndexWo
 	waited := !slot.TryAcquire(1)
 	if waited {
 		if err := slot.Acquire(ctx, 1); err != nil {
-			return err
+			return fmt.Errorf("waiting for vector index build: %w", err)
 		}
 	}
 	defer slot.Release(1)
