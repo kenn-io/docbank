@@ -73,6 +73,7 @@ var (
 	ErrRemoteEmbeddingSelected   = errors.New("embedding server is selected; remove local-text.json and restart the daemon before setting up local text search")
 	ErrRenditionFailed           = processingstore.ErrRenditionJobTerminal
 	ErrRenditionOperatorRequired = processingstore.ErrRenditionJobOperatorRequired
+	errRenditionRetryPending     = errors.New("rendition job is waiting to retry")
 	ErrPDFPasswordIncorrect      = errors.New("incorrect PDF password")
 	ErrPDFPasswordsUnreadable    = errors.New("PDF passwords file can't be read; check media.pdf_passwords_file")
 	ErrPurgePlanChanged          = errors.New("derivative purge plan changed after preview")
@@ -319,7 +320,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, retryUnknown bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait, yieldOnRetry, retryUnknown bool }
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -1542,6 +1543,11 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		overdue := errors.Is(err, processingstore.ErrRenditionJobTranscriptionOverdue)
 		if err != nil && !overdue {
 			return renditionRun{}, err
+		}
+		// Local readers can move on during backoff. Remote and hosted readers
+		// wait so an outage or rate limit doesn't send every pending file.
+		if options.yieldOnRetry && current.State == processingstore.RenditionJobRetryWait {
+			return renditionRun{}, runtimeUnavailable(errRenditionRetryPending)
 		}
 		if options.noTaskWait && (overdue || current.State == processingstore.RenditionJobRetryWait &&
 			current.FailureCode == processingstore.RenditionFailureAmbiguous) {

@@ -181,6 +181,10 @@ export function characterLimitSentence(characters: number, limit: number): strin
 }
 
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
+  retry_wait: {
+    what: "Docbank hasn't finished processing this file and will keep trying.",
+    remedy: "",
+  },
   operator_required: {
     what: "Docbank couldn't finish converting this file. To try again, select the file, then Extract text. The provider may process it twice. If it still isn't converted, check the daemon log and add a re-exported copy.",
     remedy: "",
