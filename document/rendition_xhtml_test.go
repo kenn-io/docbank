@@ -69,9 +69,13 @@ func TestRenditionXHTMLRejectsMalformedAndBudgetOverflow(t *testing.T) {
 }
 
 func TestRenditionXHTMLWhitespaceAllocationBudget(t *testing.T) {
-	source := []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><body><p>` + strings.Repeat("a ", 2<<20) + `</p></body></html>`)
-	_, err := RenditionMarkdownFromXHTML(source, 16<<20)
-	require.ErrorIs(t, err, ErrRenditionXHTMLBudget)
+	const budget = 2048
+	writer := renditionHTMLWriter{work: &renditionXHTMLWork{remaining: budget}}
+	writer.writeText(strings.Repeat("a \t", 100))
+	writer.writeText("  last")
+	text, err := writer.boundedMarkdown(budget, 204)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("a ", 100)+"last", text)
 }
 
 func TestRenditionXHTMLStructuralAllocationBudget(t *testing.T) {

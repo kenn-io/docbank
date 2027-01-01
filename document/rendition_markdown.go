@@ -851,26 +851,20 @@ func (w *renditionHTMLWriter) writeText(value string) {
 		return
 	}
 	var chunk strings.Builder
-	flushChunk := func() {
-		if chunk.Len() == 0 {
-			return
-		}
-		w.appendText(chunk.String())
-		chunk.Reset()
-	}
 	for _, character := range value {
 		if unicode.IsSpace(character) {
-			flushChunk()
 			w.pendingSpace = true
 			continue
 		}
 		if w.pendingSpace {
-			flushChunk()
-			w.flushPendingSpace()
+			if chunk.Len() > 0 || w.targetHasContent() {
+				chunk.WriteByte(' ')
+			}
+			w.pendingSpace = false
 		}
 		chunk.WriteRune(character)
 	}
-	flushChunk()
+	w.appendText(chunk.String())
 }
 
 func (w *renditionHTMLWriter) collapseWhitespace(value string) string {
