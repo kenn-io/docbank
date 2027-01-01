@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -39,9 +38,12 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 	}
 	maxRunes = min(maxRunes, maxEvidenceTextBytes)
 	writer, budget := boundedRenditionWriter(len(source), maxRunes)
-	source = bytes.TrimPrefix(source, []byte{0xef, 0xbb, 0xbf})
-	decoder := newRenditionXMLDecoder(source, web)
-	var listCounts map[int64]int
+	decoder := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(source, []byte{0xef, 0xbb, 0xbf})))
+	decoder.Entity = xml.HTMLEntity
+	if web {
+		// The archive reader already decoded the page to UTF-8.
+		decoder.CharsetReader = func(_ string, body io.Reader) (io.Reader, error) { return body, nil }
+	}
 	depth, roots, skipped := 0, 0, 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -91,16 +93,10 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 				skipped = 1
 				continue
 			}
-			if !web {
+			if web {
+				writer.startWebTag(converted)
+			} else {
 				writer.startTag(converted, 0, false)
-			} else if frame := writer.startWebTag(converted); frame != nil {
-				if listCounts == nil {
-					listCounts, err = countXHTMLListItems(ctx, source)
-					if err != nil {
-						return "", err
-					}
-				}
-				frame.next = strconv.Itoa(listCounts[decoder.InputOffset()])
 			}
 		case xml.EndElement:
 			depth--
@@ -121,7 +117,12 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 				if !writer.charge(int64(len(token))) {
 					return "", ErrRenditionXHTMLBudget
 				}
-				writer.writeText(canonicalEvidenceString(string(token)))
+				text := canonicalEvidenceString(string(token))
+				if web {
+					writer.writeWebText(text)
+				} else {
+					writer.writeText(text)
+				}
 			}
 		}
 		if writer.work.exceeded || writer.linkDepthTruncated {
@@ -134,16 +135,6 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 	return writer.boundedMarkdown(budget, maxRunes)
 }
 
-func newRenditionXMLDecoder(source []byte, web bool) *xml.Decoder {
-	decoder := xml.NewDecoder(bytes.NewReader(source))
-	decoder.Entity = xml.HTMLEntity
-	if web {
-		// The archive reader already decoded the page to UTF-8.
-		decoder.CharsetReader = func(_ string, body io.Reader) (io.Reader, error) { return body, nil }
-	}
-	return decoder
-}
-
 func hiddenXHTMLElement(element xml.StartElement) bool {
 	for _, attr := range element.Attr {
 		if attr.Name.Local == "hidden" {
@@ -151,43 +142,6 @@ func hiddenXHTMLElement(element xml.StartElement) bool {
 		}
 	}
 	return false
-}
-
-// Count direct children by the byte offset of each opening ol tag. One
-// extra pass avoids rescanning a nested list for each of its ancestors.
-func countXHTMLListItems(ctx context.Context, source []byte) (map[int64]int, error) {
-	decoder := newRenditionXMLDecoder(source, true)
-	counts := make(map[int64]int)
-	var lists [maxRenditionInlineDepth + 1]int64
-	depth := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return counts, nil
-		}
-		if err != nil {
-			return nil, errors.New("invalid XHTML list")
-		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			if depth == maxRenditionInlineDepth {
-				return nil, ErrRenditionXHTMLBudget
-			}
-			if token.Name.Local == "li" && lists[depth] != 0 && !hiddenXHTMLElement(token) {
-				counts[lists[depth]]++
-			}
-			depth++
-			if token.Name.Local == "ol" {
-				lists[depth] = decoder.InputOffset()
-			}
-		case xml.EndElement:
-			lists[depth] = 0
-			depth--
-		}
-	}
 }
 
 func boundedRenditionWriter(sourceBytes, maxRunes int) (renditionHTMLWriter, int64) {

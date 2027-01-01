@@ -17,7 +17,7 @@ func TestWebHTMLTreeBudget(t *testing.T) {
 		limit int
 	}{
 		{"<p class=block hidden>abc</p>", 5},
-		{"<b hidden>abc</b>", 4 * 7},
+		{"<b hidden>abc</b>", 3*7 + 1},
 	} {
 		_, err := webHTMLForParsing(t.Context(), []byte(tc.page), tc.limit)
 		require.NoError(t, err)
@@ -102,22 +102,15 @@ func TestWebHTMLSelfClosingSVG(t *testing.T) {
 	}
 }
 
-func TestWebHTMLDescendingListCounts(t *testing.T) {
+func TestWebHTMLWhitespaceAllocationBudget(t *testing.T) {
 	t.Parallel()
-	for _, xhtml := range []bool{false, true} {
-		page := []byte("<html><body><ol reversed=''><li hidden=''>Draft</li><li>a<ol reversed=''><li hidden='hidden' value='9'>Draft</li><li>b</li></ol></li><li>c</li></ol></body></html>")
-		text, err := RenditionMarkdownFromHTML(t.Context(), page, xhtml, 1000)
-		require.NoError(t, err)
-		require.NotContains(t, text, "Draft")
-		require.Contains(t, text, "2. a")
-		require.Contains(t, text, "1. b")
-		require.Contains(t, text, "1) c")
-	}
-	text, err := RenditionMarkdownFromHTML(t.Context(), []byte("<ol start=0 reversed><li>a<li>b<li>c</ol>"), false, 1000)
+	const budget = 2048
+	writer := renditionHTMLWriter{work: &renditionXHTMLWork{remaining: budget}}
+	writer.writeWebText(strings.Repeat("a \t", 100))
+	writer.writeWebText("  last")
+	text, err := writer.boundedMarkdown(budget, 204)
 	require.NoError(t, err)
-	require.Contains(t, text, "0. a")
-	require.Contains(t, text, "-1\\. b")
-	require.Contains(t, text, "-2\\. c")
+	require.Equal(t, strings.Repeat("a ", 100)+"last", text)
 }
 
 func TestWebHTMLSeparatesTextAfterBlocks(t *testing.T) {

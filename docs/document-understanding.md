@@ -174,7 +174,8 @@ It skips other templates, controls, scripts, styles, frames, and elements
 marked `hidden`. It never runs code or loads resources. CSS layout and
 visibility rules do not apply.
 
-The reader keeps list numbers, including countdowns and explicit item values.
+The reader counts up from nonnegative list starts and item values. It ignores
+negative numbers and the `reversed` attribute.
 Inside table cells, it keeps the list text without the numbers.
 
 Set the archive size limit from 1 byte through 100 MiB. The decoded page can
@@ -186,9 +187,9 @@ or an exceeded limit prevents extraction.
 
 The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
 total. For each distinct inline formatting tag name used with the hidden
-attribute, add six to the cost of every item. For example, a page with
-hidden bold text can contain up to 149,796 items. This bounds the number
-of formatting elements the parser can copy across paragraph breaks.
+attribute, add six to the cost of each tag and text run. Attributes always
+count once. This bounds the number of formatting elements the parser can
+copy across paragraph breaks.
 HTML nesting is limited to 512 levels and XHTML nesting to 64.
 The XHTML reader allows up to 262,144 attributes per element.
 

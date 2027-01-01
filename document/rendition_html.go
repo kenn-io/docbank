@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -63,22 +63,23 @@ func nextWebToken(z *html.Tokenizer) html.TokenType {
 func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, error) {
 	hidden := make(map[string]bool)
 	z := html.NewTokenizer(bytes.NewReader(source))
-	cost := 0
+	tokens, attributes := 0, 0
 	for nextWebToken(z) != html.ErrorToken {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		tag, more := z.TagName()
-		cost++
+		tokens++
 		for more {
 			var key []byte
 			key, _, more = z.TagAttr()
-			cost++
+			attributes++
 			if string(key) == "hidden" && isHTMLFormattingTag(string(tag)) {
 				hidden[string(tag)] = true
 			}
 		}
-		if cost > limit/(1+6*len(hidden)) {
+		// Only tokens can trigger reconstruction. Count each attribute once.
+		if tokens > (limit-attributes)/(1+6*len(hidden)) {
 			return nil, ErrRenditionXHTMLBudget
 		}
 	}
@@ -109,7 +110,6 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 			if isHTMLFormattingTag(token.Data) && !hidden[token.Data] {
 				continue
 			}
-			var reversed bool
 			for more {
 				var key, val []byte
 				key, val, more = z.TagAttr()
@@ -118,14 +118,9 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 					// No other attribute matters on a hidden element.
 					break
 				}
-				if token.Data == "ol" && string(key) == "reversed" {
-					reversed = true
-				} else if len(token.Attr) == 0 && webAttribute(token.Data, string(key)) {
+				if len(token.Attr) == 0 && webAttribute(token.Data, string(key)) {
 					token.Attr = append(token.Attr, html.Attribute{Key: string(key), Val: string(val)})
 				}
-			}
-			if reversed {
-				token.Attr = append(token.Attr, html.Attribute{Key: "reversed"})
 			}
 			// Unlike raw text elements, pre decodes the escapes added above.
 			if token.Data == "xmp" || token.Data == "plaintext" {
@@ -137,48 +132,39 @@ func webHTMLForParsing(ctx context.Context, source []byte, limit int) ([]byte, e
 }
 
 func webAttribute(tag, key string) bool {
-	return tag == "ol" && (key == "start" || key == "reversed") || tag == "li" && key == "value" || tag == "template" && key == "shadowmode" || tag == "dialog" && key == "open"
+	return tag == "ol" && key == "start" || tag == "li" && key == "value" || tag == "template" && key == "shadowmode" || tag == "dialog" && key == "open"
 }
 
-// Return the list frame if a countdown needs its item count as the start.
-func (w *renditionHTMLWriter) startWebTag(token html.Token) *renditionListFrame {
-	depth := len(w.lists)
+func (w *renditionHTMLWriter) startWebTag(token html.Token) {
+	if token.Data == "br" {
+		w.writeText("\n")
+		return
+	}
 	w.startTag(token, 0, false)
-	if token.Data != "ol" || len(w.lists) == depth {
-		return nil
-	}
-	frame := &w.lists[depth]
-	frame.signed = true
-	var start string
-	for _, attr := range token.Attr {
-		switch attr.Key {
-		case "reversed":
-			frame.reversed = true
-		case "start":
-			start, _ = listOrdinal(attr.Val, true)
-		}
-	}
-	if start != "" {
-		frame.next = start
-	} else if frame.reversed {
-		return frame
-	}
-	return nil
 }
 
-func listOrdinal(value string, signed bool) (string, bool) {
-	digits, negative := strings.CutPrefix(strings.TrimSpace(value), "-")
-	if !negative {
-		return canonicalNonnegativeDecimal(value)
+// A saved page shares one work budget. Keep each text run together
+// instead of allocating a separate inline for every word and space.
+func (w *renditionHTMLWriter) writeWebText(value string) {
+	if w.inPre || w.inlineCode {
+		w.writeText(value)
+		return
 	}
-	if !signed || digits == "" || digits[0] < '0' || digits[0] > '9' {
-		return "", false
+	var chunk strings.Builder
+	for _, character := range stripUnsafeControls(value) {
+		if unicode.IsSpace(character) {
+			w.pendingSpace = true
+			continue
+		}
+		if w.pendingSpace {
+			if chunk.Len() > 0 || w.targetHasContent() {
+				chunk.WriteByte(' ')
+			}
+			w.pendingSpace = false
+		}
+		chunk.WriteRune(character)
 	}
-	n, ok := canonicalNonnegativeDecimal(digits)
-	if !ok || n == "0" {
-		return n, ok
-	}
-	return "-" + n, true
+	w.appendText(chunk.String())
 }
 
 // isHTMLFormattingTag matches the HTML5 active formatting elements that
@@ -246,22 +232,14 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 	}
 	switch node.Type {
 	case html.TextNode:
-		w.writeText(node.Data)
+		w.writeWebText(node.Data)
 		return nil
 	case html.ElementNode:
 		tag := webTag(node.Data)
 		if hiddenWebTag(tag, node.Attr) {
 			return nil
 		}
-		if frame := w.startWebTag(html.Token{Data: tag, Attr: node.Attr}); frame != nil {
-			count := 0
-			for child := node.FirstChild; child != nil; child = child.NextSibling {
-				if child.Type == html.ElementNode && child.Data == "li" && !hiddenWebTag(child.Data, child.Attr) {
-					count++
-				}
-			}
-			frame.next = strconv.Itoa(count)
-		}
+		w.startWebTag(html.Token{Data: tag, Attr: node.Attr})
 		defer w.endWebTag(tag)
 	case html.DocumentNode:
 	default:

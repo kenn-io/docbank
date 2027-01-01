@@ -87,33 +87,6 @@ func canonicalNonnegativeDecimal(value string) (string, bool) {
 	return value, true
 }
 
-func decrementListOrdinal(number string) string {
-	if number == "0" || number[0] == '-' {
-		return "-" + incrementNonnegativeDecimal(strings.TrimPrefix(number, "-"))
-	}
-	digits := []byte(number)
-	i := len(digits) - 1
-	for digits[i] == '0' {
-		digits[i] = '9'
-		i--
-	}
-	digits[i]--
-	if len(digits) > 1 && digits[0] == '0' {
-		digits = digits[1:]
-	}
-	return string(digits)
-}
-
-func incrementListOrdinal(value string) string {
-	if value == "-1" {
-		return "0"
-	}
-	if digits, negative := strings.CutPrefix(value, "-"); negative {
-		return "-" + decrementListOrdinal(digits)
-	}
-	return incrementNonnegativeDecimal(value)
-}
-
 func incrementNonnegativeDecimal(value string) string {
 	digits := []byte(value)
 	for index := len(digits) - 1; index >= 0; index-- {
@@ -197,7 +170,7 @@ func appendRenditionList(
 ) renditionListResult {
 	start := output.checkpoint()
 	var result renditionListResult
-	if list.ordered && len(list.start) <= maxOrderedListMarkerDigits && !strings.HasPrefix(list.start, "-") {
+	if list.ordered && len(list.start) <= maxOrderedListMarkerDigits {
 		result = appendRepresentableOrderedListItems(output, list, limit, indent, alternate)
 	} else {
 		result = appendRenditionListItems(output, list, limit, indent, alternate, list.ordered)
@@ -358,7 +331,7 @@ func appendRenditionListItems(
 			return result
 		}
 		if list.ordered {
-			ordinal = incrementListOrdinal(ordinal)
+			ordinal = incrementNonnegativeDecimal(ordinal)
 		}
 	}
 	return result

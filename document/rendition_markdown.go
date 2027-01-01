@@ -164,9 +164,7 @@ type renditionListFrame struct {
 	list      *renditionList
 	itemIndex int
 	// next is the number an ordered list's following item gets by default.
-	next     string
-	signed   bool
-	reversed bool
+	next string
 }
 
 // renditionHTMLWriter builds the safe rendition's semantic blocks before any
@@ -622,7 +620,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 		}
 		w.startBlock(renditionParagraph, 0)
 	case "br":
-		w.writeText("\n")
+		w.pendingSpace = true
 	case "pre":
 		if !w.inCell {
 			w.closeLinks()
@@ -851,20 +849,26 @@ func (w *renditionHTMLWriter) writeText(value string) {
 		return
 	}
 	var chunk strings.Builder
+	flushChunk := func() {
+		if chunk.Len() == 0 {
+			return
+		}
+		w.appendText(chunk.String())
+		chunk.Reset()
+	}
 	for _, character := range value {
 		if unicode.IsSpace(character) {
+			flushChunk()
 			w.pendingSpace = true
 			continue
 		}
 		if w.pendingSpace {
-			if chunk.Len() > 0 || w.targetHasContent() {
-				chunk.WriteByte(' ')
-			}
-			w.pendingSpace = false
+			flushChunk()
+			w.flushPendingSpace()
 		}
 		chunk.WriteRune(character)
 	}
-	w.appendText(chunk.String())
+	flushChunk()
 }
 
 func (w *renditionHTMLWriter) collapseWhitespace(value string) string {
@@ -917,11 +921,7 @@ func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 			return
 		}
 		w.numberListItem(frame, attributes)
-		if frame.reversed {
-			frame.next = decrementListOrdinal(frame.next)
-		} else {
-			frame.next = incrementListOrdinal(frame.next)
-		}
+		frame.next = incrementNonnegativeDecimal(frame.next)
 	}
 	frame.list.items = append(frame.list.items, renditionListItem{present: true})
 	frame.itemIndex = len(frame.list.items) - 1
@@ -931,30 +931,27 @@ func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 // numberListItem honors an ordered item's own value attribute. Markdown numbers
 // only the first item of a list, so a jump in numbering starts a new list.
 func (w *renditionHTMLWriter) numberListItem(frame *renditionListFrame, attributes []html.Attribute) {
-	value := frame.next
 	for _, attribute := range attributes {
 		if attribute.Key != "value" {
 			continue
 		}
-		if parsed, ok := listOrdinal(attribute.Val, frame.signed); ok {
-			value = parsed
+		value, ok := canonicalNonnegativeDecimal(attribute.Val)
+		if ok && len(frame.list.items) == 0 {
+			frame.list.start, frame.next = value, value
+		} else if ok && value != frame.next {
+			if !w.charge(2 * int64(unsafe.Sizeof(renditionList{}))) {
+				return
+			}
+			list := &renditionList{ordered: true, start: value, tight: frame.list.tight}
+			// Drop this frame while appending, so the new list lands beside the
+			// old one in the enclosing item.
+			depth := len(w.lists) - 1
+			w.lists = w.lists[:depth]
+			w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
+			w.lists = w.lists[:depth+1]
+			frame.list, frame.next = list, value
 		}
 		break
-	}
-	if len(frame.list.items) == 0 {
-		frame.list.start, frame.next = value, value
-	} else if frame.reversed || value != frame.next {
-		if !w.charge(2 * int64(unsafe.Sizeof(renditionList{}))) {
-			return
-		}
-		list := &renditionList{ordered: true, start: value, tight: frame.list.tight}
-		// Drop this frame while appending, so the new list lands beside the
-		// old one in the enclosing item.
-		depth := len(w.lists) - 1
-		w.lists = w.lists[:depth]
-		w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
-		w.lists = w.lists[:depth+1]
-		frame.list, frame.next = list, value
 	}
 }
 

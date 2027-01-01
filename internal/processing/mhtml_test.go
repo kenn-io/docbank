@@ -58,7 +58,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			data := []byte("Subject: Exported From Confluence\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n boundary=\"----=_Part_123\"\r\n\r\n" +
 				"------=_Part_123\r\nContent-Type: " + pageType + "; charset=UTF-8\r\nContent-Location: file:///export.html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
 				"<html><body>banner<svg><title/><style/><script/></svg><pre>Apple<br/>Orch=\r\nard caf=C3=A9</pre><script>secretcode</script>" +
-				"<ol start=3D'-4'><li>first</li><li>second</li><li value=3D'-1'>third</li><li>fourth</li></ol>" +
+				"<ol start=3D'4'><li>first</li><li>second</li><li value=3D'9'>third</li><li>fourth</li></ol>" +
 				"<template shadowmode=3D'invalid'>phantomword</template><template shadowmode=3D''>emptyword</template></body></html>\r\n------=_Part_123--\r\n")
 			if tc.name == "long.mht" {
 				data = []byte("Content-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: text/html\r\n\r\n<p>Résumé</p>\r\n--x--\r\n")
@@ -89,8 +89,8 @@ func TestProcessingServiceMHTML(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(content), "Apple\nOrchard café")
 			require.NotContains(t, string(content), "secretcode")
-			require.Contains(t, string(content), "-4\\. first")
-			require.Contains(t, string(content), "0\\. fourth")
+			require.Contains(t, string(content), "4. first")
+			require.Contains(t, string(content), "10) fourth")
 			require.Equal(t, tc.mediaType, mustVersion(t, fixture.catalog, node.CurrentVersionID).MimeType)
 			query := SearchRequest{Query: "orchard", Profile: "web", Mode: "lexical", Limit: 10,
 				Fence: SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}}}
