@@ -81,7 +81,7 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}
-	return PDFTextProfileName, builtinTextProfile("pdf-text", pdftext.AdapterContract, provider, PDFTextMaxDocumentBytes, 5_000, 1<<20), nil
+	return PDFTextProfileName, builtinTextProfile("pdf-text", pdftext.AdapterContract, provider, PDFTextMaxDocumentBytes, 16<<20, 5_000, 1<<20), nil
 }
 
 // NewWebPageTextProfile constructs the daemon's local saved web page profile.
@@ -91,10 +91,11 @@ func NewWebPageTextProfile() (string, ProfileConfig, error) {
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}
-	return WebPageTextProfileName, builtinTextProfile("web-page-text", mhtml.AdapterContract, provider, webPageMaxDocumentBytes, 1, 16<<20), nil
+	// Allow for JSON escaping in both evidence copies plus retained Markdown.
+	return WebPageTextProfileName, builtinTextProfile("web-page-text", mhtml.AdapterContract, provider, webPageMaxDocumentBytes, 256<<20, 1, 16<<20), nil
 }
 
-func builtinTextProfile(name, adapter string, provider document.RenditionProvider, maxBytes int64, maxUnits, maxUnitRunes int) ProfileConfig {
+func builtinTextProfile(name, adapter string, provider document.RenditionProvider, maxBytes, maxResponseBytes int64, maxUnits, maxUnitRunes int) ProfileConfig {
 	id := func(part string, bound ...string) string {
 		return processingstore.LengthPrefixedSHA256(append([]string{"docbank/" + name + "-" + part + "/v1"}, bound...)...)
 	}
@@ -109,7 +110,7 @@ func builtinTextProfile(name, adapter string, provider document.RenditionProvide
 			CredentialBinding:        "credential:local-" + name,
 			DeploymentFingerprint:    sourceBinding, DisclosureFingerprint: id("disclosure", sourceBinding),
 			TrustBoundary: string(descriptor.TrustBoundary), MaxDocumentBytes: maxBytes,
-			MaxResponseBytes: 16 << 20, MaxUnits: maxUnits,
+			MaxResponseBytes: maxResponseBytes, MaxUnits: maxUnits,
 			RequestedArtifacts:       []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 			UploadOptionsFingerprint: id("upload", sourceBinding),
 		},
@@ -332,7 +333,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 	r.mu.Unlock()
 	node, err := s.catalog.NodeByID(ctx, item.NodeID)
 	if err == nil {
-		if node.TrashedAt != nil {
+		if node.TrashedAt != nil || r.profileName() == WebPageTextProfileName && node.Name != item.Name {
 			return nil
 		}
 		var version corestore.ContentVersion

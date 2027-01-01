@@ -107,13 +107,13 @@ func TestProcessingServiceMHTML(t *testing.T) {
 
 func TestMHTMLFormatCoverageRequiresQualifiedProfile(t *testing.T) {
 	t.Parallel()
-	for _, size := range []int64{16 << 20, 1 << 20} {
+	for _, size := range []int64{webPageMaxDocumentBytes, 16 << 20, 1 << 20} {
 		provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: size})
 		require.NoError(t, err)
 		coverage, err := ComputeFormatCoverage([]document.RenditionDescriptor{provider.Descriptor()}, SourceMetadataImplementationID)
 		require.NoError(t, err)
 		text := processingFormatByID(t, coverage, "mhtml").Capabilities[document.CapabilityText]
-		require.Equal(t, size == 16<<20, text.State == document.CapabilityQualified)
+		require.Equal(t, size == webPageMaxDocumentBytes || size == 16<<20, text.State == document.CapabilityQualified)
 		require.Equal(t, document.CapabilityUnsupported, processingFormatByID(t, coverage, "doc").Capabilities[document.CapabilityText].State)
 	}
 }

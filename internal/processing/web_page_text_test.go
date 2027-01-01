@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/storetest"
 )
 
 func TestBuiltinPDFTextIdentity(t *testing.T) {
@@ -58,10 +59,22 @@ func TestWebPageTextBackfill(t *testing.T) {
 		if typ == "" {
 			typ = ingest.DetectMIME(page.file, data)
 		}
-		storeFile(t, fixture.catalog, fixture.blobs, page.file, data, typ)
+		node := storeFile(t, fixture.catalog, fixture.blobs, page.file, data, typ)
+		if page.file == "browser.mht" {
+			items, err := runner.targets(ctx, "", 1)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			moved := storetest.MustMove(t, fixture.catalog, node.ID, *node.ParentID, "browser.bin", node.Revision)
+			require.NoError(t, runner.process(ctx, items[0]))
+			storetest.MustMove(t, fixture.catalog, node.ID, *node.ParentID, page.file, moved.Revision)
+		}
 	}
 	process(len(pages))
 	process(0)
+	coverage, err := fixture.catalog.SearchTextCoverage(ctx, querystore.SearchOptions{MIMEType: "application/msword"}, "", "", service.profiles[name].record.Fingerprint, nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, coverage.Pending)
+	require.Equal(t, 1, coverage.NoText, "only the binary Word file lacks text")
 	pending, err := runner.Pending(ctx)
 	require.NoError(t, err)
 	require.True(t, pending)
@@ -85,4 +98,29 @@ func TestWebPageTextRejectsWordFromHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, media.CapabilityReasonUnsupported, record.Reason)
 	require.Equal(t, media.MHTMLHeaderBytes, source.Len())
+}
+
+func TestWebPageTextResponseBudget(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newPublicationFixture(t)
+	name, profile, err := NewWebPageTextProfile()
+	require.NoError(t, err)
+	// Scale the page and response budget together. Quotes expand in JSON evidence.
+	const scale = 1024
+	profile.Profile.Rendition.MaxResponseBytes /= scale
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
+	t.Cleanup(service.Stop)
+	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body>watermelon ")
+	word := append(bytes.Repeat([]byte("large archive "), 8), '"', ' ')
+	data = append(data, bytes.Repeat(word, ((15<<20)/scale)/len(word))...)
+	data = append(data, "orchard</body></html>\r\n--b--\r\n"...)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "export.doc", data, "application/msword")
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
+	plan := mustPlan(t, service, selector)
+	job := mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.Equal(t, "completed", mustStatus(t, service, job.ID).State)
+	hits, _, err := fixture.catalog.SearchExplainedLexicalCandidates(ctx, "watermelon", 10, querystore.SearchOptions{}, false)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
 }
