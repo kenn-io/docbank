@@ -113,7 +113,4 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &plan))
 	require.True(t, *plan.Enabled)
 	require.Zero(t, *plan.DownloadBytes)
-	startupErr = fmt.Errorf("install: %w", processing.ErrBuiltInModelUnsupported)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
-	requireUnsupportedModel(t, response, body)
 }

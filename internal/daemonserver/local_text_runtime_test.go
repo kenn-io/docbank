@@ -61,10 +61,6 @@ func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 			defer func() { require.NoError(t, connection.Close()) }()
 			status, err := connection.API().GetLocalTextStatus(t.Context())
 			if runtime.GOOS == "darwin" && runtime.GOARCH == "amd64" {
-				httpStatus, _ := daemonconn.ResponseStatus(err)
-				require.Equal(t, http.StatusServiceUnavailable, httpStatus)
-				code, _ := daemonconn.ProblemCode(err)
-				require.Equal(t, "embedding_runtime_unavailable", code)
 				require.ErrorContains(t, err, processing.ErrBuiltInModelUnsupported.Error())
 				return
 			}

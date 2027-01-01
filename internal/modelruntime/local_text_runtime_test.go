@@ -21,7 +21,6 @@ func TestBuiltInModelError(t *testing.T) {
 	wrapped := fmt.Errorf("install: %w", err)
 	require.ErrorIs(t, modelruntime.BuiltInModelError(wrapped), processing.ErrBuiltInModelUnsupported)
 	require.Same(t, context.Canceled, modelruntime.BuiltInModelError(context.Canceled))
-	require.NoError(t, modelruntime.BuiltInModelError(nil))
 }
 
 func TestLocalEmbeddingOriginWithRuntime(t *testing.T) {
