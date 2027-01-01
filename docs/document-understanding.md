@@ -186,10 +186,9 @@ or undecodable page, a page without readable text, a broken MIME structure,
 or an exceeded limit prevents extraction.
 
 The HTML reader counts tags, attributes, and text runs, up to 1,048,576 in
-total. For each distinct inline formatting tag name used with the hidden
-attribute, add six to the cost of each tag and text run. Attributes always
-count once. This bounds the number of formatting elements the parser can
-copy across paragraph breaks.
+total. Marking an inline formatting element such as `<a>`, `<b>` or `<font>` as
+`hidden` lowers this limit: one such element name leaves room for at most about
+149,000 tags and text runs, and each additional name lowers it further.
 HTML nesting is limited to 512 levels and XHTML nesting to 64.
 The XHTML reader allows up to 262,144 attributes per element.
 
