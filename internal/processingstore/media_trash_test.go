@@ -3,6 +3,8 @@ package processingstore_test
 import (
 	"bytes"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/corestore"
@@ -119,6 +121,47 @@ func checkRecordingTrashTakesItsText(t *testing.T, open func(*testing.T) *store.
 	require.NoError(t, err)
 	requireTrashed(true, transcript, caption, late, shared)
 	requireTrashed(false, first.node.ID)
+}
+
+func TestRecordingRestoreKeepsEarlierTextDeletionWithEqualClockTimes(t *testing.T) {
+	t.Parallel()
+	for _, audited := range []bool{false, true} {
+		name := "ordinary"
+		if audited {
+			name = "audited"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := storetest.New(t)
+				recording := retainRecording(t, s, "call")
+				recording.inputs = "/call/text/"
+				discarded := recording.addInput(t, processingstore.MediaInputTranscript, "discarded transcript")
+				retained := recording.addInput(t, processingstore.MediaInputCaption, "retained caption")
+				if audited {
+					storetest.SeedInitialAuditAuthority(t, s, recording.folder.ID)
+				}
+				before := time.Now()
+				for _, id := range []int64{discarded, recording.node.ID} {
+					_, _, err := s.Trash(t.Context(), id, corestore.UnconditionalRev)
+					require.NoError(t, err)
+				}
+				var late int64
+				if !audited {
+					late = recording.addInput(t, processingstore.MediaInputTranscript, "late transcript")
+				}
+				// Both deletions run in the same clock tick, as can happen on Windows.
+				require.Equal(t, before, time.Now())
+				_, _, err := s.Restore(t.Context(), recording.node.ID, corestore.UnconditionalRev)
+				require.NoError(t, err)
+				require.NotNil(t, storetest.MustNode(t, s, discarded).TrashedAt)
+				require.Nil(t, storetest.MustNode(t, s, retained).TrashedAt)
+				if late != 0 {
+					require.Nil(t, storetest.MustNode(t, s, late).TrashedAt)
+				}
+				require.NoError(t, s.ValidateMetadata(t.Context()))
+			})
+		})
+	}
 }
 
 func TestAuditedRecordingTrashTakesItsText(t *testing.T) {

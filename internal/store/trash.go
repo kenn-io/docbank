@@ -51,7 +51,11 @@ func (s *Store) Trash(ctx context.Context, id, ifRev int64) (corestore.Node, str
 		if origPath, err = corestore.PathOf(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.TrashNodeTx(ctx, tx, n, corestore.NowRFC3339(), false); err != nil {
+		now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+		if err != nil {
+			return err
+		}
+		if err := s.TrashNodeTx(ctx, tx, n, now, false); err != nil {
 			return err
 		}
 		trashed, err = corestore.NodeByIDTx(ctx, tx, id)
@@ -104,7 +108,11 @@ func (s *Store) TrashPathRevision(
 		if origPath, err = corestore.PathOf(ctx, tx, n.ID); err != nil {
 			return err
 		}
-		if err := s.TrashNodeTx(ctx, tx, n, corestore.NowRFC3339(), false); err != nil {
+		now, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+		if err != nil {
+			return err
+		}
+		if err := s.TrashNodeTx(ctx, tx, n, now, false); err != nil {
 			return err
 		}
 		trashed, err = corestore.NodeByIDTx(ctx, tx, n.ID)

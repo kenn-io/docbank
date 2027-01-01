@@ -94,9 +94,13 @@ func (s *Audit) PrepareAuditedTrash(
 	if err != nil {
 		return snapshot, err
 	}
+	recordedAt, err := corestore.NextTrashTimestampTx(ctx, tx, corestore.NowRFC3339())
+	if err != nil {
+		return snapshot, err
+	}
 	snapshot = AuditedTrashSnapshot{
 		Authority: authority, Scope: scope, NodeSequence: nodeSequence,
-		OperationID: operationID, RecordedAt: corestore.NowRFC3339(),
+		OperationID: operationID, RecordedAt: recordedAt,
 		PriorNodes: priorNodes, PriorSubtree: priorSubtree,
 		PriorPaths: priorPaths, SubtreeIDs: subtreeIDs,
 	}
