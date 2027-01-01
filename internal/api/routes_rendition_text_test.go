@@ -854,8 +854,8 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 	checkReader("archive", "unprocessed")
 	request["allow_web_page_fallback"] = true
 	checkReader(name, "ready")
-	fixture := publishRenditionTextSourceFixture(t, s, cfg, node, "Configured page text")
-	checkReader("archive", "ready")
+	fixture := publishRenditionTextSourceFixture(t, s, cfg, node, "MIME-Version: 1.0")
+	checkReader(name, "ready")
 	request["observed"] = map[string]any{
 		"configuration": "configured", "profile_fingerprint": fixture.profile.Fingerprint,
 		"generation_id": fixture.generation, "coverage_state": "complete",
@@ -864,6 +864,7 @@ func TestRenditionTextHTTPWebPage(t *testing.T) {
 	checkReader("archive", "ready")
 	delete(request, "observed")
 	delete(request, "allow_web_page_fallback")
+	checkReader("archive", "ready")
 	delete(request, "profile")
 	checkReader("archive", "ready")
 	request["observed"] = map[string]any{"configuration": "profile_required"}

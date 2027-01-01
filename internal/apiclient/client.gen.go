@@ -35491,7 +35491,7 @@ type RenditionTextRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema *string `json:"$schema,omitempty"`
 
-	// AllowWebPageFallback Use decoded web page text if the automatically selected search profile has no reading
+	// AllowWebPageFallback Prefer decoded web page text over the automatically selected search profile
 	AllowWebPageFallback *bool  `json:"allow_web_page_fallback,omitempty"`
 	BlobHash             string `json:"blob_hash"`
 

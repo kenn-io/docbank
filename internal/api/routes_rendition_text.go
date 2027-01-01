@@ -39,7 +39,7 @@ type renditionTextRequest struct {
 	BlobHash             string                 `json:"blob_hash" pattern:"^[0-9a-f]{64}$"`
 	Size                 int64                  `json:"size" minimum:"0"`
 	Profile              string                 `json:"profile,omitempty" maxLength:"128"`
-	AllowWebPageFallback bool                   `json:"allow_web_page_fallback,omitempty" doc:"Use decoded web page text if the automatically selected search profile has no reading"`
+	AllowWebPageFallback bool                   `json:"allow_web_page_fallback,omitempty" doc:"Prefer decoded web page text over the automatically selected search profile"`
 	ExactRendition       bool                   `json:"exact_rendition,omitempty" doc:"Resolve the exact observed active rendition independently of the current default profile"`
 	Observed             *renditionTextObserved `json:"observed,omitempty"`
 }
@@ -213,39 +213,39 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	return pages
 }
 
-// Keep pinned readings and the selected reader's active text. Otherwise use
-// decoded web page text for automatic selections or supplied text for recordings.
+// A live search may select a reader that indexed the encoded source.
+// Prefer the decoded page only for that automatic selection.
 func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	observed := request.Observed
-	if observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
+	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
 		return request, selection, nil
 	}
-	if fingerprint := selection.Coverage.ProfileFingerprint; observed == nil && fingerprint != "" {
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+	var readers []collectionProfileSelection
+	add := func(name string) {
+		readers = append(readers, selection.configured(name, processingProfileFingerprint(d, name)))
+	}
+	if request.Profile != "" && request.AllowWebPageFallback {
+		add(processing.WebPageTextProfileName)
+	}
+	if request.Observed == nil {
+		readers = append(readers, selection)
+	}
+	if request.Profile == "" {
+		add(processing.WebPageTextProfileName)
+	}
+	add(processing.SuppliedMediaProfileName)
+	add(processing.SuppliedCaptionProfileName)
+	for _, candidate := range readers {
+		if candidate.Coverage.ProfileFingerprint == "" {
+			continue
+		}
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, candidate.Coverage.ProfileFingerprint)
 		if err == nil {
-			return request, selection, nil
+			request.Observed = nil
+			return request, candidate, nil
 		}
 		if !errors.Is(err, corestore.ErrNotFound) {
 			return request, selection, FromStoreError(err)
 		}
-	}
-	for _, name := range []string{processing.WebPageTextProfileName, processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
-		if name == processing.WebPageTextProfileName && request.Profile != "" && !request.AllowWebPageFallback {
-			continue
-		}
-		fingerprint := processingProfileFingerprint(d, name)
-		if fingerprint == "" {
-			continue
-		}
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-		if errors.Is(err, corestore.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return request, selection, FromStoreError(err)
-		}
-		request.Observed = nil
-		return request, selection.configured(name, fingerprint), nil
 	}
 	return request, selection, nil
 }

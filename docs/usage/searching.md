@@ -790,9 +790,9 @@ counts as having no text, so it needs OCR.
 
 Docbank also indexes [saved web pages](../document-understanding.md#extract-saved-web-pages-locally)
 in new and existing `.mhtml`, `.mht`, and `.doc` files. The **Text** tab shows
-the decoded page unless the selected reader has already published its own text.
-If the vault also indexed the file as plain text, words in the encoded source
-still match.
+the decoded page for live meaning searches, even when the match or excerpt
+comes from the encoded source. Outside live search, a configured reader's
+published text takes precedence. An explicit reader or saved reading stays selected.
 
 Office-document text, unpublished email attachments, and text from images
 through optical character recognition (OCR) require explicit processing. You

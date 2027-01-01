@@ -770,8 +770,9 @@ the stricter evidence route adding mandatory identity preconditions to the same
 bounded reader.
 
 When search chooses a profile automatically, send `allow_web_page_fallback: true`
-with `POST /api/v1/renditions/text` to get decoded saved page text if that
-profile has no reading. Omit the flag when the user chose the profile.
+with `POST /api/v1/renditions/text` and the profile name to prefer decoded
+saved page text over that profile's reading. Omit the flag when the user
+chose the profile. Without a profile name, the default reader's text comes first.
 An observed attachment or build always pins the reading.
 
 #### Retained text citations
