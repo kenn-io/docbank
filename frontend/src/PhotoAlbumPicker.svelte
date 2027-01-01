@@ -10,8 +10,9 @@
   let error = $state("");
   let element = $state<HTMLDivElement>();
   const target = $derived(albums.items.find((album) => album.id === albums.targetID));
-  // Album names cannot contain NUL, so option keys cannot collide with valid names.
-  const choiceKey = (id: string) => `\0${id}`;
+  // Typeahead searches keys too. Hide UUIDs in private-use characters and reserve NUL for keys.
+  const choiceKey = (id: string) =>
+    "\0" + id.replace(/./g, (c) => String.fromCharCode(0xe000 + c.charCodeAt(0)));
 
   // Keys aren't names, so Typeahead can't see an exact name match itself; hide Create for one.
   let query = $state("");

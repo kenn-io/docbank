@@ -6,8 +6,8 @@
     autoReposition,
     dismissable,
     floatingPopoverStyle,
-    foldText,
     isComposingKey,
+    matchesWords,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import { onDestroy, tick } from "svelte";
@@ -87,11 +87,10 @@
     ...createdTags.filter((tag) => !tags.some((item) => item.id === tag.id)),
   ]);
   const typedName = $derived(query.trim().normalize("NFC"));
+  const matchesName = $derived(matchesWords(typedName));
   const filteredTags = $derived(
     catalog.filter(
-      (tag) =>
-        !excludedTagIDs.includes(tag.id) &&
-        (!searchable || foldText(tag.name).includes(foldText(typedName))),
+      (tag) => !excludedTagIDs.includes(tag.id) && (!searchable || matchesName([tag.name])),
     ),
   );
   const canCreate = $derived(

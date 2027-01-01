@@ -193,15 +193,15 @@ it.each(["Enter", "Escape"])("leaves %s to an input method that is composing", a
 it("offers accented tags to a name typed without its marks", async () => {
   mountTagPicker({
     tags: [
-      { ...tags[2]!, name: "Müller" },
+      { ...tags[2]!, name: "Müller invoices" },
       { ...tags[0]!, name: "Зайка" },
     ],
     placeholder: "Tag name",
     session: "session",
   });
   const input = screen.getByRole("combobox", { name: "Tag to assign" });
-  await fireEvent.input(input, { target: { value: "muller" } });
-  expect(screen.getByRole("option", { name: "Müller (4)" })).toBeTruthy();
+  await fireEvent.input(input, { target: { value: "invoices muller" } });
+  expect(screen.getByRole("option", { name: "Müller invoices (4)" })).toBeTruthy();
   await fireEvent.input(input, { target: { value: "заи" } });
   expect(screen.queryByRole("option", { name: "Зайка (2)" })).toBeNull();
 });

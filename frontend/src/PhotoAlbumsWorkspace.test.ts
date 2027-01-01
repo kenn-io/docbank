@@ -28,17 +28,6 @@ afterEach(() => {
 });
 const album = photoAlbum({ included_count: 2, member_count: 2 });
 
-it("finds an existing album when its words are typed in reverse order", async () => {
-  const { albums } = setup();
-  albums.items = [{ ...album, name: "Invoice, Acme" }];
-  await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
-  await fireEvent.click(screen.getByRole("button", { name: /Add to album/ }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Find or create an album" }), {
-    target: { value: "acme invoice" },
-  });
-  expect(screen.getByRole("option", { name: "Invoice, Acme" })).toBeTruthy();
-});
-
 it("requires acknowledgement before retrying an album creation after a network failure", async () => {
   const fetcher = vi
     .fn()
@@ -294,7 +283,7 @@ it("refreshes previews and summary counts inside an album", async () => {
   expect(load).toHaveBeenCalledTimes(1);
 });
 
-it.each(["uuid", "prefixed", "Unicode after deletion", "delayed create", "exact name"])(
+it.each(["uuid", "prefixed", "Unicode after deletion", "delayed create", "exact name", "words"])(
   "chooses or creates albums from the picker: %s",
   async (kind) => {
     const created = { ...album, id: "22222222-2222-4222-8222-000000000070", name: "Summer" };
@@ -311,10 +300,18 @@ it.each(["uuid", "prefixed", "Unicode after deletion", "delayed create", "exact 
             .mockResolvedValue(albumResponse([album]));
     if (kind === "delayed create" || kind === "exact name") vi.stubGlobal("fetch", fetcher);
     const { photos, albums } = setup();
-    if (kind === "delayed create" || kind === "exact name") {
+    if (kind === "delayed create" || kind === "exact name" || kind === "words") {
+      if (kind === "words") albums.items = [{ ...album, name: "Invoice, Acme" }];
       await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
       await fireEvent.click(screen.getByRole("button", { name: /Add to album/ }));
       const input = screen.getByRole("combobox", { name: "Find or create an album" });
+      if (kind === "words") {
+        await fireEvent.input(input, { target: { value: "acme invoice" } });
+        expect(screen.getByRole("option", { name: "Invoice, Acme" })).toBeTruthy();
+        await fireEvent.input(input, { target: { value: "acme 1" } });
+        expect(screen.queryByRole("option", { name: "Invoice, Acme" })).toBeNull();
+        return;
+      }
       await fireEvent.input(input, {
         target: { value: kind === "exact name" ? "Trip" : "Summer" },
       });
