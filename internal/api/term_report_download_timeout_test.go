@@ -30,7 +30,7 @@ func TestTermReportDirectDownloadsOutliveRequestTimeout(t *testing.T) {
 			expression[j] = 'a' + byte(rng.IntN(26))
 		}
 		request.Terms = append(request.Terms, report.Term{Number: i, Expression: string(expression), Syntax: "simple",
-			Dates: report.DateRange{Start: "2026-01-01", End: "2026-12-31"}})
+			Dates: report.DateRange{Start: "2026-01-01", End: "2099-12-31"}})
 	}
 	summary := doJSON[report.Summary](t, ts, http.MethodPost, "/api/v1/search-exports", nil, request, http.StatusOK)
 	for _, format := range []string{"csv", "bundle"} {

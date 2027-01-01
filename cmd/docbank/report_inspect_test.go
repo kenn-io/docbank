@@ -140,7 +140,7 @@ func TestReportHistoryShortPageOutput(t *testing.T) {
 	for number := 1; number <= 128; number++ {
 		request.Terms = append(request.Terms, report.Term{Number: number,
 			Expression: strings.Repeat("🧪", 8192), Syntax: "simple",
-			Dates: report.DateRange{Start: "2024-01-01", End: "2026-12-31"}})
+			Dates: report.DateRange{Start: "2024-01-01", End: "2099-12-31"}})
 	}
 	observed := time.Date(2026, 9, 20, 15, 0, 0, 0, time.UTC)
 	for _, id := range []string{strings.Repeat("b", 48), strings.Repeat("c", 48)} {

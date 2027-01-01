@@ -23,7 +23,7 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 	now := time.Date(2026, 9, 20, 15, 30, 0, 0, time.UTC)
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC", CoverageMode: "strict",
 		Terms: []report.Term{{Number: 1, Expression: "alpha", Syntax: "simple",
-			Dates: report.DateRange{Start: "2024-01-01", End: "2026-12-31"}}}}
+			Dates: report.DateRange{Start: "2024-01-01", End: "2099-12-31"}}}}
 	item := querystore.TermReportHistory{Request: request, Summary: report.Summary{
 		ID: strings.Repeat("a", 48), State: report.StateComplete, ObservedAt: now, ExpiresAt: now.Add(30 * time.Minute),
 		Terms: request.Terms, Counts: []report.Counts{{Hits: 2}},
@@ -84,7 +84,7 @@ func checkTermReportHistoryBoundsRetentionAcrossRestore(t *testing.T, open func(
 	s := open(t)
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC", CoverageMode: "strict",
 		Terms: []report.Term{{Number: 1, Expression: "synthetic", Syntax: "simple",
-			Dates: report.DateRange{Start: "2024-01-01", End: "2026-12-31"}}}}
+			Dates: report.DateRange{Start: "2024-01-01", End: "2099-12-31"}}}}
 	start := time.Date(2026, 9, 20, 15, 0, 0, 0, time.UTC)
 	for i := range 101 {
 		now := start.Add(time.Duration(i) * time.Second)
@@ -118,7 +118,7 @@ func TestTermReportHistoryAcceptsMaximumValidTermText(t *testing.T) {
 	for number := 1; number <= 128; number++ {
 		request.Terms = append(request.Terms, report.Term{Number: number,
 			Expression: strings.Repeat("🧪", 8192), Syntax: "simple",
-			Dates: report.DateRange{Start: "2024-01-01", End: "2026-12-31"}})
+			Dates: report.DateRange{Start: "2024-01-01", End: "2099-12-31"}})
 	}
 	_, err := report.NormalizeRequest(request)
 	require.NoError(t, err)
