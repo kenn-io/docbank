@@ -28,6 +28,17 @@ afterEach(() => {
 });
 const album = photoAlbum({ included_count: 2, member_count: 2 });
 
+it("finds an existing album when its words are typed in reverse order", async () => {
+  const { albums } = setup();
+  albums.items = [{ ...album, name: "Invoice, Acme" }];
+  await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
+  await fireEvent.click(screen.getByRole("button", { name: /Add to album/ }));
+  await fireEvent.input(screen.getByRole("combobox", { name: "Find or create an album" }), {
+    target: { value: "acme invoice" },
+  });
+  expect(screen.getByRole("option", { name: "Invoice, Acme" })).toBeTruthy();
+});
+
 it("requires acknowledgement before retrying an album creation after a network failure", async () => {
   const fetcher = vi
     .fn()
