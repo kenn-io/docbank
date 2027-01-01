@@ -483,7 +483,8 @@ func classifyVoyageEmbeddingError(err error) (processing.EmbeddingProviderFailur
 	return processing.EmbeddingProviderPermanent, 0
 }
 
-// BuiltInModelError translates only the missing server bundle error.
+// BuiltInModelError returns processing.ErrBuiltInModelUnsupported when err says
+// Kit has no model server for Intel Macs. It returns any other err unchanged.
 func BuiltInModelError(goos, goarch string, err error) error {
 	if err != nil && goos == "darwin" && goarch == "amd64" {
 		// Kit returns a fresh error for each lookup, so errors.Is can't match it.

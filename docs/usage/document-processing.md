@@ -21,7 +21,7 @@ docbank processing profiles
 
 ## Set up local text search
 
-On Intel Macs, the built-in model can't run, so [configure an embedding server](../configuration.md#text-service-configuration) in `config.toml` instead.
+The built-in model doesn't run on Intel Macs. To search documents by meaning on one, [configure an embedding server](../configuration.md#text-service-configuration) in `config.toml`.
 
 To turn on local text search from the CLI, run:
 
@@ -457,6 +457,8 @@ Dismissing the suggestion removes it, and purging the photo version removes it
 too.
 
 ## Turn on face suggestions
+
+The built-in face model doesn't run on Intel Macs, so you can't turn on face suggestions there.
 
 In **Photos → People**, review the download and processing scope, then choose
 **Turn on**. You can also run `docbank processing faces` in a terminal to review

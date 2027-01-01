@@ -801,7 +801,7 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
 	if status.RestartRequired {
-		// A built-in download estimate mustn't block a configured server restart.
+		// Failing to size the built-in model mustn't block a pending restart.
 		return status, nil
 	}
 	return status, err
