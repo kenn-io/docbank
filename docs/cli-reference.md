@@ -1626,7 +1626,7 @@ bounds when supplied. An empty result uses `"hits": []`.
 The daemon indexes current `text/*`, JSON, JSONL, Ruby, shell script, and
 SubRip subtitle blobs up to 16 MiB in
 [UTF-8, marked UTF-16, or Windows-1252](usage/searching.md#text-extraction)
-after a complete verified read, and also indexes PDF text locally in the
+after a complete verified read, and also indexes PDFs and saved web pages locally in the
 background. Office extraction and OCR require configured profiles. Ordinary
 search uses words in names and indexed text, while explicit processing search
 uses the form below. Saved queries and highlight sets use a separate
@@ -1971,7 +1971,8 @@ exit nonzero. The output includes the
 [Markdown envelope and body-relative navigation](architecture/document-derivatives.md#sanitized-markdown-contract).
 
 `window` reads bounded Markdown from the current version. It prefers supplied scan or photo text.
-Otherwise, it asks you to choose when several renditions have text.
+It uses built-in saved page text only when no other rendition has text.
+Otherwise, it asks you to choose between multiple remaining readings.
 You can pin the selection with `--version`, `--profile`, and
 `--attachment`. A rendition whose profile is no longer configured is identified
 by fingerprint. `window` prints a pinned continuation command and does not
@@ -2527,6 +2528,7 @@ lanes with concurrency 1. Cancellation stays available while settings are
 unreadable.
 
 Every daemon registers `text:pdf` for automatic local PDF text,
+`text:web-page` for saved web pages and Confluence Word exports,
 `extract:plain-text`, `extract:source-metadata`, `extract:photo-sidecars`,
 `derive:photo-quality`, and `maintenance:auxiliary-checksums`.
 `process:renditions` appears only when a rendition provider is bound, and

@@ -499,12 +499,61 @@ it("opens verified text context for a selected result from a plain top-bar searc
     "private",
     undefined,
     expect.any(AbortSignal),
+    true,
   );
 
   // A quoted phrase reaches the marks as one term, not split on whitespace.
   await submitSearch('"tax return"');
   await waitFor(() => expect(queryMarks()).toEqual(["tax return"]));
   expect(harness.searchHighlightQueries).toEqual(["needle", '"tax return"']);
+});
+
+it("reads a saved web page's decoded text from a meaning search", async () => {
+  const file = { ...node(2, "page.mht", baseVersion), mime_type: "multipart/related" };
+  const harness = installHarness({
+    profiles: [rerankingProfile],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
+  });
+  const actual = await vi.importActual<typeof rendition>("./renditionText.js");
+  vi.mocked(rendition.resolveRenditionText).mockImplementation(actual.resolveRenditionText);
+  vi.mocked(rendition.readVerifiedRenditionText).mockResolvedValue("A decoded needle.");
+  const requests: Record<string, unknown>[] = [];
+  const serve = harness.fetchMock.getMockImplementation()!;
+  harness.fetchMock.mockImplementation(async (input, init) => {
+    if (String(input) !== "/api/v1/renditions/text") return serve(input, init);
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    const { node_id, revision, version_id, blob_hash, size } = body;
+    return Response.json({
+      state: "ready",
+      source: { node_id, revision, version_id, blob_hash, size, media_type: file.mime_type },
+      profile: {
+        name: "docbank-web-page-text",
+        configuration: "configured",
+        fingerprint: "9".repeat(64),
+      },
+      generation_id: "",
+      attachment_id: "d".repeat(64),
+      build_id: "e".repeat(64),
+      artifact: {
+        id: "synthetic-text",
+        sha256: "f".repeat(64),
+        size: 100,
+        media_type: "text/markdown; charset=utf-8",
+      },
+    });
+  });
+
+  render(App);
+  await screen.findByRole("checkbox", { name: "Rerank results" });
+  await submitSearch("needle");
+  await fireEvent.click((await screen.findByText("needle excerpt")).closest("tr")!);
+  await fireEvent.click(await screen.findByRole("tab", { name: "Text" }));
+
+  const text = await screen.findByLabelText("Verified text of page.mht");
+  await waitFor(() => expect(text.textContent).toBe("A decoded needle."));
+  expect(requests.at(-1)).toMatchObject({ profile: "private", allow_web_page_fallback: true });
 });
 
 it.each([

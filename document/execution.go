@@ -8,11 +8,14 @@ import (
 	"reflect"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/canonical"
 )
 
 const (
+	// WebPageTextAdapterContract keeps automatic page text in one full-size unit.
+	WebPageTextAdapterContract = "docbank-web-page-text/v1"
 	// VisionAdapterContract identifies the photo description adapter contract.
 	VisionAdapterContract = "docbank-compatible-vision/v1"
 	// ImageUnderstandingAdapterContract identifies image understanding renditions.
@@ -269,14 +272,14 @@ func renditionExecutionPoliciesForCanonicalProfileV1(
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
 	rendition, err := NewRenditionPolicy(RenditionLimits{
-		MaxDocumentChars: profile.EvidenceLexical.MaxDocumentChars,
-		MaxUnitRunes:     profile.EvidenceLexical.MaxUnitRunes,
-		MaxSegmentRunes:  profile.EvidenceLexical.MaxSegmentRunes,
+		MaxDocumentChars: profile.EvidenceLexical.MaxDocumentChars, MaxUnitRunes: profile.EvidenceLexical.MaxUnitRunes,
+		MaxSegmentRunes: profile.EvidenceLexical.MaxSegmentRunes,
 	})
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
 	rendition.imageUnderstanding = profile.Rendition.AdapterContract == ImageUnderstandingAdapterContract
+	keepWholePage(&rendition, profile.Rendition.Descriptor.ID, profile.Rendition.AdapterContract == WebPageTextAdapterContract)
 	return evidence, rendition, nil
 }
 
@@ -360,7 +363,7 @@ func (snapshot RenditionExecutionSnapshotV1) Policies() (
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
-	rendition, err := renditionPolicyFromIdentity(snapshot.Identity.RenditionPolicy)
+	rendition, err := renditionPolicyFromIdentity(snapshot.Identity.RenditionPolicy, snapshot.Identity.Authorization.ProviderID)
 	if err != nil {
 		return EvidencePolicy{}, RenditionPolicy{}, err
 	}
@@ -493,7 +496,7 @@ func validateRenditionExecutionIdentity(identity RenditionExecutionIdentityV1) e
 	if _, err := evidencePolicyFromIdentity(identity.EvidencePolicy); err != nil {
 		return err
 	}
-	_, err := renditionPolicyFromIdentity(identity.RenditionPolicy)
+	_, err := renditionPolicyFromIdentity(identity.RenditionPolicy, identity.Authorization.ProviderID)
 	return err
 }
 
@@ -533,14 +536,21 @@ func evidencePolicyFromIdentity(identity EvidencePolicyIdentity) (EvidencePolicy
 	return policy, nil
 }
 
-func renditionPolicyFromIdentity(identity RenditionPolicyIdentity) (RenditionPolicy, error) {
+// Configured readers keep the byte limit sealed into their existing jobs.
+func keepWholePage(p *RenditionPolicy, providerID string, enabled bool) {
+	if enabled && providerID == MHTMLProviderID {
+		p.maxSourceUnitBytes = max(p.maxSourceUnitBytes, utf8.UTFMax*p.maxUnitRunes)
+	}
+}
+
+func renditionPolicyFromIdentity(identity RenditionPolicyIdentity, providerID string) (RenditionPolicy, error) {
 	policy, err := NewRenditionPolicy(RenditionLimits{
-		MaxDocumentChars: identity.MaxDocumentChars, MaxUnitRunes: identity.MaxUnitRunes,
-		MaxSegmentRunes: identity.MaxSegmentRunes,
+		MaxDocumentChars: identity.MaxDocumentChars, MaxUnitRunes: identity.MaxUnitRunes, MaxSegmentRunes: identity.MaxSegmentRunes,
 	})
 	if err != nil {
 		return RenditionPolicy{}, err
 	}
+	keepWholePage(&policy, providerID, identity.MaxSourceUnitBytes == utf8.UTFMax*policy.maxUnitRunes)
 	if policy.Identity() != identity {
 		return RenditionPolicy{}, errors.New("rendition policy identity is unsupported")
 	}

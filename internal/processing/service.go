@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -34,6 +35,7 @@ import (
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/embedding"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
@@ -3075,6 +3077,25 @@ func runtimeVersion(work processingstore.RenditionJobWork) corestore.ContentVers
 		MimeType: work.ExecutionIdentity.Upload.MediaType}
 }
 
+func inspectRenditionStream(ctx context.Context, reader io.ReadCloser, policy media.InspectionPolicy) (media.CapabilityRecord, error) {
+	var source io.Reader = reader
+	if policy.DeclaredMediaType == "multipart/related" {
+		// Binary Word files share the .doc extension. Reject them without reading the body.
+		buffered := bufio.NewReaderSize(reader, media.MHTMLHeaderBytes)
+		head, err := buffered.Peek(media.MHTMLHeaderBytes)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return media.CapabilityRecord{}, errors.Join(err, reader.Close())
+		}
+		if !media.IsMHTML(head) {
+			_ = reader.Close() // Closing before EOF reports incomplete verification.
+			return media.CapabilityRecord{Reason: media.CapabilityReasonUnsupported}, nil
+		}
+		source = buffered
+	}
+	capability, err := media.InspectCapability(ctx, source, policy)
+	return capability, errors.Join(err, reader.Close())
+}
+
 // inspectRenditionSource runs the same local inspection that gates a provider
 // upload, so a plan can report a refusal before consent is requested.
 // InspectCapability treats an empty or oversized source as an invalid policy,
@@ -3103,10 +3124,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 	if size != version.Size {
 		return media.CapabilityRecord{}, errors.Join(errors.New("inspection source size changed"), reader.Close())
 	}
-	capability, inspectErr := media.InspectCapability(ctx, reader, policy)
-	closeErr := reader.Close()
-	if inspectErr != nil || closeErr != nil {
-		return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
+	capability, inspectErr := inspectRenditionStream(ctx, reader, policy)
+	if inspectErr != nil {
+		return media.CapabilityRecord{}, inspectErr
 	}
 	if capability.MediaFamily == "pdf" && capability.Reason == media.CapabilityReasonEncryptedContainer {
 		provider, ok := profile.provider.(interface {
@@ -3125,7 +3145,7 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 			}
 			policy.UnlockPDF, policy.PDFPasswords = true, []string{password}
 			capability, inspectErr = media.InspectCapability(ctx, reader, policy)
-			closeErr = reader.Close()
+			closeErr := reader.Close()
 			if inspectErr != nil || closeErr != nil {
 				return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 			}
@@ -3141,7 +3161,7 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node coresto
 		}
 		policy.UnlockPDF, policy.PDFPasswords = true, passwords
 		capability, inspectErr = media.InspectCapability(ctx, reader, policy)
-		closeErr = reader.Close()
+		closeErr := reader.Close()
 		if inspectErr != nil || closeErr != nil {
 			return media.CapabilityRecord{}, errors.Join(inspectErr, closeErr)
 		}
@@ -3376,15 +3396,13 @@ func planFingerprint(plan Plan) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-// sameProvider reports whether two profiles supplied the identical provider
-// value. Runtimes are keyed by descriptor fingerprint, which excludes
-// endpoints and credentials, so a second distinct provider with the same
-// descriptor would silently execute through the first one.
+// Callers already matched descriptor fingerprints. That fully identifies
+// the in-process MHTML reader; other providers may vary by endpoint or credential.
 func sameProvider(existing, candidate any) bool {
-	if !reflect.ValueOf(existing).Comparable() || !reflect.ValueOf(candidate).Comparable() {
-		return false
-	}
-	return existing == candidate
+	_, existingPage := existing.(*mhtml.Provider)
+	_, candidatePage := candidate.(*mhtml.Provider)
+	return existingPage && candidatePage ||
+		reflect.ValueOf(existing).Comparable() && reflect.ValueOf(candidate).Comparable() && existing == candidate
 }
 
 func renditionRuntimeDisclosure(supplied RuntimeDisclosure, binding document.RenditionBindingV1,

@@ -445,6 +445,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	pdfProfile.RenditionProvider = &modelruntime.PDFTextPasswordsProvider{RenditionProvider: pdfProfile.RenditionProvider, PasswordFile: cfg.Media.PDFPasswordsFile}
 	processingProfiles[pdfName] = pdfProfile
+	webName, webProfile, err := processing.NewWebPageTextProfile()
+	if err != nil {
+		return nil, fmt.Errorf("configuring web page text profile: %w", err)
+	}
+	if _, exists := processingProfiles[webName]; exists {
+		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in web page text profile", webName)
+	}
+	processingProfiles[webName] = webProfile
 	suppliedName, suppliedProfile, err := processing.NewSuppliedMediaProfile(s, blobs, "daemon:operator")
 	if err != nil {
 		return nil, fmt.Errorf("configuring supplied media profile: %w", err)
@@ -605,6 +613,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("initializing automatic PDF text: %w", err)
 	}
 
+	webText := &processing.PDFTextRunner{Service: processingService, Profile: webName}
+	if err := webText.Initialize(sigCtx); err != nil {
+		return nil, fmt.Errorf("initializing automatic web page text: %w", err)
+	}
+
 	faces := &processing.FaceSetup{Service: processingService,
 		Startup: localmodels.FaceStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
 		OnEnabled: func() error {
@@ -745,6 +758,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 					return pending, err
 				}
 			}
+			if pending, err := webText.Pending(ctx); pending || err != nil {
+				return pending, err
+			}
 			pending, err := pdfText.Pending(ctx)
 			if pending || err != nil {
 				return pending, err
@@ -783,6 +799,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, err
 	}
 	if err := startMailboxJobs(sigCtx, jobSupervisor, s, blobs, layout.BlobTmpDir(), operationGate, logger); err != nil {
+		return nil, err
+	}
+	if err := jobSupervisor.StartWorker("text:web-page", func(ctx context.Context) error { return webText.Backfill(ctx, logger) }); err != nil {
 		return nil, err
 	}
 	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {

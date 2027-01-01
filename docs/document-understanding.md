@@ -156,17 +156,22 @@ takes longer, so a waiting redaction job can acquire it.
 
 ## Extract saved web pages locally
 
-Use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
-`document/mhtml` to read a saved web page (`.mhtml` or `.mht`). Confluence
-**Export to Word** files also work when the `.doc` contains a
-`multipart/related` web archive. Binary Word documents and email use separate
-formats. The daemon uses the [MHTML adapter](usage/configuration.md#local-mhtml-rendition).
+The daemon reads new and existing `.mhtml`, `.mht`, and `.doc` files that contain
+a `multipart/related` web archive, including Confluence **Export to Word** files.
+The built-in `docbank-web-page-text` profile reads archives up to 100 MiB
+regardless of the stored media type. It leaves the file and type unchanged.
 
-Choose the MHTML profile to decode the page, including files previously
-stored as text, mail, or Word documents.
-Processing leaves the original file and stored media type unchanged.
+The daemon skips damaged archives and binary Word documents until it restarts.
+It remembers up to 262,144 skipped versions. Beyond that it logs a warning
+and checks additional skipped files on every pass, which can keep it busy.
 
-The provider returns one section from the HTML or XHTML part named by
+You can't lower the built-in profile's limit. A separate profile that uses the
+[MHTML adapter](usage/configuration.md#local-mhtml-rendition) has its own limit
+and adds a second reading; the daemon still reads the file with the built-in
+profile. In Go, use `mhtml.New(mhtml.Profile{MaxDocumentBytes: 16 << 20})` from
+`document/mhtml`.
+
+The reader uses the HTML or XHTML part named by
 `start`, or the first HTML or XHTML part when `start` is absent. It reads
 static body text, including text inside forms and saved shadow roots
 (`<template shadowmode="open">` or `<template shadowmode="closed">`).
@@ -178,8 +183,9 @@ The reader counts up from nonnegative list starts and item values. It ignores
 negative numbers and the `reversed` attribute.
 Inside table cells, it keeps the list text without the numbers.
 
-Set the archive size limit from 1 byte through 100 MiB. The decoded page can
-be up to 16 MiB or the archive limit, whichever is lower. The reader follows
+In a separate profile or in Go, set the archive size limit from 1 byte through
+100 MiB. With any reader, the decoded page can be up to 16 MiB or the archive
+limit, whichever is lower. The reader follows
 up to eight levels of MIME nesting and skips images and other resources.
 Text limits count the lines and characters in the extracted page. A missing
 or undecodable page, a page without readable text, a broken MIME structure,

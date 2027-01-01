@@ -568,7 +568,7 @@ func checkEnqueueRenditionJobRejectsNewWaiterForTerminalBuild(t *testing.T, open
 
 func TestRenditionRetryAfterConsentWithdrawal(t *testing.T) {
 	t.Parallel()
-	for _, id := range []string{document.PDFTextProviderID, document.PDFPagesProviderID, document.MistralOCRProviderID} {
+	for _, id := range []string{document.PDFTextProviderID, document.MHTMLProviderID, document.PDFPagesProviderID, document.MistralOCRProviderID} {
 		t.Run(id, func(t *testing.T) {
 			s := storetest.New(t)
 			versions := storetest.SeedRenditionCatalogVersions(t, s)
@@ -706,6 +706,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 		{name: "durable handle/restart", checkpoint: true, restart: true},
 		{name: "plain text/expired", provider: document.PlainTextProviderID},
 		{name: "local PDF/expired", provider: document.PDFTextProviderID},
+		{name: "saved page/expired", provider: document.MHTMLProviderID},
 		{name: "worker/expired", provider: document.WorkerProviderID},
 		{name: "Mistral OCR/restart", provider: document.MistralOCRProviderID, restart: true},
 		{name: "Docling/restart", provider: document.DoclingProviderID, restart: true},

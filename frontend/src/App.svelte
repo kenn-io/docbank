@@ -6798,6 +6798,7 @@
                         onprocess={(source) => void processInspectedSource(source)}
                         bind:activeTab={inspectorContentTab}
                         profileName={liveSearchContext ? activeSearchProfileName : ""}
+                        automaticProfile
                         searchContext={liveSearchContext}
                         queryKey={liveSearchContext ? activeQuery : ""}
                         queryTerms={liveSearchContext ? queryTerms : []}

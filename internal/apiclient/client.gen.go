@@ -35492,8 +35492,11 @@ type RenditionTextReceipt struct {
 
 type RenditionTextRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema   *string `json:"$schema,omitempty"`
-	BlobHash string  `json:"blob_hash"`
+	Schema *string `json:"$schema,omitempty"`
+
+	// AllowWebPageFallback Prefer decoded web page text over the automatically selected search profile
+	AllowWebPageFallback *bool  `json:"allow_web_page_fallback,omitempty"`
+	BlobHash             string `json:"blob_hash"`
 
 	// ExactRendition Resolve the exact observed active rendition independently of the current default profile
 	ExactRendition *bool                  `json:"exact_rendition,omitempty"`

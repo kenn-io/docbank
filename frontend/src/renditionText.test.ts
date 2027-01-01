@@ -100,7 +100,7 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
-it("accepts PDF text for a saved result that recorded no rendition", async () => {
+it("accepts built-in PDF and web page text for a saved result that recorded no rendition", async () => {
   const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
   const reply = receipt({
     source: { ...(receipt().source as object), media_type: pdf.mimeType },
@@ -127,6 +127,25 @@ it("accepts PDF text for a saved result that recorded no rendition", async () =>
     fingerprint: "9".repeat(64),
   };
   await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+
+  const page = { ...source, name: "page.mht" };
+  const name = "docbank-web-page-text";
+  reply.source = receipt().source;
+  reply.profile = { name, configuration: "configured", fingerprint: "9".repeat(64) };
+  const read = (profile: string, selection: RenditionObservation) =>
+    resolveRenditionText("session", page, 9, profile, selection, signal);
+  await expect(read("", unrecorded)).resolves.toMatchObject({ profile: { name } });
+  await expect(read("archive", unrecorded)).rejects.toThrow("profile does not match");
+  // A reader the search picked itself may be answered with the built-in text.
+  await expect(
+    resolveRenditionText("session", page, 9, "archive", undefined, signal, true),
+  ).resolves.toMatchObject({ profile: { name } });
+  await expect(read("", { ...unrecorded, attachmentID: observation.attachmentID })).rejects.toThrow(
+    "profile does not match",
+  );
+  await expect(read("", { ...unrecorded, buildID: observation.buildID })).rejects.toThrow(
     "profile does not match",
   );
 });

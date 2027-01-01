@@ -805,6 +805,12 @@ Values typed into a PDF form's text and drop-down fields are searched too.
 Password fields and hidden fields are not. A scanned page under a form still
 counts as having no text, so it needs OCR.
 
+Docbank also indexes [saved web pages](../document-understanding.md#extract-saved-web-pages-locally)
+in new and existing `.mhtml`, `.mht`, and `.doc` files. The **Text** tab shows
+the decoded page by default, even when the match or excerpt comes from the
+encoded source. If you choose a reader or open a pinned reading, the tab
+shows that text instead.
+
 Office-document text, unpublished email attachments, and text from images
 through optical character recognition (OCR) require explicit processing. You
 can still find these files by name and read their stored bytes; see

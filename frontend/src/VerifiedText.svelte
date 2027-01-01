@@ -35,6 +35,7 @@
     active = true,
     processingRevision = 0,
     profileName = "",
+    automaticProfile = false,
     observed,
     textSkipsPDFs = false,
     meaningSkipsPDFs = false,
@@ -55,6 +56,7 @@
     active?: boolean;
     processingRevision?: number;
     profileName?: string;
+    automaticProfile?: boolean;
     observed?: RenditionObservation;
     textSkipsPDFs?: boolean;
     meaningSkipsPDFs?: boolean;
@@ -92,6 +94,7 @@
       source.key,
       authorizationRevision,
       requestProfile,
+      automaticProfile,
       observed?.configuration ?? "",
       observed?.profileFingerprint ?? "",
       observed?.generationID ?? "",
@@ -112,6 +115,39 @@
   let completedKey = "";
   let completedResolution = "";
 
+  const canReadOriginalText = $derived.by(() => {
+    try {
+      return previewEligibility(source.mimeType, source.size).kind === "text";
+    } catch {
+      return false;
+    }
+  });
+
+  function recoverOversizedReading(cause: unknown): null {
+    if (
+      cause instanceof APIError &&
+      cause.code === "rendition_text_too_large" &&
+      (!requestProfile || automaticProfile) &&
+      !observed?.attachmentID &&
+      !observed?.buildID &&
+      canReadOriginalText
+    )
+      return null;
+    throw cause;
+  }
+
+  function requestText(signal: AbortSignal) {
+    return resolveRenditionText(
+      session,
+      source,
+      authorizationRevision,
+      requestProfile,
+      observed,
+      signal,
+      automaticProfile,
+    );
+  }
+
   $effect(() => {
     const key = loadKey;
     void refreshKey;
@@ -120,8 +156,6 @@
       session,
       source,
       authorizationRevision,
-      requestProfile,
-      observed,
     }));
     if (!inputs.active) return;
     const controller = new AbortController();
@@ -134,14 +168,8 @@
       activeMatch = 0;
     }
     error = "";
-    void resolveRenditionText(
-      inputs.session,
-      inputs.source,
-      inputs.authorizationRevision,
-      inputs.requestProfile,
-      inputs.observed,
-      controller.signal,
-    )
+    void untrack(() => requestText(controller.signal))
+      .catch(recoverOversizedReading)
       .then(async (next) => {
         if (!current) return;
         const fingerprint = JSON.stringify(next);
@@ -153,7 +181,7 @@
         scanFailed = false;
         activeMatch = 0;
         resolution = next;
-        if (next.state === "ready") {
+        if (next?.state === "ready") {
           const received = await readVerifiedRenditionText(
             inputs.session,
             inputs.source,
@@ -163,26 +191,18 @@
             () => (scanFailed = current),
           );
           if (current) text = received;
-        } else if (next.state !== "verified_empty") {
-          let eligibility;
-          try {
-            eligibility = previewEligibility(inputs.source.mimeType, inputs.source.size);
-          } catch {
-            eligibility = undefined;
-          }
-          if (eligibility?.kind === "text") {
-            const fallback = await readVerifiedPreview(
-              inputs.session,
-              inputs.source,
-              inputs.authorizationRevision,
-              controller.signal,
-              () => undefined,
-            );
-            if (fallback.kind !== "text") URL.revokeObjectURL(fallback.url);
-            else if (current) {
-              originalFallback = true;
-              text = fallback.text;
-            }
+        } else if (next?.state !== "verified_empty" && canReadOriginalText) {
+          const fallback = await readVerifiedPreview(
+            inputs.session,
+            inputs.source,
+            inputs.authorizationRevision,
+            controller.signal,
+            () => undefined,
+          );
+          if (fallback.kind !== "text") URL.revokeObjectURL(fallback.url);
+          else if (current) {
+            originalFallback = true;
+            text = fallback.text;
           }
         }
         if (current && !scanFailed) {

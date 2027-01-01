@@ -14,6 +14,9 @@ const PlainTextProviderID = "plaintext.in-process-v1"
 // PDFTextProviderID identifies the local PDF text extractor for safe crash recovery.
 const PDFTextProviderID = "pdftext.in-process-v1"
 
+// MHTMLProviderID identifies the local saved page reader for safe crash recovery.
+const MHTMLProviderID = "mhtml.in-process-v1"
+
 // Sanitizer bounds fixed for rendition/v1. They are part of the policy
 // identity so a future change splits shared builds instead of reusing them.
 const (

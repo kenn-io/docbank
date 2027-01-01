@@ -10,12 +10,15 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/mhtml"
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 )
 
 const PDFTextProfileName = "docbank-pdf-text"
+const WebPageTextProfileName = "docbank-web-page-text"
+const webPageMaxDocumentBytes = 100 << 20
 const PDFTextMaxDocumentBytes = 500 << 20
 
 // readPDFCoveragePage bounds both evidence reads and returned page numbers.
@@ -77,41 +80,64 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}
-	sourceBinding := processingstore.LengthPrefixedSHA256("docbank/pdf-text-source/v1")
+	return PDFTextProfileName, builtinTextProfile("pdf-text", pdftext.AdapterContract, provider, PDFTextMaxDocumentBytes, 16<<20, 5_000, 1<<20), nil
+}
+
+// NewWebPageTextProfile constructs the daemon's local saved web page profile.
+// Keep the whole page in one unit so code blocks retain their fences.
+func NewWebPageTextProfile() (string, ProfileConfig, error) {
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: webPageMaxDocumentBytes})
+	if err != nil {
+		return "", ProfileConfig{}, err
+	}
+	// Allow for JSON escaping in both evidence copies plus retained Markdown.
+	return WebPageTextProfileName, builtinTextProfile("web-page-text", document.WebPageTextAdapterContract, provider, webPageMaxDocumentBytes, 256<<20, 1, 16<<20), nil
+}
+
+func builtinTextProfile(name, adapter string, provider document.RenditionProvider, maxBytes, maxResponseBytes int64, maxUnits, maxUnitRunes int) ProfileConfig {
+	id := func(part string, bound ...string) string {
+		return processingstore.LengthPrefixedSHA256(append([]string{"docbank/" + name + "-" + part + "/v1"}, bound...)...)
+	}
+	sourceBinding := id("source")
 	descriptor := provider.Descriptor()
 	profile := document.ProcessingProfileV1{
 		ContractVersion: document.ProcessingProfileContractV1,
-		Rendition: &document.RenditionBindingV1{ //nolint:gosec // Contains a stable non-secret local binding identity.
-			Name: "docbank-pdf-text", AdapterContract: pdftext.AdapterContract,
+		Rendition: &document.RenditionBindingV1{
+			Name: "docbank-" + name, AdapterContract: adapter,
 			Descriptor:               document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint},
-			AuthorizationFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-authorization/v1", sourceBinding),
-			CredentialBinding:        "credential:local-pdf-text",
-			DeploymentFingerprint:    sourceBinding, DisclosureFingerprint: processingstore.LengthPrefixedSHA256(
-				"docbank/pdf-text-disclosure/v1", sourceBinding),
-			TrustBoundary: string(descriptor.TrustBoundary), MaxDocumentBytes: PDFTextMaxDocumentBytes,
-			MaxResponseBytes: 16 << 20, MaxUnits: 5_000,
+			AuthorizationFingerprint: id("authorization", sourceBinding),
+			CredentialBinding:        "credential:local-" + name,
+			DeploymentFingerprint:    sourceBinding, DisclosureFingerprint: id("disclosure", sourceBinding),
+			TrustBoundary: string(descriptor.TrustBoundary), MaxDocumentBytes: maxBytes,
+			MaxResponseBytes: maxResponseBytes, MaxUnits: maxUnits,
 			RequestedArtifacts:       []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
-			UploadOptionsFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-upload/v1", sourceBinding),
+			UploadOptionsFingerprint: id("upload", sourceBinding),
 		},
 		EvidenceLexical: document.EvidenceLexicalPolicyV1{
-			CompletenessFingerprint:     processingstore.LengthPrefixedSHA256("docbank/pdf-text-completeness/v1"),
-			LexicalSegmenterFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-segmenter/v1"),
-			MaxDocumentChars:            16 << 20, MaxSegmentRunes: 1 << 20, MaxUnitRunes: 1 << 20,
+			CompletenessFingerprint:     id("completeness"),
+			LexicalSegmenterFingerprint: id("segmenter"),
+			MaxDocumentChars:            16 << 20, MaxSegmentRunes: 1 << 20, MaxUnitRunes: maxUnitRunes,
 			NormalizedEvidenceContract: document.NormalizedEvidenceContractV1,
-			NormalizerFingerprint:      processingstore.LengthPrefixedSHA256("docbank/pdf-text-normalizer/v1"),
+			NormalizerFingerprint:      id("normalizer"),
 			RenditionContract:          document.RenditionContractV1,
-			SanitizerFingerprint:       processingstore.LengthPrefixedSHA256("docbank/pdf-text-sanitizer/v1"),
+			SanitizerFingerprint:       id("sanitizer"),
 			SourceEvidenceContract:     document.SourceEvidenceContractV1,
 		},
 		Retrieval: document.RetrievalPolicyV1{LexicalLimit: 100, VectorLimit: 100},
 		RetentionDisclosure: document.RetentionDisclosurePolicyV1{
-			AttachmentPolicyFingerprint: processingstore.LengthPrefixedSHA256("docbank/pdf-text-attachments/v1"),
-			ConsentFingerprint:          processingstore.LengthPrefixedSHA256("docbank/pdf-text-consent/v1", sourceBinding),
+			AttachmentPolicyFingerprint: id("attachments"),
+			ConsentFingerprint:          id("consent", sourceBinding),
 			RetainSanitizedMarkdown:     true, RetainTypedArtifacts: true,
 			TrustBoundary: string(descriptor.TrustBoundary),
 		},
 	}
-	return PDFTextProfileName, ProfileConfig{Profile: profile, RenditionProvider: provider}, nil
+	return ProfileConfig{Profile: profile, RenditionProvider: provider}
+}
+
+// BuiltinTextProfile reports a profile the daemon adds itself, which callers
+// choosing among configured profiles skip.
+func BuiltinTextProfile(name string) bool {
+	return name == PDFTextProfileName || name == WebPageTextProfileName
 }
 
 // PDFPagesWithoutText reads omissions from one retained build.
@@ -166,7 +192,7 @@ func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]P
 	return readPDFCoveragePage(ctx, ids, builds, service.PDFPagesWithoutText)
 }
 
-// PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.
+// PDFTextRunner admits automatic PDF and saved page text through the shared rendition lifecycle.
 type PDFTextRunner struct {
 	Service          *Service
 	Profile          string
@@ -196,7 +222,7 @@ func (r *PDFTextRunner) maxSkips() int {
 // Initialize grants local consent only when no prior decision exists. A new
 // version of the built-in profile keeps an earlier revocation or end date.
 func (r *PDFTextRunner) Initialize(ctx context.Context) error {
-	if r.profileName() != PDFTextProfileName {
+	if !BuiltinTextProfile(r.profileName()) {
 		return nil
 	}
 	p := r.Service.profiles[r.profileName()]
@@ -241,9 +267,13 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	r.checkPasswordFile()
 	p := r.Service.profiles[r.profileName()]
 	var out []processingstore.DocumentSummary
+	list := r.Service.catalog.PDFTextTargetsAfter
+	if r.profileName() == WebPageTextProfileName {
+		list = r.Service.catalog.WebPageTargetsAfter
+	}
 	for len(out) < limit {
 		const pageSize = 1000
-		items, err := r.Service.catalog.PDFTextTargetsAfter(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
+		items, err := list(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +332,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 	r.mu.Unlock()
 	node, err := s.catalog.NodeByID(ctx, item.NodeID)
 	if err == nil {
-		if node.TrashedAt != nil {
+		if node.TrashedAt != nil || r.profileName() == WebPageTextProfileName && node.Name != item.Name {
 			return nil
 		}
 		var version corestore.ContentVersion
@@ -317,7 +347,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
-				err = s.enqueueAutomaticPDF(ctx, node, version, p, &prepared)
+				err = s.enqueueAutomaticText(ctx, node, version, p, &prepared)
 			}
 		}
 	}
@@ -346,7 +376,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 		if len(r.skips) < r.maxSkips() {
 			r.skips[item.ContentVersionID] = true
 		} else if !r.skipWarned {
-			slog.Warn("PDF text skip limit reached; additional ineligible files will be inspected again", "limit", r.maxSkips())
+			slog.Warn("Text skip limit reached; additional ineligible files will be inspected again", "profile", r.profileName(), "limit", r.maxSkips())
 			r.skipWarned = true
 		}
 		return nil
@@ -354,7 +384,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 	return err
 }
 
-func (service *Service) enqueueAutomaticPDF(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
+func (service *Service) enqueueAutomaticText(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
 	// Bind the enqueue to the grant from before discovery was checked. A later
 	// manual build can renew rendition consent without enabling discovery.
 	request := service.renditionConsentRequest(p)
@@ -394,8 +424,11 @@ func (r *PDFTextRunner) Pending(ctx context.Context) (bool, error) {
 }
 
 func (r *PDFTextRunner) Backfill(ctx context.Context, logger *slog.Logger) error {
-	lane := Backfill[processingstore.DocumentSummary]{Name: r.profileName(), Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v processingstore.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
-	lane.Wake = r.wake()
+	lane := Backfill[processingstore.DocumentSummary]{Name: r.profileName(), Page: 50, IdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v processingstore.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	if r.profileName() != WebPageTextProfileName {
+		lane.MaxIdleDelay = time.Second
+		lane.Wake = r.wake()
+	}
 	return lane.Run(ctx)
 }
 

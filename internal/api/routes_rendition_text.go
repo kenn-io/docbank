@@ -33,14 +33,15 @@ type renditionTextObserved struct {
 }
 
 type renditionTextRequest struct {
-	NodeID         int64                  `json:"node_id" minimum:"1"`
-	Revision       int64                  `json:"revision" minimum:"1"`
-	VersionID      string                 `json:"version_id" format:"uuid"`
-	BlobHash       string                 `json:"blob_hash" pattern:"^[0-9a-f]{64}$"`
-	Size           int64                  `json:"size" minimum:"0"`
-	Profile        string                 `json:"profile,omitempty" maxLength:"128"`
-	ExactRendition bool                   `json:"exact_rendition,omitempty" doc:"Resolve the exact observed active rendition independently of the current default profile"`
-	Observed       *renditionTextObserved `json:"observed,omitempty"`
+	NodeID               int64                  `json:"node_id" minimum:"1"`
+	Revision             int64                  `json:"revision" minimum:"1"`
+	VersionID            string                 `json:"version_id" format:"uuid"`
+	BlobHash             string                 `json:"blob_hash" pattern:"^[0-9a-f]{64}$"`
+	Size                 int64                  `json:"size" minimum:"0"`
+	Profile              string                 `json:"profile,omitempty" maxLength:"128"`
+	AllowWebPageFallback bool                   `json:"allow_web_page_fallback,omitempty" doc:"Prefer decoded web page text over the automatically selected search profile"`
+	ExactRendition       bool                   `json:"exact_rendition,omitempty" doc:"Resolve the exact observed active rendition independently of the current default profile"`
+	Observed             *renditionTextObserved `json:"observed,omitempty"`
 }
 
 type renditionTextSource struct {
@@ -212,36 +213,35 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 	return pages
 }
 
-// A recording request keeps an active rendition for the selected profile, else reads supplied text.
-// A saved result that recorded no rendition may recover only supplied text.
+// Prefer the decoded page unless the user chose a reader or pinned a reading.
 func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	if observed := request.Observed; observed != nil {
-		if observed.AttachmentID != "" || observed.BuildID != "" {
-			return request, selection, nil
+	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
+		return request, selection, nil
+	}
+	var readers []collectionProfileSelection
+	add := func(name string) {
+		readers = append(readers, selection.configured(name, processingProfileFingerprint(d, name)))
+	}
+	if request.Profile == "" || request.AllowWebPageFallback {
+		add(processing.WebPageTextProfileName)
+	}
+	if request.Observed == nil {
+		readers = append(readers, selection)
+	}
+	add(processing.SuppliedMediaProfileName)
+	add(processing.SuppliedCaptionProfileName)
+	for _, candidate := range readers {
+		if candidate.Coverage.ProfileFingerprint == "" {
+			continue
 		}
-	} else if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, candidate.Coverage.ProfileFingerprint)
 		if err == nil {
-			return request, selection, nil
+			request.Observed = nil
+			return request, candidate, nil
 		}
 		if !errors.Is(err, corestore.ErrNotFound) {
 			return request, selection, FromStoreError(err)
 		}
-	}
-	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
-		fingerprint := processingProfileFingerprint(d, name)
-		if fingerprint == "" {
-			continue
-		}
-		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
-		if errors.Is(err, corestore.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return request, selection, FromStoreError(err)
-		}
-		request.Observed = nil
-		return request, selection.configured(name, fingerprint), nil
 	}
 	return request, selection, nil
 }
@@ -503,16 +503,14 @@ func registerRenditionTextRoutes(api huma.API, d Deps, g *gate) {
 		})
 }
 
-// pdfSearchTextCoverage supplies the built-in and scanned reader profiles and retained evidence reader.
-func pdfSearchTextCoverage(d Deps) (string, string, func(context.Context, string) ([]int, error)) {
+// searchTextProfiles supplies the automatic readers and retained PDF evidence reader.
+func searchTextProfiles(d Deps) (string, string, string, func(context.Context, string) ([]int, error)) {
 	if d.Processing == nil {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	builtin := processingProfileFingerprint(d, processing.PDFTextProfileName)
-	if builtin == "" {
-		return "", "", nil
-	}
-	return builtin, scannedPDFProfileFingerprint(d), d.Processing.PDFPagesWithoutText
+	web := processingProfileFingerprint(d, processing.WebPageTextProfileName)
+	return builtin, scannedPDFProfileFingerprint(d), web, d.Processing.PDFPagesWithoutText
 }
 
 func scannedPDFProfileFingerprint(d Deps) string {
