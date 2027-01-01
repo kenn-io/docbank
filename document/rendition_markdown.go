@@ -622,7 +622,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 		}
 		w.startBlock(renditionParagraph, 0)
 	case "br":
-		w.pendingSpace = true
+		w.writeText("\n")
 	case "pre":
 		if !w.inCell {
 			w.closeLinks()
