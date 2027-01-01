@@ -1113,6 +1113,8 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 	}
 }
 
+var errUnreadableOriginal = errors.New("cannot read original")
+
 func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
@@ -1134,9 +1136,9 @@ func (setup *LocalTextSetup) process(ctx context.Context, item processingstore.D
 	} else {
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
-			if !setup.retryUnavailable && (errors.Is(planErr, packstore.ErrPhysicalMissing) ||
+			if !setup.retryUnavailable && (errors.Is(planErr, packstore.ErrPhysicalMissing) || errors.Is(planErr, packstore.ErrPhysicalAuthorityMissing) ||
 				errors.Is(planErr, packstore.ErrPhysicalCorrupt) || errors.Is(planErr, packstore.ErrStoreUnavailable)) {
-				return fmt.Errorf("%w: %w", errRenditionRetryPending, planErr)
+				return fmt.Errorf("%w: %w", errUnreadableOriginal, planErr)
 			}
 			return planErr
 		}
@@ -1355,33 +1357,33 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 	return false, nil
 }
 
-// A published head can outlive its last searchable document until the publisher retires it.
-func (setup *LocalTextSetup) finishCoverage(ctx context.Context, hasUnread bool) error {
+// If only unread files remain, require a published index for the current
+// search space. An empty or unavailable index has no pending work either.
+func (setup *LocalTextSetup) finishCoverage(ctx context.Context, hasUnread bool) (bool, error) {
 	profile := setup.Service.profiles[setup.Selected]
 	if hasUnread {
 		binding, err := selectDocumentSearchBinding(profile.portable, "", retrieval.ModeHybrid)
 		if err != nil {
-			return err
+			return false, err
 		}
-		_, err = setup.Service.catalog.CaptureVectorIndexSource(ctx, profile.vectorSpaces[binding.Name])
-		if errors.Is(err, corestore.ErrNotFound) {
-			return nil
+		pending, published, err := setup.Service.catalog.VectorIndexPublication(ctx, profile.vectorSpaces[binding.Name])
+		if err != nil || !published {
+			return pending, err
 		}
-		if err != nil {
-			return err
-		}
+	} else if pending, err := setup.publicationPending(ctx); err != nil || pending || setup.rendered || setup.Selected != config.LocalTextProfile {
+		return pending, err
 	}
 	active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 	if err != nil || !active {
-		return err
+		return false, err
 	}
 	if setup.OnCovered != nil && setup.Service.Building() {
 		if err := setup.OnCovered(profile.record.Fingerprint); err != nil {
-			return err
+			return false, err
 		}
 	}
 	setup.Service.SetBuilding(false)
-	return nil
+	return false, nil
 }
 
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
@@ -1414,12 +1416,11 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				onlyUnread = onlyUnread && unread[item.ContentVersionID]
 			}
 			if err == nil && !pending && onlyUnread {
-				pending, err = setup.publicationPending(ctx)
-				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
-					err = setup.finishCoverage(ctx, after != "")
-					if !setup.Service.Building() {
-						unread = nil
-					}
+				// On error Backfill repeats the final page. Let it drain so earlier files retry.
+				onlyUnread = false
+				pending, err = setup.finishCoverage(ctx, after != "")
+				if !setup.Service.Building() {
+					unread = nil
 				}
 			}
 			if pending && !holding {
@@ -1435,7 +1436,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 		Key: func(item processingstore.DocumentSummary) string { return item.ContentVersionID },
 		Process: func(ctx context.Context, item processingstore.DocumentSummary) error {
 			err := setup.process(ctx, item)
-			if unread != nil && (errors.Is(err, errRenditionRetryPending) || errors.Is(err, ErrRenditionOperatorRequired)) {
+			if unread != nil && (errors.Is(err, errUnreadableOriginal) || errors.Is(err, errRenditionRetryPending) || errors.Is(err, ErrRenditionOperatorRequired)) {
 				unread[item.ContentVersionID] = true
 			} else {
 				delete(unread, item.ContentVersionID)

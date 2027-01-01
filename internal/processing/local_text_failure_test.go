@@ -119,7 +119,7 @@ func newRetryingLocalReaderFixture(t *testing.T, providers ...document.Embedding
 
 func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []string{"missing", "corrupt", "unavailable"} {
+	for _, failure := range []string{"missing", "corrupt", "unavailable", "no location"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				reader, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
@@ -136,6 +136,10 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 				switch failure {
 				case "missing":
 					require.NoError(t, os.Remove(path))
+				case "no location":
+					storetest.MustExec(t, f.catalog.DB, `DELETE FROM blob_locations WHERE blob_hash=$1`, hash)
+					_, err := setup.Service.Plan(t.Context(), Selector{Profile: setup.Selected, NodeID: bad.ID, ContentVersionID: bad.CurrentVersionID})
+					require.ErrorIs(t, err, packstore.ErrPhysicalAuthorityMissing)
 				case "unavailable":
 					// Only this file lives on a store with no connected backend.
 					offline, err := f.catalog.PrepareSecondaryBlobStore("offline", "filesystem", "offline")
@@ -268,6 +272,51 @@ func TestLocalTextBackfillCoverageWithUnreadableFiles(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLocalTextBackfillRetriesWhileSavingCoverageFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, setup, reader, _ := newRetryingLocalReaderFixture(t)
+		attempts := 0
+		setup.OnCovered = func(string) error {
+			attempts++
+			return errors.New("cannot save coverage")
+		}
+		defer startBuildingLocalText(t, setup)()
+		publishLocalText(t, setup)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.Positive(t, attempts)
+		reader.recovered.Store(true)
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		require.Empty(t, mustTargets(t, setup, 50))
+		require.True(t, setup.Service.Building())
+	})
+}
+
+func TestLocalTextBackfillWaitsForUnavailableIndex(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f, setup, _, _ := newRetryingLocalReaderFixture(t)
+		defer startBuildingLocalText(t, setup)()
+		space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
+		source, err := f.catalog.CaptureVectorIndexSource(t.Context(), space)
+		require.NoError(t, err)
+		require.Len(t, source.Members, 1)
+		require.NoError(t, f.blobs.Remove(source.Members[0].PayloadBlobHash))
+		indexer, err := setup.Service.newVectorIndexWorker(func(ctx context.Context, member processingstore.VectorIndexMember) ([]byte, error) {
+			return f.catalog.ReadVectorIndexVectorSet(ctx, f.blobs, member)
+		})
+		require.NoError(t, err)
+		report, err := indexer.Restore(t.Context())
+		require.NoError(t, err)
+		require.Len(t, report.Unavailable, 1)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.True(t, setup.Service.Building())
+	})
 }
 
 func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
