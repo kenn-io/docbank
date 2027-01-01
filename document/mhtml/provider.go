@@ -26,6 +26,16 @@ const (
 // Profile limits the original upload and the decoded root page.
 type Profile struct {
 	MaxDocumentBytes int64
+	// SplitSections keeps long pages searchable. Leave it off for single-unit readers.
+	SplitSections bool
+}
+
+func (p Profile) policyFingerprint() string {
+	identity := policyVersion + "\x00" + strconv.FormatInt(p.MaxDocumentBytes, 10)
+	if p.SplitSections {
+		identity += "\x00sections:" + strconv.Itoa(maxSectionBytes)
+	}
+	return providerutil.SHA256Hex([]byte(identity))
 }
 
 // Provider emits sections from the root page and skips other resources.
@@ -38,10 +48,9 @@ func New(profile Profile) (*Provider, error) {
 	if profile.MaxDocumentBytes < 1 || profile.MaxDocumentBytes > mhtmlparse.MaxDocumentBytes {
 		return nil, fmt.Errorf("mhtml: max document bytes must be between 1 and %d", mhtmlparse.MaxDocumentBytes)
 	}
-	identity := policyVersion + "\x00" + strconv.FormatInt(profile.MaxDocumentBytes, 10)
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
-		ID: "mhtml.in-process-v1", ContractVersion: document.RenditionProviderContractVersion,
-		PolicyFingerprint: providerutil.SHA256Hex([]byte(identity)), TrustBoundary: document.RenditionTrustLocalProcess,
+		ID: document.MHTMLProviderID, ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: profile.policyFingerprint(), TrustBoundary: document.RenditionTrustLocalProcess,
 		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "text", MediaType: mhtmlparse.MediaType, InputKind: document.RenditionInputOriginalFile}},
 		ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 	})
@@ -89,7 +98,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	}
 	evidence := document.SourceEvidenceV1{
 		ContractVersion: document.SourceEvidenceContractV1, Family: "text", UnitKind: document.EvidenceUnitSection, Completeness: document.EvidenceComplete,
-		Units: pageSections(text),
+		Units: p.pageSections(text),
 	}
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
@@ -108,11 +117,11 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 
 // pageSections cuts long text between lines, or else words, because a rendition
 // keeps only the start of an oversized section.
-func pageSections(text string) []document.SourceEvidenceUnitV1 {
+func (p *Provider) pageSections(text string) []document.SourceEvidenceUnitV1 {
 	var units []document.SourceEvidenceUnitV1
 	for text != "" {
 		end := len(text)
-		if end > maxSectionBytes {
+		if p.profile.SplitSections && end > maxSectionBytes {
 			head := text[:maxSectionBytes]
 			if end = strings.LastIndexByte(head, '\n'); end <= 0 {
 				end = strings.LastIndexByte(head, ' ')

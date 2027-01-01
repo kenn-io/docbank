@@ -178,7 +178,7 @@ func TestMHTMLRejectsMultipleXHTMLRoots(t *testing.T) {
 func TestMHTMLPageSections(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 20
-	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 2 << 20})
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 2 << 20, SplitSections: true})
 	require.NoError(t, err)
 	for _, separator := range []string{" ", "</p><p>"} {
 		prefix := "title" + separator + strings.Repeat("orchard ", (limit-6)/8)

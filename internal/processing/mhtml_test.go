@@ -108,7 +108,7 @@ func TestProcessingServiceMHTML(t *testing.T) {
 func TestMHTMLFormatCoverageRequiresQualifiedProfile(t *testing.T) {
 	t.Parallel()
 	for _, size := range []int64{webPageMaxDocumentBytes, 16 << 20, 1 << 20} {
-		provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: size})
+		provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: size, SplitSections: size == webPageMaxDocumentBytes})
 		require.NoError(t, err)
 		coverage, err := ComputeFormatCoverage([]document.RenditionDescriptor{provider.Descriptor()}, SourceMetadataImplementationID)
 		require.NoError(t, err)

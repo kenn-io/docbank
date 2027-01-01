@@ -86,7 +86,7 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 // NewWebPageTextProfile constructs the daemon's local saved web page profile.
 // Leave room for text that grows when a section is sanitized.
 func NewWebPageTextProfile() (string, ProfileConfig, error) {
-	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: webPageMaxDocumentBytes})
+	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: webPageMaxDocumentBytes, SplitSections: true})
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}

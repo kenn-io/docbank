@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/epub"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/config"
@@ -434,6 +435,15 @@ func TestMHTMLRuntimeBindsDocumentLimit(t *testing.T) {
 	require.Equal(t, "mhtml.in-process-v1", descriptor.ID)
 	require.Equal(t, document.RenditionTrustLocalProcess, descriptor.TrustBoundary)
 	require.True(t, descriptor.Supports(document.RenditionFormatCapability{MediaFamily: "text", MediaType: "multipart/related", InputKind: document.RenditionInputOriginalFile}))
+	// A configured reader with max_units = 1 must still publish a long page as one section.
+	data := []byte("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>" + strings.Repeat("orchard ", 1<<17) + "last</p>\r\n--b--\r\n")
+	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "page.mht", MediaFamily: "text", MediaType: "multipart/related"})
+	auth := mediatest.Authorization(descriptor, upload.Metadata())
+	auth.MaxTotalResultBytes = 4 << 20
+	result, err := document.RenderRendition(t.Context(), profiles["mhtml"].RenditionProvider, upload, auth)
+	require.NoError(t, err)
+	require.Len(t, result.Evidence.Units, 1)
+	require.True(t, strings.HasSuffix(result.Evidence.Units[0].Text, "last"))
 	binding := cfg.RenditionProfiles["mhtml"]
 	binding.MaxDocumentBytes--
 	cfg.RenditionProfiles["mhtml"] = binding
