@@ -36,7 +36,7 @@ func TestPackageImportWorkerRetryReason(t *testing.T) {
 			cfg.Mutate = func(_ context.Context, fn func() error) error {
 				write := writes.Add(1) // Claim, attempt, then release.
 				if write == 2 || write == 3 && tc.failRelease {
-					if tc.err == context.Canceled {
+					if errors.Is(tc.err, context.Canceled) {
 						cancel()
 					}
 					return tc.err

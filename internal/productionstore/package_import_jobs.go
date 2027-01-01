@@ -249,11 +249,9 @@ func (s *Productions) PackageImportJob(ctx context.Context, owner, operationID s
 	if err != nil || job.FailureCode != "" {
 		return job, err
 	}
-	if value, ok := s.unsavedImportFailures.Load(job.ID); ok {
-		failure := value.(unsavedImportFailure)
-		if failure.epoch == job.Epoch {
-			job.FailureCode = failure.code
-		}
+	value, _ := s.unsavedImportFailures.Load(job.ID)
+	if failure, ok := value.(unsavedImportFailure); ok && failure.epoch == job.Epoch {
+		job.FailureCode = failure.code
 	}
 	return job, nil
 }

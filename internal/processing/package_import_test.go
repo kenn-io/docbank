@@ -636,6 +636,7 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 }
 
 func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		env := newPackageImportTestEnv(t, 2, false)
 		require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
