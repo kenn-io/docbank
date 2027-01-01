@@ -8704,6 +8704,8 @@ export interface RenditionTextReceipt {
 export interface RenditionTextRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** Use decoded web page text if the automatically selected search profile has no reading */
+  allow_web_page_fallback?: boolean;
   /** @pattern ^[0-9a-f]{64}$ */
   blob_hash: string;
   /** Resolve the exact observed active rendition independently of the current default profile */

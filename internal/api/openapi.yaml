@@ -20110,6 +20110,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        allow_web_page_fallback:
+          description: Use decoded web page text if the automatically selected search profile has no reading
+          type: boolean
         blob_hash:
           pattern: ^[0-9a-f]{64}$
           type: string

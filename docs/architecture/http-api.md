@@ -769,6 +769,11 @@ hash and check active rendition authority in the same catalog snapshot, with
 the stricter evidence route adding mandatory identity preconditions to the same
 bounded reader.
 
+When search chooses a profile automatically, send `allow_web_page_fallback: true`
+with `POST /api/v1/renditions/text` to get decoded saved page text if that
+profile has no reading. Omit the flag when the user chose the profile.
+An observed attachment or build always pins the reading.
+
 #### Retained text citations
 
 `POST /api/v1/text-citations/resolve` (`resolveTextCitation`) returns an exact

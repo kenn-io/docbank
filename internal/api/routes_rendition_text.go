@@ -33,14 +33,15 @@ type renditionTextObserved struct {
 }
 
 type renditionTextRequest struct {
-	NodeID         int64                  `json:"node_id" minimum:"1"`
-	Revision       int64                  `json:"revision" minimum:"1"`
-	VersionID      string                 `json:"version_id" format:"uuid"`
-	BlobHash       string                 `json:"blob_hash" pattern:"^[0-9a-f]{64}$"`
-	Size           int64                  `json:"size" minimum:"0"`
-	Profile        string                 `json:"profile,omitempty" maxLength:"128"`
-	ExactRendition bool                   `json:"exact_rendition,omitempty" doc:"Resolve the exact observed active rendition independently of the current default profile"`
-	Observed       *renditionTextObserved `json:"observed,omitempty"`
+	NodeID               int64                  `json:"node_id" minimum:"1"`
+	Revision             int64                  `json:"revision" minimum:"1"`
+	VersionID            string                 `json:"version_id" format:"uuid"`
+	BlobHash             string                 `json:"blob_hash" pattern:"^[0-9a-f]{64}$"`
+	Size                 int64                  `json:"size" minimum:"0"`
+	Profile              string                 `json:"profile,omitempty" maxLength:"128"`
+	AllowWebPageFallback bool                   `json:"allow_web_page_fallback,omitempty" doc:"Use decoded web page text if the automatically selected search profile has no reading"`
+	ExactRendition       bool                   `json:"exact_rendition,omitempty" doc:"Resolve the exact observed active rendition independently of the current default profile"`
+	Observed             *renditionTextObserved `json:"observed,omitempty"`
 }
 
 type renditionTextSource struct {
@@ -213,7 +214,7 @@ func renditionTextPages(build processingstore.RenditionBuildRecord) []int {
 }
 
 // Keep pinned readings and the selected reader's active text. Otherwise use
-// decoded web page text for unnamed requests or supplied text for recordings.
+// decoded web page text for automatic selections or supplied text for recordings.
 func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
 	observed := request.Observed
 	if observed != nil && (observed.AttachmentID != "" || observed.BuildID != "") {
@@ -229,7 +230,7 @@ func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRe
 		}
 	}
 	for _, name := range []string{processing.WebPageTextProfileName, processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
-		if name == processing.WebPageTextProfileName && request.Profile != "" {
+		if name == processing.WebPageTextProfileName && request.Profile != "" && !request.AllowWebPageFallback {
 			continue
 		}
 		fingerprint := processingProfileFingerprint(d, name)
