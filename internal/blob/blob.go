@@ -18,7 +18,6 @@ import (
 
 	"github.com/gabriel-vasile/mimetype"
 	"go.kenn.io/kit/backup"
-	"go.kenn.io/kit/fslink"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -835,31 +834,6 @@ func (r *SeekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
 		return 0, err
 	}
 	return io.ReadFull(r.Seeker, target)
-}
-
-// ReadAhead warms the filesystem cache for a local loose blob. It returns
-// no data or errors: the caller must still open and verify the source.
-func (s *Store) ReadAhead(ctx context.Context, hash string, limit int64) {
-	catalog, ok := s.catalog.(primaryLocationCatalog)
-	parsed, err := packstore.ParseHash(hash)
-	if !ok || err != nil || s.UsesObjects() || ctx.Err() != nil {
-		return
-	}
-	resolution, err := catalog.ResolveLocations(ctx, parsed)
-	for _, location := range resolution.Candidates {
-		if err != nil || !resolution.Member || location.StoreID != catalog.PrimaryStoreID() || location.Loose == nil {
-			continue
-		}
-		path := s.layout.LoosePath(parsed)
-		if location.Loose.Encoding == packstore.LooseEncodingZstd {
-			path = s.layout.CompressedLoosePath(parsed)
-		}
-		if file, err := fslink.OpenRegular(path); err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(ReaderWithContext(ctx, file), limit))
-			_ = file.Close()
-		}
-		return
-	}
 }
 
 // OpenStreamContext returns catalog-authorized loose or packed content without

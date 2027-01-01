@@ -159,7 +159,7 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 // watermarked PDF is refused here instead of after its numbers are consumed.
 // Sealed sources are content-addressed, so the result stays valid.
 func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, request productionstore.BatesPlanRequest) error {
-	page, err := inspectBatesSources(ctx, blobs, catalog, request.Pages)
+	page, err := inspectBatesSources(ctx, blobs, request.Pages)
 	if !errors.Is(err, productionstore.ErrBatesSourceUnstampable) {
 		return err
 	}
@@ -171,73 +171,29 @@ func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.St
 	return &BatesRefusalError{Name: name, Source: refusal}
 }
 
-func inspectBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, pages []productionstore.BatesPageInput) (productionstore.BatesPageInput, error) {
+func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []productionstore.BatesPageInput) (productionstore.BatesPageInput, error) {
 	groupCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	var group sync.WaitGroup
-	slots := semaphore.NewWeighted(pdfstamp.MaxOutputBytes)
+	slots := semaphore.NewWeighted(4)
 	checked := make(map[string]bool, len(pages))
-	ahead := make(map[string]context.CancelFunc)
-	// Keep disk reads parallel while large PDFs wait for a worker. Retain
-	// completed entries until admission so repeated pages never restart a read.
-	readAhead := func(pages []productionstore.BatesPageInput) {
-		for _, next := range pages {
-			if len(ahead) == 4 {
-				break
-			}
-			hash := next.UnstampedSHA256
-			if checked[hash] || ahead[hash] != nil {
-				continue
-			}
-			readCtx, cancelRead := context.WithTimeout(groupCtx, batesWorkerTimeout)
-			ahead[hash] = cancelRead
-			group.Go(func() {
-				defer cancelRead()
-				blobs.ReadAhead(readCtx, hash, pdfstamp.MaxOutputBytes)
-			})
-		}
-	}
-
 	results := make([]error, len(pages))
 	for i, page := range pages {
 		if checked[page.UnstampedSHA256] {
 			continue
 		}
-		lookupCtx, cancel := context.WithTimeout(groupCtx, batesWorkerTimeout)
-		info, err := catalog.BlobInfo(lookupCtx, page.UnstampedSHA256)
-		cancel()
-		if err != nil && !errors.Is(err, corestore.ErrNotFound) {
-			results[i] = err
-			break
-		}
-		// Each reservation shares one input budget across at most four checks.
-		// Clamp oversized weights so opening the source reports the size error
-		// instead of waiting forever for more than the entire budget.
-		weight := min(max(info.Size, pdfstamp.MaxOutputBytes/4), pdfstamp.MaxOutputBytes)
-		if groupCtx.Err() != nil {
-			break
-		}
-		if !slots.TryAcquire(weight) {
-			if info.Size > pdfstamp.MaxOutputBytes/4 && info.Size <= pdfstamp.MaxOutputBytes {
-				readAhead(pages[i:])
-			}
-			if slots.Acquire(groupCtx, weight) != nil {
-				break
-			}
-		}
-		if cancelRead := ahead[page.UnstampedSHA256]; cancelRead != nil {
-			cancelRead()
-			delete(ahead, page.UnstampedSHA256)
-		}
 		checked[page.UnstampedSHA256] = true
+		if slots.Acquire(groupCtx, 1) != nil {
+			break
+		}
 		group.Go(func() {
-			defer slots.Release(weight)
+			defer slots.Release(1)
 			results[i] = checkBatesSource(ctx, blobs, page.UnstampedSHA256, pdfstamp.InspectSupervised)
 			if results[i] != nil {
 				stop()
 			}
 		})
 	}
-	stop()
 	// Let earlier sources finish so refusals follow page order.
 	group.Wait()
 	for i, page := range pages {
