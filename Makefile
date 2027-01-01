@@ -291,7 +291,7 @@ install-scripts check-install-scripts:
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.82.0 workflow-retries
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.86.0 workflow-retries
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
