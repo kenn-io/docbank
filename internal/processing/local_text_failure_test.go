@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/corestore"
 	"go.kenn.io/docbank/internal/processingstore"
 	"go.kenn.io/docbank/internal/querystore"
+	"go.kenn.io/docbank/internal/storetest"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -130,17 +131,18 @@ func TestLocalTextBackfillUnreadableOriginal(t *testing.T) {
 				layout, err := packstore.NewLayout(filepath.Join(filepath.Dir(f.databasePath), "blobs"),
 					packstore.LayoutOptions{Staging: packstore.StagingStoreDirectory, StagingDir: "tmp"})
 				require.NoError(t, err)
-				path := layout.LoosePath(packstore.Hash(mustVersion(t, f.catalog, bad.CurrentVersionID).BlobHash))
+				hash := mustVersion(t, f.catalog, bad.CurrentVersionID).BlobHash
+				path := layout.LoosePath(packstore.Hash(hash))
 				switch failure {
 				case "missing":
 					require.NoError(t, os.Remove(path))
 				case "unavailable":
-					require.NoError(t, os.Remove(path))
-					// A symlink loop makes opening this original fail without removing the store.
-					if err := os.Symlink(filepath.Base(path), path); err != nil {
-						t.Skipf("cannot create a symlink: %v", err)
-					}
-					_, err := setup.Service.Plan(t.Context(), Selector{Profile: setup.Selected, NodeID: bad.ID, ContentVersionID: bad.CurrentVersionID})
+					// Only this file lives on a store with no connected backend.
+					offline, err := f.catalog.PrepareSecondaryBlobStore("offline", "filesystem", "offline")
+					require.NoError(t, err)
+					require.NoError(t, f.catalog.RegisterBlobStore(t.Context(), offline))
+					storetest.MustExec(t, f.catalog.DB, `UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, offline.ID, hash)
+					_, err = setup.Service.Plan(t.Context(), Selector{Profile: setup.Selected, NodeID: bad.ID, ContentVersionID: bad.CurrentVersionID})
 					require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
 				case "corrupt":
 					require.NoError(t, os.WriteFile(path, []byte("wrong note"), 0o600))
