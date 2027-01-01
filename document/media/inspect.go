@@ -66,6 +66,8 @@ const (
 	// CapabilityReasonEmptySource marks a zero-byte source. InspectCapability
 	// rejects such a policy outright; callers report this reason instead.
 	CapabilityReasonEmptySource CapabilityReason = "empty_source"
+	// CapabilityReasonNoReadableText marks nonempty text that yields no rendition.
+	CapabilityReasonNoReadableText CapabilityReason = "no_readable_text"
 )
 
 // InspectionPolicy binds finite preflight limits and downstream authority to
@@ -204,8 +206,9 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	}
 
 	record := CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnsupported}
+	textFamily := isTextFamily(ext, baseType)
 	switch {
-	case isTextFamily(ext, baseType):
+	case textFamily:
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
 		record = inspectZIP(data, ext, baseType, policy)
@@ -235,6 +238,9 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 			record.MediaFamily = detected.Family
 			record.MediaType = detected.MediaType
 			record.Format = detected.ID
+			if textFamily && !document.HasReadableText(data, record.Format == "markdown") {
+				record.Eligible, record.Reason = false, CapabilityReasonNoReadableText
+			}
 		}
 	}
 	if record.Eligible && (record.MediaFamily == string(KindImage) ||
@@ -438,7 +444,7 @@ func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) Ca
 		record.Measurements.Records = 1
 	}
 	if mediaType == "application/xml" {
-		external, err := inspectXML(data, &record.Measurements, xmlMeasureNone, "", nil)
+		external, err := inspectXML(bytes.TrimPrefix(data, []byte("\ufeff")), &record.Measurements, xmlMeasureNone, "", nil)
 		if err != nil {
 			record.Reason = CapabilityReasonMalformed
 			return record

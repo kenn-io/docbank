@@ -157,6 +157,7 @@ export function consentLabel(profile: string, plan: ProcessingPlan): string {
 
 const ineligibleReasons: Record<string, string> = {
   empty_source: "This file is empty.",
+  no_readable_text: "This file has no readable text.",
   source_bytes_exceeded: "This file is too large for this profile.",
   pdf_password_required: "This PDF is locked. Enter its password to continue.",
   encrypted_container: "This file is encrypted.",

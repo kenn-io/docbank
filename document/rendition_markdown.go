@@ -17,6 +17,30 @@ import (
 	"golang.org/x/net/html"
 )
 
+// HasReadableText reports whether a UTF-8 source might yield a nonempty rendition.
+// Leave sanitizer errors for the rendition worker to report.
+func HasReadableText(source []byte, markdown bool) bool {
+	if len(bytes.TrimSpace(source)) == 0 {
+		return false
+	}
+	if !markdown {
+		// The newline appended by LiteralMarkdown absorbs one final carriage return.
+		source = bytes.TrimSuffix(source, []byte("\r"))
+		return bytes.IndexFunc(source, func(r rune) bool { return stripUnsafeControls(string(r)) != "" }) >= 0
+	}
+
+	// Leave larger Markdown files to the worker instead of parsing them on every inspection.
+	const maxMarkdownInspectionBytes = 64 << 10
+	if len(source) > maxMarkdownInspectionBytes {
+		return true
+	}
+
+	unit := NormalizedEvidenceUnitV1{Text: canonicalEvidenceString(string(source))}
+	//nolint:dogsled // Readability depends only on the sanitized text and error.
+	text, _, _, _, err := sanitizeRenditionUnit(unit, "text", false, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
+	return err != nil || text != ""
+}
+
 // sanitizeRenditionMarkdown applies the normalizer's frozen text rules plus
 // removes the body of active HTML elements from a durable rendition.
 func sanitizeRenditionMarkdown(markdown string, maxLinkChars, maxSourceBytes, maxRunes int) (string, bool, bool, error) {

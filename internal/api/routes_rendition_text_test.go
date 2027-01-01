@@ -436,8 +436,11 @@ func TestRenditionTextHTTPRejectsChangedNamedAndImplicitProfiles(t *testing.T) {
 
 func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 	t.Parallel()
-	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
+	failure, err := document.NewRenditionProviderError(document.RenditionErrorMalformedEvidence, 0, nil)
+	require.NoError(t, err)
+	provider := &uncertainUploadProvider{RenditionProvider: plain, firstErr: failure}
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		binding := d.Cfg.RenditionProfiles["primary"]
@@ -458,8 +461,7 @@ func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
-	// Blank evidence is rejected by the real rendition worker.
-	node := createFileWithContent(t, ts, s, "/blank.txt", "   \n")
+	node := createFileWithContent(t, ts, s, "/notes.txt", "Meeting notes")
 	selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "archive"}
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/processing/plans", nil, map[string]any{"selector": selector})
 	plan := decodeReply[api.ProcessingPlan](t, http.StatusOK, resp, body)
@@ -468,6 +470,7 @@ func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"failure_code":"rendition_failed"`)
+	require.EqualValues(t, 1, provider.calls.Load())
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision,
 		"version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
