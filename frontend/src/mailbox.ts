@@ -39,6 +39,31 @@ export interface MailboxJob {
   scanned_tail: boolean;
   reason: string;
 }
+export interface MailboxLocation {
+  container_id: string;
+  entry: string;
+  entry_index: number;
+  entry_sha256: string;
+  sequence: number;
+  start: number;
+  end: number;
+  separator: string;
+  raw_sha256: string;
+  eml_sha256: string;
+  eml_size: number;
+  labels: string[];
+}
+export interface MailboxOccurrence {
+  job_id: string;
+  ordinal: number;
+  outcome: string;
+  reason: string;
+  location: MailboxLocation;
+  subject?: string;
+  from?: string;
+  date?: string;
+  receipt_id?: string;
+}
 export interface MailboxPreview {
   dialect: string;
   entry_count: number;
@@ -81,8 +106,15 @@ export async function uploadMailboxArchive(
 ): Promise<MailboxContainer> {
   if (file.size < 1 || file.size > 256 * 1024 ** 3)
     throw new Error("Select a nonempty archive up to 256 GiB.");
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".eml"))
+    throw new Error(
+      "Single .eml messages can be uploaded directly as files. Choose an .mbox file or Takeout .zip for mailbox import.",
+    );
+  if (lower.endsWith(".pst"))
+    throw new Error("Outlook .pst archives are not supported. Export the mailbox as .mbox first.");
   const hash = await hashFile(file, signal, (p) => onprogress("Verifying source", p));
-  const format = file.name.toLowerCase().endsWith(".zip") ? "zip" : "mbox";
+  const format = lower.endsWith(".zip") ? "zip" : "mbox";
   if (!id) {
     const unfinished = await listUnfinishedMailboxContainers({ session, signal });
     id =

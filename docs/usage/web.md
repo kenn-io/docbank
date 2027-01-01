@@ -725,7 +725,9 @@ own computer.
 1. Browse to the destination folder and choose **Add → Import mailbox**.
 2. Choose an MBOX file or Google Takeout ZIP, then choose **Upload and preview**.
 3. Review the detected mailbox entries and choose **Import messages**.
-4. Follow the imported and rejected counts until the job finishes.
+4. Follow the imported and rejected counts until the job finishes. When any
+   messages are rejected, the drawer lists each one with its subject, sender,
+   date, and reason.
 
 Each message occurrence becomes its own email document. Repeated messages stay
 as separate occurrences, and attachments become child documents. An interrupted

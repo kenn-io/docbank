@@ -15,15 +15,18 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const MailboxSegmentMessages int64 = 100000
 
 const (
-	MailboxJobQueued         = "queued"
-	mailboxJobRunning        = "running"
-	mailboxJobFailed         = "failed"
-	mailboxOccurrencePending = "pending"
+	MailboxJobQueued          = "queued"
+	mailboxJobRunning         = "running"
+	mailboxJobFailed          = "failed"
+	mailboxOccurrenceImported = "imported"
+	mailboxOccurrencePending  = "pending"
+	mailboxOccurrenceCanceled = "canceled"
 )
 
 type MailboxSettings struct {
@@ -66,9 +69,14 @@ func validateMailboxLabelTagsTx(ctx context.Context, tx *sql.Tx, tags map[string
 	return nil
 }
 
+// MailboxFormatV1 is the legacy separator format retained so interrupted jobs
+// created before UUCP and quoted-sender support can resume without shifting
+// unpublished occurrence boundaries.
+const MailboxFormatV1 = "docbank-mailbox/v1:"
+
 // mailboxFormat names how a mailbox is split into messages. A job's position in
 // its source only makes sense in the format it started with.
-const mailboxFormat = "docbank-mailbox/v1:"
+const mailboxFormat = "docbank-mailbox/v2:"
 
 func MailboxRecipe() string {
 	fingerprint, _ := document.EmailRecipeFingerprint(emailmime.Recipe())
@@ -79,7 +87,7 @@ func MailboxRecipe() string {
 // newer decoder: starting over would import its messages twice, and each email
 // records the decoder that read it.
 func (s MailboxSettings) ValidateContinuation() error {
-	if !strings.HasPrefix(s.Recipe, mailboxFormat) {
+	if !strings.HasPrefix(s.Recipe, mailboxFormat) && !strings.HasPrefix(s.Recipe, MailboxFormatV1) {
 		return corestore.ErrMailboxConflict
 	}
 	return nil
@@ -141,8 +149,17 @@ type MailboxOccurrence struct {
 	Outcome   string                          `json:"outcome"`
 	Reason    string                          `json:"reason"`
 	Location  MailboxLocation                 `json:"location"`
+	Subject   string                          `json:"subject,omitempty"`
+	From      string                          `json:"from,omitempty"`
+	Date      string                          `json:"date,omitempty"`
 	ReceiptID string                          `json:"receipt_id,omitempty"`
 	Target    *document.EmailDocumentIdentity `json:"target,omitempty"`
+}
+
+func validOccurrenceSummary(o MailboxOccurrence) bool {
+	return len(o.Subject) <= 512 && utf8.ValidString(o.Subject) &&
+		len(o.From) <= 512 && utf8.ValidString(o.From) &&
+		len(o.Date) <= 128 && utf8.ValidString(o.Date)
 }
 
 func ValidateMailboxJob(j MailboxJob) error {
@@ -314,24 +331,29 @@ func mailboxJobQuota(ctx context.Context, tx *sql.Tx, owner string, postgres boo
 }
 func (s *Productions) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobRequest) (MailboxJob, error) {
 	var j MailboxJob
+	explicitRecipe := r.Settings.Recipe != ""
 	settings, err := normalizeMailboxSettings(r.Settings)
 	if err != nil {
 		return j, err
 	}
 	r.Settings = settings
-	if err := settings.ValidateExecution(); err != nil {
-		return j, err
-	}
 	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		old, err := loadMailboxJob(ctx, tx, owner, r.ID, s.PostgresSchema != "")
 		if err == nil {
-			if !reflect.DeepEqual(old.MailboxJobRequest, r) {
+			compare := r
+			if !explicitRecipe && old.Settings.ValidateContinuation() == nil {
+				compare.Settings.Recipe = old.Settings.Recipe
+			}
+			if !reflect.DeepEqual(old.MailboxJobRequest, compare) {
 				return corestore.ErrMailboxConflict
 			}
 			j = old
 			return nil
 		}
 		if !errors.Is(err, corestore.ErrNotFound) {
+			return err
+		}
+		if err := settings.ValidateExecution(); err != nil {
 			return err
 		}
 		c, err := loadMailboxContainer(ctx, tx, owner, r.ContainerID, s.PostgresSchema != "")
@@ -563,15 +585,18 @@ func (s *Productions) CommitMailboxOccurrence(ctx context.Context, id, claim str
 			if err != nil {
 				return err
 			}
-			if r.Outcome != "imported" || r.Location == nil || !reflect.DeepEqual(*r.Location, o.Location) {
+			if r.Outcome != mailboxOccurrenceImported || r.Location == nil || !reflect.DeepEqual(*r.Location, o.Location) {
 				return corestore.ErrMailboxConflict
 			}
 			o.ReceiptID = r.ID
 			o.Target = &r.Target
-			o.Outcome = "imported"
+			o.Outcome = mailboxOccurrenceImported
+		}
+		if !validOccurrenceSummary(o) {
+			return ErrMailboxInvalid
 		}
 		switch o.Outcome {
-		case "imported":
+		case mailboxOccurrenceImported:
 			if o.ReceiptID == "" {
 				return ErrMailboxInvalid
 			}
@@ -605,16 +630,82 @@ func (s *Productions) CommitMailboxOccurrence(ctx context.Context, id, claim str
 	})
 }
 func (s *Productions) MailboxOccurrences(ctx context.Context, owner, id string, after int64, limit int) ([]MailboxOccurrence, error) {
+	return s.MailboxOccurrencesWithOutcome(ctx, owner, id, after, limit, "")
+}
+
+func (s *Productions) MailboxOccurrencesWithOutcome(ctx context.Context, owner, id string, after int64, limit int, outcome string) ([]MailboxOccurrence, error) {
 	if after < 0 || limit < 1 || limit > 100 {
 		return nil, ErrMailboxLimit
 	}
-	if _, err := s.MailboxJob(ctx, owner, id); err != nil {
+	switch outcome {
+	case "", mailboxOccurrenceImported, "rejected", mailboxOccurrencePending, mailboxOccurrenceCanceled:
+	default:
+		return nil, ErrMailboxInvalid
+	}
+	job, err := s.MailboxJob(ctx, owner, id)
+	if err != nil {
 		return nil, err
 	}
-	return mailboxOccurrences(ctx, s.DB, id, after, limit, s.PostgresSchema != "")
+	return mailboxOccurrencesWithOutcome(ctx, s.DB, job, after, limit, outcome, s.PostgresSchema != "")
 }
+
 func mailboxOccurrences(ctx context.Context, q corestore.MetadataQuerier, id string, after int64, limit int, postgres bool) ([]MailboxOccurrence, error) {
-	rows, err := q.QueryContext(ctx, `SELECT ordinal,receipt_id,occurrence_json FROM mailbox_occurrences WHERE job_id=$1 AND ordinal>$2 ORDER BY ordinal LIMIT $3`, corestore.StoredString(postgres, id), after, limit)
+	return readMailboxOccurrenceRows(ctx, q, `SELECT ordinal,receipt_id,occurrence_json FROM mailbox_occurrences WHERE job_id=$1 AND ordinal>$2 ORDER BY ordinal LIMIT $3`, id, corestore.StoredString(postgres, id), after, limit)
+}
+
+func mailboxOccurrencesWithOutcome(ctx context.Context, q corestore.MetadataQuerier, job MailboxJob, after int64, limit int, outcome string, postgres bool) ([]MailboxOccurrence, error) {
+	storedID := corestore.StoredString(postgres, job.ID)
+	switch outcome {
+	case "":
+		return readMailboxOccurrenceRows(ctx, q, `SELECT ordinal,receipt_id,occurrence_json FROM mailbox_occurrences WHERE job_id=$1 AND ordinal>$2 ORDER BY ordinal LIMIT $3`, job.ID, storedID, after, limit)
+	case mailboxOccurrenceImported:
+		items, err := readMailboxOccurrenceRows(ctx, q, `SELECT ordinal,receipt_id,occurrence_json FROM mailbox_occurrences WHERE job_id=$1 AND ordinal>$2 AND receipt_id IS NOT NULL ORDER BY ordinal LIMIT $3`, job.ID, storedID, after, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.Outcome != mailboxOccurrenceImported {
+				return nil, ErrMailboxInvalid
+			}
+		}
+		return items, nil
+	case "rejected":
+		// Committed occurrences lie in [1, checkpoint]; receipt_id IS NULL isolates rejections
+		// without reading imported rows or casting opaque occurrence_json to JSONB.
+		items, err := readMailboxOccurrenceRows(ctx, q, `SELECT ordinal,receipt_id,occurrence_json FROM mailbox_occurrences WHERE job_id=$1 AND ordinal>$2 AND ordinal<=$3 AND receipt_id IS NULL ORDER BY ordinal LIMIT $4`, job.ID, storedID, after, job.Checkpoint, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.Outcome != "rejected" {
+				return nil, ErrMailboxInvalid
+			}
+		}
+		return items, nil
+	case mailboxOccurrencePending, mailboxOccurrenceCanceled:
+		// At most one unpublished occurrence can exist, always at checkpoint + 1.
+		target := job.Checkpoint + 1
+		if after >= target || (outcome == mailboxOccurrencePending && job.Pending == 0) || (outcome == mailboxOccurrenceCanceled && job.Canceled == 0) {
+			return []MailboxOccurrence{}, nil
+		}
+		items, err := readMailboxOccurrenceRows(ctx, q, `SELECT ordinal,receipt_id,occurrence_json FROM mailbox_occurrences WHERE job_id=$1 AND ordinal=$2`, job.ID, storedID, target)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return []MailboxOccurrence{}, nil
+		}
+		if items[0].Outcome != outcome {
+			return []MailboxOccurrence{}, nil
+		}
+		return items, nil
+	default:
+		return nil, ErrMailboxInvalid
+	}
+}
+
+func readMailboxOccurrenceRows(ctx context.Context, q corestore.MetadataQuerier, query, id string, args ...any) ([]MailboxOccurrence, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +725,7 @@ func mailboxOccurrences(ctx context.Context, q corestore.MetadataQuerier, id str
 		if err = json.Unmarshal(b, &o, json.RejectUnknownMembers(true)); err != nil {
 			return nil, err
 		}
-		if o.JobID != id || o.Ordinal != ordinal || o.ReceiptID != receipt.String {
+		if o.JobID != id || o.Ordinal != ordinal || o.ReceiptID != receipt.String || !validOccurrenceSummary(o) {
 			return nil, ErrMailboxInvalid
 		}
 		out = append(out, o)

@@ -4384,12 +4384,15 @@ export interface MailboxLocation {
 }
 
 export interface MailboxOccurrence {
+  date?: string;
+  from?: string;
   job_id: string;
   location: MailboxLocation;
   ordinal: number;
   outcome: string;
   reason: string;
   receipt_id?: string;
+  subject?: string;
   target?: EmailDocumentIdentity;
 }
 
@@ -10757,7 +10760,21 @@ after?: number;
  * Page size, 1 through 100
  */
 limit?: number;
+/**
+ * Filter receipts by occurrence outcome
+ */
+outcome?: MailboxOccurrencesOutcome;
 };
+
+export type MailboxOccurrencesOutcome = typeof MailboxOccurrencesOutcome[keyof typeof MailboxOccurrencesOutcome];
+
+
+export const MailboxOccurrencesOutcome = {
+  imported: 'imported',
+  rejected: 'rejected',
+  pending: 'pending',
+  canceled: 'canceled',
+} as const;
 
 export type TransferMailboxEMLHeaders = {
 /**

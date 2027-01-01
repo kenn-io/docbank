@@ -1,6 +1,7 @@
 package mailbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
@@ -87,7 +88,10 @@ func (s *Service) transferSource(ctx context.Context, owner string, run photosto
 		}
 	}
 	if !usable {
-		return productionstore.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
+		if commit != nil && inventory != nil && len(inventory.Messages) > 0 {
+			populateOccurrenceSummaryFromMessage(&commit.occurrence, inventory.Messages[0])
+		}
+		return productionstore.MailboxTransferReceipt{}, fmt.Errorf("%w: %s", ErrRejected, rejectionDetail(decoded.Evidence))
 	}
 	if location != nil {
 		labels, note, err := messageLabels(ctx, decoded)
@@ -304,4 +308,192 @@ func messageLabels(ctx context.Context, decoded *emailmime.Result) ([]string, st
 		note = fmt.Sprintf("source labels not kept: %d (at most 100 labels of 256 bytes of readable text)", dropped)
 	}
 	return labels, note, nil
+}
+
+func rejectionDetail(evidence document.EmailV1) string {
+	if evidence.Failure != nil && evidence.Failure.Detail != "" {
+		return evidence.Failure.Detail
+	}
+	if evidence.Inventory != nil && evidence.Inventory.Termination != nil {
+		t := evidence.Inventory.Termination
+		switch t.Code {
+		case document.EmailDiagnosticPartCountLimit:
+			return "message has too many MIME parts"
+		case document.EmailDiagnosticHeaderBytesLimit:
+			return "message header block exceeds the size limit"
+		case document.EmailDiagnosticHeaderTotalBytesLimit:
+			return "message headers exceed the total size limit"
+		case document.EmailDiagnosticHeaderFieldsLimit:
+			return "message has too many header fields"
+		case document.EmailDiagnosticHeaderTotalFieldsLimit:
+			return "message has too many header fields in total"
+		case document.EmailDiagnosticDecodedBytesLimit:
+			return "message decoded content exceeds the size limit"
+		case document.EmailDiagnosticPartBytesLimit:
+			return "message part exceeds the size limit"
+		case document.EmailDiagnosticBodyUTF8Limit, document.EmailDiagnosticBodyUTF8TotalLimit:
+			return "message text body exceeds the size limit"
+		case document.EmailDiagnosticHeaderDisplayLimit:
+			return "message headers exceed the decoded display size limit"
+		case document.EmailDiagnosticLimit:
+			return "message produced too many format diagnostics"
+		default:
+		}
+	}
+	return "malformed or over-limit MIME inventory"
+}
+
+func populateOccurrenceSummaryFromMessage(o *productionstore.MailboxOccurrence, msg document.EmailMessageV1) {
+	if o.Subject == "" {
+		o.Subject = sanitizeSummaryField(firstDecodedField(msg.Fields.Subject), 512)
+	}
+	if o.From == "" {
+		o.From = sanitizeSummaryField(firstDecodedField(msg.Fields.From), 512)
+	}
+	if o.Date == "" {
+		if msg.Date.UTC != nil && *msg.Date.UTC != "" {
+			o.Date = sanitizeSummaryField(*msg.Date.UTC, 128)
+		} else if msg.Date.Civil != nil && *msg.Date.Civil != "" {
+			o.Date = sanitizeSummaryField(*msg.Date.Civil, 128)
+		}
+	}
+}
+
+func firstDecodedField(fields []document.EmailDecodedFieldV1) string {
+	for _, f := range fields {
+		if f.Text != nil && strings.TrimSpace(*f.Text) != "" {
+			return *f.Text
+		}
+	}
+	return ""
+}
+
+func fillRejectedSummary(o *productionstore.MailboxOccurrence, headerSnippet []byte, separator string) {
+	if o.Subject == "" || o.From == "" || o.Date == "" {
+		subject, from, date := extractHeaderSummary(headerSnippet)
+		if o.Subject == "" {
+			o.Subject = sanitizeSummaryField(subject, 512)
+		}
+		if o.From == "" {
+			o.From = sanitizeSummaryField(from, 512)
+		}
+		if o.Date == "" {
+			o.Date = sanitizeSummaryField(date, 128)
+		}
+	}
+	if o.From == "" || o.Date == "" {
+		if sepSender, sepDate, ok := parseSeparator([]byte(separator)); ok {
+			if o.From == "" {
+				o.From = sanitizeSummaryField(sepSender, 512)
+			}
+			if o.Date == "" {
+				o.Date = sanitizeSummaryField(sepDate, 128)
+			}
+		}
+	}
+}
+
+func extractHeaderSummary(raw []byte) (subject, from, date string) {
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	var current string
+	var currentVal strings.Builder
+	flush := func() {
+		if current == "" {
+			return
+		}
+		val := strings.TrimSpace(currentVal.String())
+		switch current {
+		case "subject":
+			if subject == "" {
+				subject = val
+			}
+		case "from":
+			if from == "" {
+				from = val
+			}
+		case "date":
+			if date == "" {
+				date = val
+			}
+		}
+		current = ""
+		currentVal.Reset()
+	}
+	for len(raw) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(raw, '\n'); idx >= 0 {
+			line = raw[:idx]
+			raw = raw[idx+1:]
+		} else {
+			line = raw
+			raw = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if current != "" && currentVal.Len() < 4096 {
+				trimmed := strings.TrimSpace(string(line))
+				if trimmed != "" {
+					if currentVal.Len() > 0 {
+						currentVal.WriteByte(' ')
+					}
+					currentVal.WriteString(trimmed)
+				}
+			}
+			continue
+		}
+		flush()
+		colon := bytes.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(string(line[:colon])))
+		if name == "subject" || name == "from" || name == "date" {
+			current = name
+			val := strings.TrimSpace(string(line[colon+1:]))
+			if len(val) > 4096 {
+				val = val[:4096]
+			}
+			currentVal.WriteString(val)
+		}
+	}
+	flush()
+	words := mime.WordDecoder{CharsetReader: charset.NewReaderLabel}
+	decodeWord := func(v string) string {
+		if v == "" {
+			return ""
+		}
+		if decoded, err := words.DecodeHeader(v); err == nil && utf8.ValidString(decoded) {
+			return decoded
+		}
+		return v
+	}
+	return decodeWord(subject), decodeWord(from), date
+}
+
+func sanitizeSummaryField(s string, maxBytes int) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "?")
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= maxBytes {
+		return s
+	}
+	// Truncate cleanly on a UTF-8 rune boundary.
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return strings.TrimSpace(s[:end])
 }

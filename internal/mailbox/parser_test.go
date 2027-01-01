@@ -199,3 +199,114 @@ func TestTakeoutPreflightDirectoryVariants(t *testing.T) {
 	require.Len(t, listing, 1)
 	require.Equal(t, "Takeout/Mail/All.mbox", listing[0].Path)
 }
+
+func TestMailboxScannerRecognizesUUCPAndQuotedSenderSeparators(t *testing.T) {
+	t.Parallel()
+	spool, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	source := strings.Join([]string{
+		"From alice Sat Sep 12 10:00:00 2026 remote from mail.example.com",
+		"Subject: First UUCP",
+		"",
+		"Body one.",
+		`From "the team" we heard on Tue Mar  5 10:15:00 2024`,
+		`From "unclosed@example.com Tue Mar  5 10:15:00 2024`,
+		"From alice Sat Sep 12 10:00:00 2026 remote from",
+		"From bob Sat Sep 12 10:01:00 EST 1995 remote from hosta!hostb",
+		"Subject: Second UUCP",
+		"",
+		"Body two.",
+		`From "john smith"@example.com Tue Mar  5 10:15:00 2024`,
+		"Subject: Quoted sender",
+		"",
+		"Body three.",
+		`From "john \"j\" smith"@example.com Tue Mar  5 10:16:00 2024 remote from relay.example.com`,
+		"Subject: Escaped quoted sender and UUCP",
+		"",
+		"Body four.",
+		`From <"jane doe"@example.com> Tue Mar  5 10:17:00 2024`,
+		"Subject: Angle quoted sender",
+		"",
+		"Body five.",
+		"",
+	}, "\n")
+	scanner, err := NewScanner(strings.NewReader(source), "mboxrd", spool, 128<<20)
+	require.NoError(t, err)
+	wantSubjects := []string{
+		"Subject: First UUCP",
+		"Subject: Second UUCP",
+		"Subject: Quoted sender",
+		"Subject: Escaped quoted sender and UUCP",
+		"Subject: Angle quoted sender",
+	}
+	for i, want := range wantSubjects {
+		m, err := scanner.Next(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, int64(i+1), m.Sequence)
+		body, err := io.ReadAll(m.EML)
+		require.NoError(t, err)
+		require.NoError(t, m.Close())
+		require.Contains(t, string(body), want)
+		if i == 0 {
+			require.Contains(t, string(body), `From "the team" we heard`)
+			require.Contains(t, string(body), `From "unclosed@example.com`)
+			require.Contains(t, string(body), "remote from\n")
+		}
+	}
+	_, err = scanner.Next(t.Context())
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestMailboxUnsupportedInputsExplainWhy(t *testing.T) {
+	t.Parallel()
+	spool, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"single eml", "From: sender@example.test\r\nSubject: Single\r\n\r\nBody\r\n", "single .eml message"},
+		{"single eml with bom", "\xef\xbb\xbfDelivered-To: a@example.test\r\nSubject: BOM\r\n\r\nBody\r\n", "docbank document add"},
+		{"outlook pst", "!BDN" + strings.Repeat("\x00", 64) + "\n", "Outlook .pst"},
+		{"outlook pst long line", "!BDN" + strings.Repeat("x", 70000), "Outlook .pst"},
+		{"zip passed as mbox", string(syntheticZIP(t, "mail.mbox", 0600, separator+"Subject: A\n\nBody\n")), "ZIP archive"},
+		{"plain text", "not a mailbox\n", `expected a "From " message separator`},
+		{"empty file", "", "mailbox file is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewScanner(strings.NewReader(tc.content), "mboxrd", spool, 128<<20)
+			require.NoError(t, err)
+			_, err = s.Next(t.Context())
+			require.ErrorIs(t, err, productionstore.ErrMailboxInvalid)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		entry   string
+		content string
+		want    string
+	}{
+		{"zip of eml", "mail/one.eml", "From: a@example.test\n\nHi\n", "found .eml files"},
+		{"nested zip", "inner.zip", "PK\x03\x04", "nested .zip archives"},
+		{"extensionless thunderbird", "Thunderbird/Inbox", separator + "Subject: A\n\nBody\n", "end in .mbox"},
+		{"macos metadata only", "__MACOSX/._All.mbox", "metadata", "ZIP archive has no .mbox files"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := syntheticZIP(t, tc.entry, 0600, tc.content)
+			_, err := PreflightZIP(t.Context(), bytes.NewReader(archive), int64(len(archive)), DefaultArchiveLimits())
+			require.ErrorIs(t, err, productionstore.ErrMailboxInvalid)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	var emptyZIP bytes.Buffer
+	zw := zip.NewWriter(&emptyZIP)
+	require.NoError(t, zw.Close())
+	_, err = PreflightZIP(t.Context(), bytes.NewReader(emptyZIP.Bytes()), int64(emptyZIP.Len()), DefaultArchiveLimits())
+	require.ErrorIs(t, err, productionstore.ErrMailboxInvalid)
+	require.ErrorContains(t, err, "ZIP archive has no .mbox files")
+}

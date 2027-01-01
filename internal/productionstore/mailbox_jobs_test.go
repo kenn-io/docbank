@@ -1,8 +1,10 @@
 package productionstore_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -224,6 +226,15 @@ func TestMailboxJobResumesAfterDecoderChange(t *testing.T) {
 	resumed, err := s.ResumeMailboxJob(ctx, c.Owner, older, false)
 	require.NoError(t, err)
 	require.Equal(t, productionstore.MailboxJobQueued, resumed.State)
+	// Idempotent retries of an existing v1 job succeed with either its original recipe or an omitted recipe.
+	retriedExplicit, err := s.BeginMailboxJob(ctx, c.Owner, older)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, retriedExplicit.ID)
+	omitted := older
+	omitted.Settings.Recipe = ""
+	retriedOmitted, err := s.BeginMailboxJob(ctx, c.Owner, omitted)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, retriedOmitted.ID)
 	older.ID = "new"
 	_, err = s.BeginMailboxJob(ctx, c.Owner, older)
 	require.ErrorIs(t, err, corestore.ErrMailboxConflict)
@@ -283,4 +294,71 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			require.Equal(t, "partial", job.State)
 		})
 	}
+}
+
+func TestMailboxOccurrencesOutcomeFilteringAndSummaryBounds(t *testing.T) {
+	t.Parallel()
+	s := storetest.New(t)
+	ctx := t.Context()
+	req := productionstore.MailboxContainerRequest{ID: "source", Owner: "one", SHA256: storetest.FakeHash("aa"), Size: 3, Format: "mbox"}
+	_, err := s.BeginMailboxContainer(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, s.RecordRenditionBlob(ctx, req.SHA256, 3, corestore.BlobPhysical{Encoding: "raw", StoredBytes: 3, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, "one", "source", productionstore.MailboxChunk{Index: 0, SHA256: req.SHA256, Size: 3}))
+	_, err = s.SealMailboxContainer(ctx, "one", "source", req.SHA256, 3)
+	require.NoError(t, err)
+	jobReq := productionstore.MailboxJobRequest{ID: "job", ContainerID: "source", ContainerSHA256: req.SHA256, Settings: productionstore.MailboxSettings{Dialect: "mboxrd", DestinationID: s.RootID()}}
+	_, err = s.BeginMailboxJob(ctx, "one", jobReq)
+	require.NoError(t, err)
+	claimed, err := s.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+
+	loc := productionstore.MailboxLocation{ContainerID: "source", Entry: "source.mbox", EntrySHA256: req.SHA256, Sequence: 1, Start: 0, End: 3, Separator: "From synthetic", RawSHA256: req.SHA256, Labels: []string{}}
+	// Oversized summary fields are rejected by store validation.
+	tooLong := productionstore.MailboxOccurrence{JobID: claimed.ID, Ordinal: 1, Outcome: "rejected", Reason: "too large", Subject: strings.Repeat("a", 513), Location: loc}
+	require.ErrorIs(t, s.CommitMailboxOccurrence(ctx, claimed.ID, claimed.Claim, tooLong, nil), productionstore.ErrMailboxInvalid)
+
+	for ord := int64(1); ord <= 3; ord++ {
+		loc.Sequence = ord
+		o := productionstore.MailboxOccurrence{JobID: claimed.ID, Ordinal: ord, Outcome: "rejected", Reason: "message is empty", Subject: "Rejected subject", From: "sender@example.test", Date: "Sat, 12 Sep 2026 10:00:00 +0000", Location: loc}
+		require.NoError(t, s.CommitMailboxOccurrence(ctx, claimed.ID, claimed.Claim, o, nil))
+	}
+	loc.Sequence = 4
+	pending := productionstore.MailboxOccurrence{JobID: claimed.ID, Ordinal: 4, Location: loc}
+	require.NoError(t, s.StartMailboxOccurrence(ctx, claimed.ID, claimed.Claim, pending))
+
+	rejected, err := s.MailboxOccurrencesWithOutcome(ctx, "one", claimed.ID, 0, 10, "rejected")
+	require.NoError(t, err)
+	require.Len(t, rejected, 3)
+	require.Equal(t, "Rejected subject", rejected[0].Subject)
+
+	pendingRows, err := s.MailboxOccurrencesWithOutcome(ctx, "one", claimed.ID, 0, 1, "pending")
+	require.NoError(t, err)
+	require.Len(t, pendingRows, 1)
+	require.Equal(t, int64(4), pendingRows[0].Ordinal)
+	require.Equal(t, "pending", pendingRows[0].Outcome)
+
+	canceledRows, err := s.MailboxOccurrencesWithOutcome(ctx, "one", claimed.ID, 0, 1, "canceled")
+	require.NoError(t, err)
+	require.Empty(t, canceledRows)
+
+	require.NoError(t, s.CancelMailboxJob(ctx, "one", claimed.ID))
+	canceledRows, err = s.MailboxOccurrencesWithOutcome(ctx, "one", claimed.ID, 0, 1, "canceled")
+	require.NoError(t, err)
+	require.Len(t, canceledRows, 1)
+	require.Equal(t, int64(4), canceledRows[0].Ordinal)
+	require.Equal(t, "canceled", canceledRows[0].Outcome)
+
+	pendingRows, err = s.MailboxOccurrencesWithOutcome(ctx, "one", claimed.ID, 0, 1, "pending")
+	require.NoError(t, err)
+	require.Empty(t, pendingRows)
+
+	// Export and restore preserves rejected summaries.
+	var backup bytes.Buffer
+	require.NoError(t, s.ExportMetadata(ctx, &backup))
+	restored := storetest.New(t)
+	require.NoError(t, restored.ImportMetadata(ctx, &backup))
+	restoredRejected, err := restored.MailboxOccurrencesWithOutcome(ctx, "one", claimed.ID, 0, 10, "rejected")
+	require.NoError(t, err)
+	require.Equal(t, rejected, restoredRejected)
 }

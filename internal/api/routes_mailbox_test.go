@@ -30,6 +30,8 @@ func TestMailboxAPIAuthenticatesAndFencesDeclaredChunkBytes(t *testing.T) {
 	require.Equal(t, 422, response.StatusCode, body)
 	response, body = get(t, ts, "/api/v1/mailbox/jobs/synthetic/occurrences?after=invalid", nil)
 	require.Equal(t, 422, response.StatusCode, body)
+	response, body = get(t, ts, "/api/v1/mailbox/jobs/synthetic/occurrences?outcome=bogus", nil)
+	require.Equal(t, 422, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPut, "/api/v1/mailbox/containers/synthetic/chunks/invalid", nil, nil)
 	require.Equal(t, 422, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/mailbox/containers", nil, map[string]string{"unexpected": "field"})

@@ -134,6 +134,42 @@ func mailboxPage(r *http.Request) (string, int, error) {
 	}
 	return after, limit, nil
 }
+func mailboxOccurrencePage(r *http.Request) (int64, int, string, error) {
+	limit := 100
+	var after int64
+	for k, v := range r.URL.Query() {
+		if len(v) != 1 || (k != "after" && k != packageLimitParameter && k != "outcome") {
+			return 0, 0, "", productionstore.ErrMailboxInvalid
+		}
+	}
+	if v := r.URL.Query().Get("after"); v != "" {
+		if len(v) > 128 {
+			return 0, 0, "", productionstore.ErrMailboxLimit
+		}
+		var err error
+		after, err = strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return 0, 0, "", productionstore.ErrMailboxInvalid
+		}
+	}
+	if v := r.URL.Query().Get(packageLimitParameter); v != "" {
+		var err error
+		limit, err = strconv.Atoi(v)
+		if err != nil {
+			return 0, 0, "", productionstore.ErrMailboxInvalid
+		}
+	}
+	if limit < 1 || limit > 100 {
+		return 0, 0, "", productionstore.ErrMailboxLimit
+	}
+	outcome := r.URL.Query().Get("outcome")
+	switch outcome {
+	case "", "imported", "rejected", "pending", "canceled":
+	default:
+		return 0, 0, "", productionstore.ErrMailboxInvalid
+	}
+	return after, limit, outcome, nil
+}
 func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 	service := mailboxService(d)
 	mux.HandleFunc("POST /api/v1/mailbox/containers", func(w http.ResponseWriter, r *http.Request) {
@@ -264,19 +300,12 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 		writeJSON(w, 200, j)
 	})
 	mux.HandleFunc("GET /api/v1/mailbox/jobs/{id}/occurrences", func(w http.ResponseWriter, r *http.Request) {
-		after, limit, err := mailboxPage(r)
-		var ordinal int64
-		if after != "" && err == nil {
-			ordinal, err = strconv.ParseInt(after, 10, 64)
-			if err != nil {
-				err = productionstore.ErrMailboxInvalid
-			}
-		}
+		ordinal, limit, outcome, err := mailboxOccurrencePage(r)
 		if err != nil {
 			writeMailboxError(w, err)
 			return
 		}
-		out, err := d.Store.MailboxOccurrences(r.Context(), mailboxOwner(d), r.PathValue("id"), ordinal, limit)
+		out, err := d.Store.MailboxOccurrencesWithOutcome(r.Context(), mailboxOwner(d), r.PathValue("id"), ordinal, limit, outcome)
 		if err != nil {
 			writeMailboxError(w, err)
 			return

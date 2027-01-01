@@ -107,6 +107,9 @@ func registerMailboxOpenAPI(api huma.API) {
 				kind, format = mailboxIntegerType, mailboxInt64Format
 			}
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "after", In: openAPIQueryLocation, Schema: &huma.Schema{Type: kind, Format: format}}, &huma.Param{Name: "limit", In: openAPIQueryLocation, Description: "Page size, 1 through 100", Schema: &huma.Schema{Type: mailboxIntegerType}})
+			if r.id == "mailboxOccurrences" {
+				op.Parameters = append(op.Parameters, &huma.Param{Name: "outcome", In: openAPIQueryLocation, Description: "Filter receipts by occurrence outcome", Schema: &huma.Schema{Type: openAPIStringType, Enum: []any{"imported", "rejected", "pending", "canceled"}}})
+			}
 		}
 		api.OpenAPI().AddOperation(op)
 	}

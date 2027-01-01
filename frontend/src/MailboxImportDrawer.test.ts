@@ -399,3 +399,188 @@ it("keeps the discard error and the list when the following refresh fails", asyn
   expect(screen.getByText("Unfinished uploads")).toBeTruthy();
   expect(request.mock.calls.filter(([path]) => path.endsWith("/containers"))).toHaveLength(3);
 });
+
+it("shows rejected messages with subject, sender, date, and reason, and loads more pages", async () => {
+  const firstPage = Array.from({ length: 20 }, (_, i) => ({
+    job_id: "job",
+    ordinal: i + 1,
+    outcome: "rejected",
+    reason: i === 0 ? "message exceeds the 128 MiB size limit" : "message is empty",
+    subject: i === 0 ? "Large report" : "",
+    from: i === 0 ? "finance@example.test" : "sender@example.test",
+    date: "Sat, 12 Sep 2026 10:00:00 +0000",
+    location: {
+      container_id: "source",
+      entry: "source.mbox",
+      entry_index: 0,
+      entry_sha256: "a".repeat(64),
+      sequence: i + 1,
+      start: 0,
+      end: 10,
+      separator: "From sender@example.test Sat Sep 12 10:00:00 2026\n",
+      raw_sha256: "a".repeat(64),
+      eml_sha256: "b".repeat(64),
+      eml_size: 10,
+      labels: [],
+    },
+  }));
+  const secondPage = [
+    {
+      ...firstPage[0]!,
+      ordinal: 21,
+      subject: "Final rejected",
+      from: "ops@example.test",
+      reason: "message has too many MIME parts",
+    },
+  ];
+  const calls: string[] = [];
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) => {
+    calls.push(path);
+    if (path.endsWith("/containers")) return [];
+    if (path.includes("/jobs?"))
+      return [
+        {
+          ...job,
+          state: "partial",
+          scanned_tail: true,
+          rejected: 21,
+          reason: "All occurrences scanned; some messages were rejected.",
+        },
+      ];
+    if (path.includes("/occurrences?")) {
+      return path.includes("after=20") ? secondPage : firstPage;
+    }
+    return [];
+  });
+  render(MailboxImportDrawer, props);
+  const region = await screen.findByRole("region", { name: "Rejected messages" });
+  expect(await screen.findByText("Large report")).toBeTruthy();
+  expect(region.textContent).toContain("finance@example.test · Sat, 12 Sep 2026 10:00:00 +0000");
+  expect(region.textContent).toContain("message exceeds the 128 MiB size limit");
+  expect(region.textContent).toContain("(No subject)");
+  expect(calls).toContain("/api/v1/mailbox/jobs/job/occurrences?outcome=rejected&limit=20");
+
+  await fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByText("Final rejected")).toBeTruthy();
+  expect(region.textContent).toContain("message has too many MIME parts");
+  expect(calls).toContain(
+    "/api/v1/mailbox/jobs/job/occurrences?outcome=rejected&limit=20&after=20",
+  );
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
+it("clears previous rejected messages when switching to another import whose fetch fails", async () => {
+  const jobA = {
+    ...job,
+    id: "job-a",
+    started_at: "2026-09-13T00:00:00Z",
+    state: "partial",
+    scanned_tail: true,
+    rejected: 21,
+  };
+  const jobB = {
+    ...job,
+    id: "job-b",
+    started_at: "2026-09-12T00:00:00Z",
+    state: "partial",
+    scanned_tail: true,
+    rejected: 2,
+  };
+  const pageA = Array.from({ length: 20 }, (_, i) => ({
+    job_id: "job-a",
+    ordinal: i + 1,
+    outcome: "rejected",
+    reason: "message is empty",
+    subject: `Job A message ${i + 1}`,
+    from: "a@example.test",
+    date: "Sat, 12 Sep 2026 10:00:00 +0000",
+    location: {
+      container_id: "source",
+      entry: "source.mbox",
+      entry_index: 0,
+      entry_sha256: "a".repeat(64),
+      sequence: i + 1,
+      start: 0,
+      end: 10,
+      separator: "From a@example.test Sat Sep 12 10:00:00 2026\n",
+      raw_sha256: "a".repeat(64),
+      eml_sha256: "b".repeat(64),
+      eml_size: 10,
+      labels: [],
+    },
+  }));
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) => {
+    if (path.endsWith("/containers")) return [];
+    if (path.includes("/jobs?")) return [jobA, jobB];
+    if (path.includes("/jobs/job-a/occurrences")) return pageA;
+    if (path.includes("/jobs/job-b/occurrences")) throw new Error("Occurrences unavailable");
+    return [];
+  });
+  render(MailboxImportDrawer, props);
+  expect(await screen.findByText("Job A message 1")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
+
+  const showButtons = screen.getAllByRole("button", { name: "Show" });
+  await fireEvent.click(showButtons[1]!);
+  expect(await screen.findByText("Occurrences unavailable")).toBeTruthy();
+  expect(screen.queryByText("Job A message 1")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
+it("preserves expanded rejection pages when a running import reports more rejections", async () => {
+  vi.useFakeTimers();
+  let rejectedTotal = 21;
+  const makeRow = (ordinal: number) => ({
+    job_id: "job",
+    ordinal,
+    outcome: "rejected",
+    reason: "message is empty",
+    subject: `Rejected #${ordinal}`,
+    from: "sender@example.test",
+    date: "Sat, 12 Sep 2026 10:00:00 +0000",
+    location: {
+      container_id: "source",
+      entry: "source.mbox",
+      entry_index: 0,
+      entry_sha256: "a".repeat(64),
+      sequence: ordinal,
+      start: 0,
+      end: 10,
+      separator: "From sender@example.test Sat Sep 12 10:00:00 2026\n",
+      raw_sha256: "a".repeat(64),
+      eml_sha256: "b".repeat(64),
+      eml_size: 10,
+      labels: [],
+    },
+  });
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) => {
+    if (path.endsWith("/containers")) return [];
+    if (path.includes("/jobs?"))
+      return [{ ...job, state: "running", scanned_tail: false, rejected: rejectedTotal }];
+    if (path.includes("/occurrences?")) {
+      if (path.includes("after=20")) return [makeRow(21)];
+      if (path.includes("after=21")) return [makeRow(22)];
+      return Array.from({ length: 20 }, (_, i) => makeRow(i + 1));
+    }
+    return [];
+  });
+  render(MailboxImportDrawer, props);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("Rejected #1")).toBeTruthy();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("Rejected #21")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+
+  rejectedTotal = 22;
+  await vi.advanceTimersByTimeAsync(1000);
+  await tick();
+  // Page 2 stays visible and Show more reappears for the new rejection.
+  expect(screen.getByText("Rejected #21")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("Rejected #22")).toBeTruthy();
+});

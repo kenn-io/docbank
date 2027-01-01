@@ -131,12 +131,20 @@ func (c *Connection) MailboxJobs(ctx context.Context, after string, limit int) (
 	return out, err
 }
 func (c *Connection) MailboxOccurrences(ctx context.Context, id string, after int64, limit int) ([]productionstore.MailboxOccurrence, error) {
+	return c.MailboxOccurrencesWithOutcome(ctx, id, after, limit, "")
+}
+func (c *Connection) MailboxOccurrencesWithOutcome(ctx context.Context, id string, after int64, limit int, outcome string) ([]productionstore.MailboxOccurrence, error) {
 	var out []productionstore.MailboxOccurrence
 	if after < 0 || limit < 1 || limit > 100 {
 		return nil, productionstore.ErrMailboxLimit
 	}
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).MailboxOccurrences(runtime.WithStreamingResponse(ctx), &apiclient.MailboxOccurrencesRequestOptions{PathParams: &apiclient.MailboxOccurrencesPath{ID: url.PathEscape(id)}, Query: &apiclient.MailboxOccurrencesQuery{After: &after, Limit: &limit}})
+	query := &apiclient.MailboxOccurrencesQuery{After: &after, Limit: &limit}
+	if outcome != "" {
+		o := apiclient.MailboxOccurrencesQueryOutcome(outcome)
+		query.Outcome = &o
+	}
+	_, err := c.apiWithResponse(&response).MailboxOccurrences(runtime.WithStreamingResponse(ctx), &apiclient.MailboxOccurrencesRequestOptions{PathParams: &apiclient.MailboxOccurrencesPath{ID: url.PathEscape(id)}, Query: query})
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}
@@ -169,17 +177,30 @@ func (c *Connection) RegisterMailboxArchive(ctx context.Context, a productionsto
 	}
 	return decodeMailbox(response, nil, 8<<20)
 }
+func ValidateMailboxTransferRequest(r productionstore.MailboxTransferRequest) error {
+	_, err := encodeMailboxTransferHeader(r)
+	return err
+}
+
+func encodeMailboxTransferHeader(r productionstore.MailboxTransferRequest) (string, error) {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	if len(b) > 24000 || r.Size < 1 || r.Size > 128<<20 {
+		return "", productionstore.ErrMailboxLimit
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
 func (c *Connection) TransferMailboxEML(ctx context.Context, r productionstore.MailboxTransferRequest, source io.Reader) (productionstore.MailboxTransferReceipt, error) {
 	var out productionstore.MailboxTransferReceipt
-	b, err := json.Marshal(r)
+	header, err := encodeMailboxTransferHeader(r)
 	if err != nil {
 		return out, err
 	}
-	if len(b) > 24000 || r.Size < 1 || r.Size > 128<<20 {
-		return out, productionstore.ErrMailboxLimit
-	}
 	var response *http.Response
-	_, err = c.apiWithResponse(&response).TransferMailboxEML(runtime.WithStreamingResponse(ctx), &apiclient.TransferMailboxEMLRequestOptions{Header: &apiclient.TransferMailboxEMLHeaders{XDocbankTransfer: base64.RawURLEncoding.EncodeToString(b)}}, func(_ context.Context, request *http.Request) error {
+	_, err = c.apiWithResponse(&response).TransferMailboxEML(runtime.WithStreamingResponse(ctx), &apiclient.TransferMailboxEMLRequestOptions{Header: &apiclient.TransferMailboxEMLHeaders{XDocbankTransfer: header}}, func(_ context.Context, request *http.Request) error {
 		request.Body = io.NopCloser(io.LimitReader(source, r.Size+1))
 		return nil
 	})

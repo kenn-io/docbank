@@ -9801,6 +9801,10 @@ components:
     MailboxOccurrence:
       additionalProperties: false
       properties:
+        date:
+          type: string
+        from:
+          type: string
         job_id:
           type: string
         location:
@@ -9813,6 +9817,8 @@ components:
         reason:
           type: string
         receipt_id:
+          type: string
+        subject:
           type: string
         target:
           $ref: "#/components/schemas/EmailDocumentIdentity"
@@ -28539,6 +28545,16 @@ paths:
           name: limit
           schema:
             type: integer
+        - description: Filter receipts by occurrence outcome
+          in: query
+          name: outcome
+          schema:
+            enum:
+              - imported
+              - rejected
+              - pending
+              - canceled
+            type: string
       responses:
         "200":
           content:

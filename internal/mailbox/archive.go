@@ -67,7 +67,7 @@ func archivePath(name string) string {
 
 // ListArchive reads a bounded directory without expanding any entry.
 func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry, error) {
-	r, err := preflightDirectory(r, size, maxDirectoryBytes/46, true)
+	r, err := preflightDirectory(r, size, maxDirectoryBytes/46)
 	if err != nil {
 		return nil, err
 	}
