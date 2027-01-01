@@ -211,7 +211,7 @@ func hiddenWebTag(tag string, attrs []html.Attribute) bool {
 			}
 		}
 		return true
-	case "head", "title", "noscript", "option", "optgroup", "datalist":
+	case "head", "title", "noscript", "canvas", "noembed", "noframes", "progress", "meter", "option", "optgroup", "datalist":
 		return true
 	}
 	return isRenditionActiveHTML(tag)

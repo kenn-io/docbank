@@ -122,6 +122,7 @@ func TestMHTMLAuthorizationAndOutputBounds(t *testing.T) {
 
 func TestMHTMLPageText(t *testing.T) {
 	t.Parallel()
+	const fallback = "<html><body><canvas>omit</canvas><noembed><b>omit</b></noembed><noframes>omit</noframes><progress>omit</progress><meter>omit</meter><p>orchard</p></body></html>"
 	provider, err := mhtml.New(mhtml.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
 	for _, tc := range []struct{ name, mediaType, body string }{
@@ -133,6 +134,8 @@ func TestMHTMLPageText(t *testing.T) {
 		{"implied table row end", "text/html", `<table><tr hidden><td>omit<tr><td>orchard</table>`},
 		{"saved shadow root", "text/html", `<div><template shadowmode="Open"><p>orchard</p><script>omit</script></template><template>omit</template></div>`},
 		{"saved XHTML shadow root", "application/xhtml+xml", `<html><body><div><template shadowmode="CLOSED">orchard</template><template shadowmode="invalid">omit</template><template shadowmode="">omit</template><template>omit</template></div></body></html>`},
+		{"fallback", "text/html", fallback},
+		{"XHTML fallback", "application/xhtml+xml", fallback},
 		{"empty SVG", "text/html", `<svg/><p>orchard</p>`},
 		{"CDATA", "application/xhtml+xml", `<html><body><form><p><![CDATA[orchard]]></p><script><![CDATA[omit]]></script><p hidden="hidden">omit</p></form></body></html>`},
 	} {
