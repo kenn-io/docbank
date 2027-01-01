@@ -201,6 +201,11 @@ func webTag(tag string) string {
 }
 
 func hiddenWebTag(tag string, attrs []html.Attribute) bool {
+	for _, attr := range attrs {
+		if attr.Key == "hidden" {
+			return true
+		}
+	}
 	switch tag {
 	case "template":
 		// Chromium saves rendered shadow roots as otherwise inert templates.
@@ -233,15 +238,10 @@ func (w *renditionHTMLWriter) walkWebHTML(ctx context.Context, node *html.Node) 
 		if hiddenWebTag(tag, node.Attr) {
 			return nil
 		}
-		for _, attr := range node.Attr {
-			if attr.Key == "hidden" {
-				return nil
-			}
-		}
 		if frame := w.startWebTag(html.Token{Data: tag, Attr: node.Attr}); frame != nil {
 			count := 0
 			for child := node.FirstChild; child != nil; child = child.NextSibling {
-				if child.Type == html.ElementNode && child.Data == "li" {
+				if child.Type == html.ElementNode && child.Data == "li" && !hiddenWebTag(child.Data, child.Attr) {
 					count++
 				}
 			}

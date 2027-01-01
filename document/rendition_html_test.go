@@ -105,9 +105,10 @@ func TestWebHTMLSelfClosingSVG(t *testing.T) {
 func TestWebHTMLDescendingListCounts(t *testing.T) {
 	t.Parallel()
 	for _, xhtml := range []bool{false, true} {
-		page := []byte("<html><body><ol reversed=''><li>a<ol reversed=''><li>b</li></ol></li><li>c</li></ol></body></html>")
+		page := []byte("<html><body><ol reversed=''><li hidden=''>Draft</li><li>a<ol reversed=''><li hidden='hidden' value='9'>Draft</li><li>b</li></ol></li><li>c</li></ol></body></html>")
 		text, err := RenditionMarkdownFromHTML(t.Context(), page, xhtml, 1000)
 		require.NoError(t, err)
+		require.NotContains(t, text, "Draft")
 		require.Contains(t, text, "2. a")
 		require.Contains(t, text, "1. b")
 		require.Contains(t, text, "1) c")

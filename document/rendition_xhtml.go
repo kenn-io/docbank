@@ -70,7 +70,7 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 			if depth > maxRenditionInlineDepth {
 				return "", ErrRenditionXHTMLBudget
 			}
-			if skipped > 0 || token.Name.Local == "head" {
+			if skipped > 0 || token.Name.Local == "head" || web && hiddenXHTMLElement(token) {
 				skipped++
 				continue
 			}
@@ -79,21 +79,15 @@ func renditionMarkdownFromXHTML(ctx context.Context, source []byte, maxRunes, ma
 				converted.Data = webTag(converted.Data)
 			}
 			for _, attr := range token.Attr {
-				if web {
-					if attr.Name.Local == "hidden" {
-						skipped++
-						break
-					}
-					if attr.Name.Space != "" || !webAttribute(converted.Data, attr.Name.Local) {
-						continue
-					}
+				if web && (attr.Name.Space != "" || !webAttribute(converted.Data, attr.Name.Local)) {
+					continue
 				}
 				if !writer.charge(int64(len(attr.Name.Local)) + int64(len(attr.Value)) + 2*int64(unsafe.Sizeof(html.Attribute{}))) {
 					return "", ErrRenditionXHTMLBudget
 				}
 				converted.Attr = append(converted.Attr, html.Attribute{Key: attr.Name.Local, Val: attr.Value})
 			}
-			if skipped > 0 || web && hiddenWebTag(converted.Data, converted.Attr) {
+			if web && hiddenWebTag(converted.Data, converted.Attr) {
 				skipped = 1
 				continue
 			}
@@ -150,6 +144,15 @@ func newRenditionXMLDecoder(source []byte, web bool) *xml.Decoder {
 	return decoder
 }
 
+func hiddenXHTMLElement(element xml.StartElement) bool {
+	for _, attr := range element.Attr {
+		if attr.Name.Local == "hidden" {
+			return true
+		}
+	}
+	return false
+}
+
 // Count direct children by the byte offset of each opening ol tag. One
 // extra pass avoids rescanning a nested list for each of its ancestors.
 func countXHTMLListItems(ctx context.Context, source []byte) (map[int64]int, error) {
@@ -173,7 +176,7 @@ func countXHTMLListItems(ctx context.Context, source []byte) (map[int64]int, err
 			if depth == maxRenditionInlineDepth {
 				return nil, ErrRenditionXHTMLBudget
 			}
-			if token.Name.Local == "li" && lists[depth] != 0 {
+			if token.Name.Local == "li" && lists[depth] != 0 && !hiddenXHTMLElement(token) {
 				counts[lists[depth]]++
 			}
 			depth++
