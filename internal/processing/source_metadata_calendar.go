@@ -3,6 +3,7 @@ package processing
 import (
 	"fmt"
 	"net/mail"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -105,24 +106,46 @@ func (t calendarTime) location() (*time.Location, bool) {
 	return location, err == nil
 }
 
+// instant returns the moment this time names. It reports false for a date, and
+// for a time whose zone is not known.
+func (t calendarTime) instant() (time.Time, bool) {
+	location, known := t.location()
+	if t.layout == calendarDateLayout || !known {
+		return time.Time{}, false
+	}
+	return wallClock(t.wall, location), true
+}
+
+// wallClock returns the time in location at which clocks show what t shows.
+func wallClock(t time.Time, location *time.Location) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, location)
+}
+
 // in returns this instant on the wall clock of other. It reports false when the
 // two cannot be compared without guessing at a zone.
 func (t calendarTime) in(other calendarTime) (time.Time, bool) {
 	if t.layout == other.layout && t.zone == other.zone {
 		return t.wall, true
 	}
-	if t.layout == calendarDateLayout || other.layout == calendarDateLayout {
-		return time.Time{}, false
-	}
-	from, fromKnown := t.location()
-	to, toKnown := other.location()
+	from, fromKnown := t.instant()
+	to, toKnown := other.instant()
 	if !fromKnown || !toKnown {
 		return time.Time{}, false
 	}
-	instant := time.Date(t.wall.Year(), t.wall.Month(), t.wall.Day(),
-		t.wall.Hour(), t.wall.Minute(), t.wall.Second(), 0, from).In(to)
-	return time.Date(instant.Year(), instant.Month(), instant.Day(),
-		instant.Hour(), instant.Minute(), instant.Second(), 0, time.UTC), true
+	return wallClock(from.In(to.Location()), time.UTC), true
+}
+
+// repeatEnd returns the wall clock of end for the repeat of start at wall. A
+// repeat lasts exactly as long as its event (RFC 5545, section 3.8.5.3). It
+// reports false when that needs a guess at a zone.
+func repeatEnd(start, end calendarTime, wall time.Time) (time.Time, bool) {
+	first, startKnown := start.instant()
+	last, endKnown := end.instant()
+	if !startKnown || !endKnown {
+		return end.wall.Add(wall.Sub(start.wall)), start.layout == end.layout && start.zone == end.zone
+	}
+	repeat := wallClock(wall, first.Location())
+	return wallClock(repeat.Add(last.Sub(first)).In(last.Location()), time.UTC), true
 }
 
 // planCalendarRepeats decides which events have repeats that can be worked out
@@ -259,7 +282,13 @@ func (c *metadataCollector) calendarRepeats(events []*calendarEvent) (omitted bo
 				continue
 			}
 			needed := 1
+			var endWall time.Time
+			endKnown := false
 			if hasEnd {
+				endWall, endKnown = repeatEnd(event.from, end, wall)
+				omitted = omitted || !endKnown
+			}
+			if endKnown {
 				needed = 2
 			}
 			if len(c.record.Fields)+needed > document.MaxSourceMetadataFields || ordinal >= 999999 {
@@ -268,8 +297,8 @@ func (c *metadataCollector) calendarRepeats(events []*calendarEvent) (omitted bo
 			ordinal++
 			key := fmt.Sprintf("calendar.event.e%06d.", ordinal)
 			c.calendarRepeat(key+"start", event.start.name, event.from, wall)
-			if hasEnd {
-				c.calendarRepeat(key+"end", event.end.name, end, end.wall.Add(wall.Sub(event.from.wall)))
+			if endKnown {
+				c.calendarRepeat(key+"end", event.end.name, end, endWall)
 			}
 		}
 	}
@@ -328,6 +357,9 @@ func (p *calendarPeople) add(name, value string) {
 	address := calendarParameter(name, "EMAIL")
 	if isURI && strings.EqualFold(scheme, "mailto") {
 		address = rest
+		if decoded, err := url.PathUnescape(rest); err == nil {
+			address = decoded
+		}
 	} else if !isURI && display == "" {
 		display = value
 	}

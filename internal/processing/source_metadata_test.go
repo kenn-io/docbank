@@ -53,9 +53,9 @@ func TestExtractSourceMetadataFromSyntheticFormats(t *testing.T) {
 		{name: "RFC 5322 email", payload: []byte("From: Ada <ada@example.test>\r\nTo: Grace <grace@example.test>\r\nBcc: Private <private@example.test>\r\nSubject: Synthetic mail\r\nDate: Tue, 2 Jan 2024 03:04:05 -0700\r\n\r\nbody"), keys: []string{"email.bcc", "email.from", "email.sent", "email.subject", "email.to"}, sensitive: "email.bcc"},
 		{name: "iCalendar", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Synthetic meeting\r\nDTSTART:20240102T030405\r\nDTEND:20240102T040405\r\nEND:VEVENT\r\nEND:VCALENDAR"), keys: []string{"calendar.event.e000001.end", "calendar.event.e000001.start", "title"}},
 		{name: "iCalendar quoted colon, escapes and reminder", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
-			"ORGANIZER;CN=\"Budget: Office\":mailto:clerk@example.test\r\nSUMMARY:Budget\\, staffing\\; Q3\r\n" +
+			"ORGANIZER;CN=\"Budget: Office\":mailto:clerk%2Bbudget@example.test\r\nSUMMARY:Budget\\, staffing\\; Q3\r\n" +
 			"BEGIN:VALARM\r\nDESCRIPTION:This is an event reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR"),
-			facts: map[string]document.SourceMetadataValueV1{"creators": listValue(`"Budget: Office" <clerk@example.test>`), "title": stringValue("Budget, staffing; Q3")},
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue(`"Budget: Office" <clerk+budget@example.test>`), "title": stringValue("Budget, staffing; Q3")},
 			keys:  []string{"creators", "title"}},
 		{name: "iCalendar with byte order mark", payload: []byte("\ufeffBEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDESCRIPTION:Line one\\nLine two\r\nEND:VEVENT\r\nEND:VCALENDAR"),
 			facts: map[string]document.SourceMetadataValueV1{"description": stringValue("Line one\nLine two")},
@@ -2321,6 +2321,43 @@ func TestCalendarRepeats(t *testing.T) {
 			slices.Sort(starts)
 			assert.Equal(t, tc.starts, starts)
 			assert.Equal(t, tc.omitted, slices.Contains(sourceMetadataWarningCodes(metadata), "calendar_dates_omitted"))
+		})
+	}
+}
+
+func TestCalendarRepeatEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, start, end string
+		// want is the end of the first repeat, a week later and across the
+		// daylight saving change in New York. It is empty when left out.
+		want string
+	}{
+		{"UTC end", ";TZID=America/New_York:20220307T180000", ":20220308T000000Z", "20220314T230000Z"},
+		{"end in another zone", ";TZID=America/New_York:20220307T140000", ";TZID=Europe/London:20220308T003000", "20220314T233000"},
+		{"over the change", ";TZID=America/New_York:20220305T220000", ";TZID=America/New_York:20220306T060000", "20220313T070000"},
+		{"all day", ";VALUE=DATE:20220307", ";VALUE=DATE:20220309", "20220316"},
+		{"same unknown zone", ";TZID=Eastern Standard Time:20220307T090000", ";TZID=Eastern Standard Time:20220307T100000", "20220314T100000"},
+		{"unknown zone and UTC", ";TZID=Eastern Standard Time:20220307T180000", ":20220307T230000Z", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART" + tc.start + "\nDTEND" + tc.end +
+				"\nRRULE:FREQ=WEEKLY;COUNT=2\nEND:VEVENT\nEND:VCALENDAR\n"
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
+			require.NoError(t, err)
+			end := ""
+			for _, field := range metadata.Fields {
+				switch {
+				case !strings.HasPrefix(field.Key, "calendar.event.e000002.end"):
+				case field.Value.Timestamp != nil:
+					end = field.Value.Timestamp.Raw
+				default:
+					end = *field.Value.String
+				}
+			}
+			assert.Equal(t, tc.want, end)
+			assert.Equal(t, tc.want == "", slices.Contains(sourceMetadataWarningCodes(metadata), "calendar_dates_omitted"))
 		})
 	}
 }
