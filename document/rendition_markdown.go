@@ -32,6 +32,7 @@ func HasReadableText(source []byte, markdown bool) bool {
 	}
 
 	unit := NormalizedEvidenceUnitV1{Text: canonicalEvidenceString(string(source))}
+	//nolint:dogsled // Readability depends only on the sanitized text and error.
 	text, _, _, _, err := sanitizeRenditionUnit(unit, "text", false, renditionMaxLinkChars, renditionMaxSourceUnitBytes, maxEvidenceUnitRunes)
 	return err != nil || text != ""
 }
