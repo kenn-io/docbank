@@ -100,7 +100,7 @@ func CharacterLimitMessage(characters, limit int) string {
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
 	case string(processingstore.RenditionJobRetryWait):
-		return "Docbank hasn't finished processing this file and will keep trying; if it still isn't searchable later, check the daemon log"
+		return "Docbank hasn't finished processing this file and will keep trying"
 	case "operator_required":
 		return "Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy"
 	case "provider_task_failed":

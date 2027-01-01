@@ -35,21 +35,27 @@ func (r *retryingLocalReader) Render(ctx context.Context, upload document.Author
 	return r.workerProvider.Render(ctx, upload, auth)
 }
 
+func newRetryingLocalReaderFixture(t *testing.T, providers ...document.EmbeddingProvider) (publicationFixture, *LocalTextSetup, *retryingLocalReader, []processingstore.DocumentSummary) {
+	t.Helper()
+	reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: workerProviderError(t, document.RenditionErrorTransient)}
+	reader.descriptor.ID = document.PDFTextProviderID
+	reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
+	fixture, setup := newLocalTextBackfillFixture(t, reader, providers...)
+	mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
+	storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
+	storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
+	// The lane orders documents by version ID, independent of import order.
+	targets := mustTargets(t, setup, 50)
+	require.Len(t, targets, 2)
+	reader.unreadable = mustVersion(t, fixture.catalog, targets[0].ContentVersionID).BlobHash
+	return fixture, setup, reader, targets
+}
+
 func TestLocalTextBackfillMovesPastRetryingReader(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: workerProviderError(t, document.RenditionErrorTransient)}
-		reader.descriptor.ID = document.PDFTextProviderID
-		reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
-		fixture, setup := newLocalTextBackfillFixture(t, reader)
-		mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
-		storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
-		storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
-		// The lane orders documents by version ID, independent of import order.
-		targets := mustTargets(t, setup, 50)
-		require.Len(t, targets, 2)
+		fixture, setup, reader, targets := newRetryingLocalReaderFixture(t)
 		version := mustVersion(t, fixture.catalog, targets[0].ContentVersionID)
-		reader.unreadable = version.BlobHash
 		node := mustNode(t, fixture.catalog, targets[0].NodeID)
 		profile := setup.Service.profiles[setup.Selected]
 		queued, _, err := setup.Service.enqueueRendition(t.Context(), node, version, profile, setup.Service.renditionConsentRequest(profile), "")
@@ -335,19 +341,10 @@ func TestLocalTextSetupMovesPastRetryingReader(t *testing.T) {
 	for _, server := range []bool{false, true} {
 		t.Run("server="+strconv.FormatBool(server), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				reader := &retryingLocalReader{workerProvider: newWorkerProvider(t), readErr: workerProviderError(t, document.RenditionErrorTransient)}
-				reader.descriptor.ID = document.PDFTextProviderID
-				reader.descriptor = mustRenditionDescriptor(t, reader.descriptor)
 				descriptor := embeddingWorkerDescriptor(t)
 				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
-				fixture, original := newLocalTextBackfillFixture(t, reader, localTextEmbeddingProvider{descriptor: mustEmbeddingDescriptor(t, descriptor)})
-				mustTrash(t, fixture.catalog, mustVersion(t, fixture.catalog, fixture.versionID).NodeID, corestore.UnconditionalRev)
-				storeFile(t, fixture.catalog, fixture.blobs, "one.pdf", mediatest.PDF(), "application/pdf")
-				storeFile(t, fixture.catalog, fixture.blobs, "two.pdf", append(mediatest.PDF(), "\n% second\n"...), "application/pdf")
-				targets := mustTargets(t, original, 50)
-				require.Len(t, targets, 2)
+				fixture, original, reader, targets := newRetryingLocalReaderFixture(t, localTextEmbeddingProvider{descriptor: mustEmbeddingDescriptor(t, descriptor)})
 				first, second := targets[0], targets[1]
-				reader.unreadable = mustVersion(t, fixture.catalog, first.ContentVersionID).BlobHash
 
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 				defer cancel()

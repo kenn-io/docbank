@@ -34,7 +34,7 @@ func TestWriteLocalTextResultNamesUnconvertedFiles(t *testing.T) {
 	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
 		"Not converted: /docs/scan\\npart.pdf (Docbank couldn't finish converting this file; to try again, run `docbank processing build` on it with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and `--consent`; the provider may process it twice; if it still isn't converted, check the daemon log and add a re-exported copy)\n"+
 		"Not converted: /docs/call.mp3 (the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again)\n"+
-		"Not converted: /docs/slow.pdf (Docbank hasn't finished processing this file and will keep trying; if it still isn't searchable later, check the daemon log)\n"+
+		"Not converted: /docs/slow.pdf (Docbank hasn't finished processing this file and will keep trying)\n"+
 		"Not converted: /docs/long.pdf (the text is 101 characters and this profile's character limit is 100; raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`)\n", output.String())
 }
 
