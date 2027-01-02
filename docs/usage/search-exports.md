@@ -402,8 +402,10 @@ review unless you set `numeric_date_order`.
 
 Docbank keeps up to 256 dates per file. It keeps metadata and labeled dates
 first, even if a line like `Document dated 2024-03-03` comes at the end of a
-long bank statement. It leaves out unlabeled dates that don't fit, so you
-can't select them in date review. If metadata and labeled dates alone exceed
+long bank statement. Docbank leaves out excess unlabeled dates. It can omit
+all unlabeled dates written like `3 March 2024`, `March 3rd, 2024`, or
+`Mar. 3, 2024` even when some would fit. You can't select omitted dates in
+date review. If metadata and labeled dates alone exceed
 256, the [search report](https://github.com/kenn-io/docbank/pull/399) stops
 and identifies the file.
 
@@ -478,9 +480,9 @@ bounded to:
 - 16 MiB of inspected text per document and 512 MiB of inspected text overall
 - 512 MiB for the final ZIP
 
-If a document exceeds the date-candidate limit, Docbank returns a
-resource-limit error naming that document instead of silently truncating its
-evidence. If your vault exceeds a build limit, narrow the source scope.
+If a file's metadata and labeled dates alone exceed 256, Docbank returns a
+resource-limit error naming the file. Excess unlabeled dates are left out
+of date review. If your vault exceeds a build limit, narrow the source scope.
 
 Downloads of completed CSV and ZIP files are exempt from the server's 60-second
 request timeout, though canceling from the client still stops the transfer.
