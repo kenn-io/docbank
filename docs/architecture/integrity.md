@@ -36,7 +36,7 @@ Docbank defends against:
 | Guarantee | Owner | Mechanism |
 |---|---|---|
 | A referenced blob is durable | `blob.WriteContext` | raw or zstd tmp → fsync → publish → dir fsync, on every path including dedup |
-| A deleted blob stays deleted | `blob.Remove` | gc deletes the metadata row and records the exact loose object for retirement in one transaction; removal then fsyncs the shard dir, including on the already-missing retry path, and clears the record only after it succeeds |
+| A deleted blob stays deleted | `blob.RemoveAllIfExists` | GC deletes the metadata row and records the exact loose object for retirement in one transaction. It fsyncs each shard directory once per group before clearing the records, even when files are already missing on retry. |
 | A stored object is what its name claims *structurally* | `blob.WriteContext` dedup check | Kit performs a no-follow identity check; a wrong-sized object, symlink, or special file fails closed and is left unchanged for explicit recovery |
 | Reads serve only stored blobs | `blob.OpenContext` / `blob.Exists` | no-follow open + regular-file check on the blob itself; the vault's own directory structure above it is trusted per the boundary above (a symlinked shard dir is user-privileged relocation or tampering, not an attack Docbank can meaningfully resist) |
 | Metadata and audit authority are internally consistent | `docbank vault verify` | relational validation plus independent replay and reconciliation of canonical audit history |

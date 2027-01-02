@@ -635,51 +635,63 @@ func retireGCLooseItems(
 	items []store.GCLooseRetirement,
 ) (int, error) {
 	retired := 0
+	var primary []store.GCLooseRetirement
+	var hashes []packstore.Hash
+	var firstErr error
 	for _, item := range items {
 		shouldRetire, err := metadata.PrepareGCLooseRetirement(ctx, item)
 		if err != nil {
-			return retired, err
+			firstErr = err
+			break
 		}
 		if !shouldRetire {
 			continue
 		}
-		removed := false
 		if item.StoreID == primaryStoreID {
-			count, err := blobs.RemoveIfExists(item.Hash.String())
-			if err != nil {
-				return retired, fmt.Errorf("retiring unreachable blob %s: %w", item.Hash, err)
-			}
-			removed = count != 0
-		} else {
-			backend, ok := blobs.WritableBackend(packstore.StoreID(item.StoreID))
-			if !ok {
-				return retired, fmt.Errorf(
-					"%w: gc cleanup store %s is not writable",
-					packstore.ErrStoreUnavailable, item.StoreID,
-				)
-			}
-			err := backend.Retire(ctx, packstore.ObjectRef{
-				LooseHash: item.Hash, LooseEncoding: item.Encoding,
-			})
-			switch {
-			case errors.Is(err, fs.ErrNotExist), errors.Is(err, packstore.ErrPhysicalMissing):
-			case err != nil:
-				return retired, fmt.Errorf(
-					"retiring unreachable blob %s from store %s: %w",
-					item.Hash, item.StoreID, err,
-				)
-			default:
-				removed = true
-			}
+			primary = append(primary, item)
+			hashes = append(hashes, item.Hash)
+			continue
 		}
-		if err := metadata.CompleteGCLooseRetirement(ctx, item); err != nil {
-			return retired, err
+		backend, ok := blobs.WritableBackend(packstore.StoreID(item.StoreID))
+		if !ok {
+			firstErr = fmt.Errorf("%w: gc cleanup store %s is not writable", packstore.ErrStoreUnavailable, item.StoreID)
+			break
 		}
-		if removed {
+		err = backend.Retire(ctx, packstore.ObjectRef{
+			LooseHash: item.Hash, LooseEncoding: item.Encoding,
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, packstore.ErrPhysicalMissing) {
+			firstErr = fmt.Errorf("retiring unreachable blob %s from store %s: %w", item.Hash, item.StoreID, err)
+			break
+		}
+		if completeErr := metadata.CompleteGCLooseRetirement(ctx, item); completeErr != nil {
+			firstErr = completeErr
+			break
+		}
+		if err == nil {
 			retired++
 		}
 	}
-	return retired, nil
+
+	// Count confirmed deletions even if cancellation leaves their records for retry.
+	removed, err := blobs.RemoveAllIfExists(ctx, hashes)
+	if firstErr == nil {
+		firstErr = err
+	}
+	for _, present := range removed {
+		if present {
+			retired++
+		}
+	}
+	for _, item := range primary[:len(removed)] {
+		if err := metadata.CompleteGCLooseRetirement(ctx, item); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			break
+		}
+	}
+	return retired, firstErr
 }
 
 func validateUnreachableLooseLocations(
