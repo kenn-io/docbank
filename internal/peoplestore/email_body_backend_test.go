@@ -88,3 +88,9 @@ func checkEmailBodyFirstPublicationMigratesLegacyText(t *testing.T, open func(*t
 	require.NoError(t, err)
 	checkRetry()
 }
+
+func TestEmailBodySearchUsesRenditionHeadKey(t *testing.T) {
+	t.Parallel()
+	plan := storetest.ExplainQueryPlan(t, storetest.New(t), photostore.EmailBodySearchSQL, "email", "rendition")
+	require.Contains(t, plan, "content_version_id=? AND profile_fingerprint=?")
+}
