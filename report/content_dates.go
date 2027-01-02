@@ -187,11 +187,11 @@ func ExtractContentDates(ctx context.Context, budget Budget, identity Identity, 
 		labeled = append(labeled, byteSpan{start, end})
 		cursor = end
 	}
-	// A statement or a log can name a date on each line. Mentions in the extra
-	// written forms are left out when they would push the document over the limit,
-	// which stops the whole report.
+	// A statement or a log can name a date on each line. Unlabeled dates never date
+	// the document by themselves, so those that don't fit are left out, extra
+	// written forms first.
 	var extraForms []byteSpan
-	for cursor := 0; cursor < len(text); {
+	for cursor := 0; cursor < len(text) && len(result) < maxDocumentDates; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -236,11 +236,10 @@ func ExtractContentDates(ctx context.Context, budget Budget, identity Identity, 
 	return result, nil
 }
 
-// IsExtraDateMention reports whether candidate is an unlabeled date in the text
-// that is written day first, or with an ordinal or a shortened month. Reports
-// leave these out of a document that has too many dates.
-func IsExtraDateMention(candidate DateCandidate) bool {
-	return candidate.SourceClass == "content" && candidate.Role == "unclassified" && !basicDatePattern.MatchString(candidate.Raw)
+// IsUnlabeledDate reports whether candidate is a date in the text without a
+// label. Reports leave these out of a document that has too many dates.
+func IsUnlabeledDate(candidate DateCandidate) bool {
+	return candidate.SourceClass == "content" && candidate.Role == "unclassified"
 }
 
 func roleForDateLabel(label string) string {

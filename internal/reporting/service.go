@@ -153,8 +153,9 @@ func (s *ReportService) prepareCaptured(ctx context.Context, request report.Requ
 		if err != nil {
 			return report.Frame{}, err
 		}
-		if len(frame.Members[index].Candidates)+len(candidates) > 256 {
-			candidates = slices.DeleteFunc(candidates, report.IsExtraDateMention)
+		room := max(0, 256-len(frame.Members[index].Candidates))
+		for len(candidates) > room && report.IsUnlabeledDate(candidates[len(candidates)-1]) {
+			candidates = candidates[:len(candidates)-1]
 		}
 		frame.Members[index].Candidates = append(frame.Members[index].Candidates, candidates...)
 		if binding.Native != nil {

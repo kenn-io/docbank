@@ -96,6 +96,49 @@ func TestPrepareExtractsNativeTextThenDropsFullBytes(t *testing.T) {
 	}
 }
 
+func prepareTextReport(t *testing.T, member report.Member, text []byte) (*ReportService, report.Frame) {
+	t.Helper()
+	digest := sha256.Sum256(text)
+	binding := report.TextBinding{Kind: "native", Document: member.Identity, Size: int64(len(text)),
+		Native: &report.NativeText{Text: text, TextSHA256: hex.EncodeToString(digest[:]), SearchableVersionID: "v1", Status: "ok"}}
+	svc := &ReportService{Source: frameSourceFunc(func(_ context.Context, request report.Request, _ report.CoverageSelection, _, _ report.Budget) (report.Frame, error) {
+		return report.Frame{Request: request, Members: []report.Member{member}, Texts: []report.TextBinding{binding}}, nil
+	}), Budget: report.NewBudget(1 << 20)}
+	t.Cleanup(func() { _ = svc.Budget.Close() })
+
+	frame, err := svc.Prepare(t.Context(), testRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, frame
+}
+
+func TestReportCountsDateHeavyFiles(t *testing.T) {
+	t.Parallel()
+	member := testMember()
+	member.Candidates = []report.DateCandidate{{ID: "import", Document: member.Identity, Role: "imported", SourceClass: "vault_addition", Value: "2024-01-01", Precision: "date"}}
+	svc, frame := prepareTextReport(t, member, []byte(strings.Repeat("Paid 2023-03-01. ", 300)))
+	got, err := svc.Finalize(t.Context(), frame, nil)
+	if err != nil || got.Counts[0].Hits != 1 || got.Frame.Members[0].Selection.Date != "2024-01-01" {
+		t.Fatalf("counts=%v err=%v", got.Counts, err)
+	}
+}
+
+func TestReportUsesLateDocumentDates(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("Paid 2023-03-01. ", 5000) + "Document dated 2024-05-06."
+	svc, frame := prepareTextReport(t, testMember(), []byte(text))
+	got, err := svc.Finalize(t.Context(), frame, nil)
+	if err != nil || got.Counts[0].Hits != 1 || got.Frame.Members[0].Selection.Date != "2024-05-06" {
+		t.Fatalf("counts=%v err=%v", got.Counts, err)
+	}
+
+	svc, frame = prepareTextReport(t, testMember(), []byte(text+" Document dated 2024-06-07."))
+	if _, err := svc.Finalize(t.Context(), frame, nil); !errors.Is(err, ErrReportReviewRequired) {
+		t.Fatalf("conflicting document dates: got %v, want review", err)
+	}
+}
+
 // A calendar brings many dates of its own before its text is read.
 func TestPrepareLeavesOutExtraDateMentionsThatWouldPassTheLimit(t *testing.T) {
 	t.Parallel()
@@ -104,19 +147,8 @@ func TestPrepareLeavesOutExtraDateMentionsThatWouldPassTheLimit(t *testing.T) {
 		member.Candidates = append(member.Candidates, report.DateCandidate{Document: member.Identity, SourceClass: "embedded", Value: "2024-01-01"})
 	}
 	text := []byte("Signed on 3 March 2024. Paid 2024-04-05. " + strings.Repeat("Paid 3 March 2024. ", 10))
-	digest := sha256.Sum256(text)
-	binding := report.TextBinding{Kind: "native", Document: member.Identity, Size: int64(len(text)),
-		Native: &report.NativeText{Text: text, TextSHA256: hex.EncodeToString(digest[:]), SearchableVersionID: "v1", Status: "ok"}}
-	svc := &ReportService{Source: frameSourceFunc(func(_ context.Context, request report.Request, _ report.CoverageSelection, _, _ report.Budget) (report.Frame, error) {
-		return report.Frame{Request: request, Members: []report.Member{member}, Texts: []report.TextBinding{binding}}, nil
-	}), Budget: report.NewBudget(1 << 20)}
-	defer func() { _ = svc.Budget.Close() }()
-
-	frame, err := svc.Prepare(context.Background(), testRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := frame.Members[0].Candidates[250:]; len(got) != 2 || got[0].Value != "2024-03-03" || got[1].Value != "2024-04-05" {
+	_, frame := prepareTextReport(t, member, text)
+	if got := frame.Members[0].Candidates[250:]; len(got) != 6 || got[0].Value != "2024-03-03" || got[1].Value != "2024-04-05" {
 		t.Fatalf("content dates: %+v", got)
 	}
 }

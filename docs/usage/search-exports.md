@@ -398,9 +398,14 @@ review.
 
 In document text, Docbank reads dates such as `2024-03-03`, `March 3, 2024`,
 `3 March 2024`, and `3rd Mar. 2024`. A numeric date such as `3/4/2024` needs
-review unless you set `numeric_date_order`. If a document would have more than
-256 dates, such as a long bank statement, unlabeled dates that start with the
-day, or have `3rd` or `Mar.`, are left out.
+review unless you set `numeric_date_order`.
+
+Docbank keeps up to 256 dates per file. It keeps metadata and labeled dates
+first, even if a line like `Document dated 2024-03-03` comes at the end of a
+long bank statement. It leaves out unlabeled dates that don't fit, so you
+can't select them in date review. If metadata and labeled dates alone exceed
+256, the [search report](https://github.com/kenn-io/docbank/pull/399) stops
+and identifies the file.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a
