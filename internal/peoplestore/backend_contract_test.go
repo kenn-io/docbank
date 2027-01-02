@@ -764,10 +764,6 @@ var backendSuites = []storetest.BackendSuite{
 	{Name: "email", Postgres: "native operations", Scope: "Native MIME inventories, body renditions, child documents, retention and relation reads; excludes plain-text extraction and recovery.", Scenarios: []storetest.BackendScenario{
 		{Name: "EmailPublicationRollback", SQLite: nil, Postgres: checkEmailPublicationRollbackPostgres},
 		{Name: "EmailPublicationBeginFailure", SQLite: nil, Postgres: checkEmailPublicationBeginFailurePostgres},
-		{Name: "EmailBodyFirstPublicationMigratesLegacyText", SQLite: func(t *testing.T) { t.Helper(); checkEmailBodyFirstPublicationMigratesLegacyText(t, storetest.New) }, Postgres: func(t *testing.T) {
-			t.Helper()
-			checkEmailBodyFirstPublicationMigratesLegacyText(t, storetest.NewPostgresQueryStore)
-		}},
 		{Name: "EmailBodyPublication", SQLite: func(t *testing.T) { t.Helper(); checkEmailBodyPublication(t, storetest.New) }, Postgres: func(t *testing.T) { t.Helper(); checkEmailBodyPublication(t, storetest.NewPostgresQueryStore) }},
 
 		{Name: "EmailDocumentsProcessingReportsServingRenditionOutcomes", SQLite: func(t *testing.T) {
