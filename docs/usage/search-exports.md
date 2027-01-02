@@ -405,9 +405,8 @@ first, even if a line like `Document dated 2024-03-03` comes at the end of a
 long bank statement. Docbank leaves out excess unlabeled dates. It can omit
 all unlabeled dates written like `3 March 2024`, `March 3rd, 2024`, or
 `Mar. 3, 2024` even when some would fit. You can't select omitted dates in
-date review. If metadata and labeled dates alone exceed
-256, the [search report](https://github.com/kenn-io/docbank/pull/399) stops
-and identifies the file.
+date review. If metadata and labeled dates alone exceed 256, the search report
+stops and identifies the file.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a
