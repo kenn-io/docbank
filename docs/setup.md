@@ -173,7 +173,8 @@ commands.
 
 ## Verify the toolchain
 
-Run the test suite and linter to check your build environment:
+Run the test suite and linter to check your build environment. The linter
+needs [mise](https://mise.jdx.dev/):
 
 ```bash
 make test    # full test suite

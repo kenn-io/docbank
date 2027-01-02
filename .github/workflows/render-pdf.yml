@@ -35,21 +35,21 @@ jobs:
           go-version-file: go.mod
           cache: true
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
       - name: Prepare pinned renderer without changing host policy
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/email-proof/fonts" "$RUNNER_TEMP/email-proof/bin"
+          mise run copy-email-pdf-chrome -- "$RUNNER_TEMP/email-proof/chrome-linux64"
           cd "$RUNNER_TEMP/email-proof"
-          kit-download https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.34/linux64/chrome-linux64.zip chrome.zip
-          echo 'ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8  chrome.zip' | sha256sum -c -
-          python3 -m zipfile -e chrome.zip .
-          chmod +x chrome-linux64/chrome chrome-linux64/chrome_crashpad_handler
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf fonts/
           if ! command -v bwrap >/dev/null; then
-            kit-download https://archive.ubuntu.com/ubuntu/pool/main/b/bubblewrap/bubblewrap_0.6.1-1ubuntu0.3_amd64.deb bubblewrap.deb
-            echo '706763714e5d19fc7ab2572a6418506e3a4a5d5960e99309707b58117e6b40cb  bubblewrap.deb' | sha256sum -c -
-            dpkg-deb -x bubblewrap.deb bubblewrap
+            kit-retry 3 5 sudo apt-get update
+            kit-retry 3 5 apt-get download bubblewrap
+            dpkg-deb -x bubblewrap_*.deb bubblewrap
             cp bubblewrap/usr/bin/bwrap bin/
           fi
           echo "$RUNNER_TEMP/email-proof/bin" >> "$GITHUB_PATH"

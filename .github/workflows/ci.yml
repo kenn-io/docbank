@@ -501,12 +501,15 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          cache: true
+          install: true
+
       - name: Check Huma API contract
         if: matrix.shard == 1
-        run: |
-          huma=go.kenn.io/kit/cmd/huma-check@v0.86.0
-          kit-retry 3 5 go run -n "$huma"
-          go run "$huma" -fix=false -tags fts5 ./...
+        run: kit-retry 3 5 mise run huma-check
 
       - name: Vet
         # Pull requests skip this step: lint runs govet for each system, and go
@@ -525,11 +528,8 @@ jobs:
         run: |
           set -eu
           name="docbank-s3-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          # MinIO no longer publishes images, so tests run against RustFS 1.0.0.
-          image="docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff"
-          if ! docker image inspect "$image" >/dev/null 2>&1; then
-            kit-retry 3 5 docker pull "$image"
-          fi
+          image=docbank-test-s3
+          kit-retry 3 5 docker build -t "$image" .github/docker/rustfs
           echo "DOCBANK_S3_CONTAINER=$name" >> "$GITHUB_ENV"
           docker run --rm -d --name "$name"             -p 127.0.0.1::9000             -e RUSTFS_ACCESS_KEY -e RUSTFS_SECRET_KEY             "$image" >/dev/null
           port="$(docker port "$name" 9000/tcp | head -1 | awk -F: '{print $NF}')"
@@ -551,12 +551,6 @@ jobs:
             echo "DOCBANK_S3_TEST_ACCESS_KEY=$RUSTFS_ACCESS_KEY"
             echo "DOCBANK_S3_TEST_SECRET_KEY=$RUSTFS_SECRET_KEY"
           } >> "$GITHUB_ENV"
-
-      - name: Install mise tools
-        uses: jdx/mise-action@v5.6.2
-        with:
-          cache: true
-          install: true
 
       - name: Test
         env:
@@ -783,12 +777,6 @@ jobs:
   windows:
     needs: changes
     if: *go-changed-outside-queue
-    env:
-      # After an update, change the name and the checksum below too.
-      # renovate: datasource=github-releases depName=mstorsjo/llvm-mingw versioning=loose
-      LLVM_MINGW_VERSION: "20260602"
-      LLVM_MINGW_NAME: llvm-mingw-20260602-ucrt-aarch64
-      LLVM_MINGW_SHA256: cb5c20fbe1808e31ada5cbe4efd9daa2fee19c91dac6ec5ca1ac46a9c7247e37
     name: Windows ${{ matrix.goarch }}${{ matrix.shard && format(' shard {0}', matrix.shard) || '' }}
     strategy:
       fail-fast: false
@@ -850,45 +838,22 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [scriptblock]::Create((Get-Content -Raw scripts/install.ps1)) | Out-Null
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
+      - name: Install ARM64 C compiler
         if: matrix.goarch == 'arm64'
-
-      - name: Restore pinned ARM64 compiler archive
-        if: matrix.goarch == 'arm64'
-        id: llvm_mingw_archive
-        uses: actions/cache/restore@v6.1.0
+        uses: jdx/mise-action@v5.6.2
         with:
-          path: ${{ runner.temp }}/llvm-mingw.zip
-          key: release-llvm-mingw-${{ runner.os }}-${{ env.LLVM_MINGW_SHA256 }}
-
-      - name: Download ARM64 C compiler
-        if: matrix.goarch == 'arm64' && steps.llvm_mingw_archive.outputs.cache-hit != 'true'
-        timeout-minutes: 10
-        shell: bash
-        run: kit-retry 3 30 kit-download "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$LLVM_MINGW_NAME.zip" "$RUNNER_TEMP/llvm-mingw.zip"
+          cache: true
+          # The Linux jobs run the specification checks, so skip their tool here.
+          install_args: github:mstorsjo/llvm-mingw
 
       - name: Set up ARM64 C compiler
         if: matrix.goarch == 'arm64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
-          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$env:LLVM_MINGW_NAME.zip"
-          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $env:LLVM_MINGW_SHA256) {
-            throw "Checksum mismatch for $url`n  expected $env:LLVM_MINGW_SHA256`n  actual   $actual"
-          }
-          7z x $zip -o"$env:RUNNER_TEMP" | Out-Null
-          $cc = Join-Path $env:RUNNER_TEMP "$env:LLVM_MINGW_NAME\bin\aarch64-w64-mingw32-clang.exe"
-          if (-not (Test-Path $cc)) { throw "CC not found at $cc" }
+          $cc = mise which aarch64-w64-mingw32-clang
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_ENV -Value "CC=$cc"
-
-      - name: Save pinned ARM64 compiler archive
-        if: matrix.goarch == 'arm64' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.llvm_mingw_archive.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm-mingw.zip
-          key: ${{ steps.llvm_mingw_archive.outputs.cache-primary-key }}
 
       - name: Build
         if: ${{ matrix.shard == 4 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}

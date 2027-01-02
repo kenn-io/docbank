@@ -26,6 +26,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'actions/setup-node@v7.1.0'
+        - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.86.0'
     '.github/workflows/sibling-pins.yml':
@@ -33,8 +34,8 @@ workflows:
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
+        - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/kit@v0.86.0'
-        - 'step-security/jactionlint@v2.2.0'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
@@ -66,11 +67,6 @@ dependencies:
         commit: 'sha1-68559e99cc807c1eb7e9238fd43a15bba460eec2'
         owner_id: 115962839
         repo_id: 846733598
-    'github/codeql-action@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee':
-        ref: 'v4.39.0'
-        commit: 'sha1-6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee'
-        owner_id: 9919
-        repo_id: 259445878
     'jdx/mise-action@v5.6.2':
         ref: 'v5.6.2'
         commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
@@ -90,13 +86,6 @@ dependencies:
         commit: 'sha1-4c3b79b6287b881b9b28e47ad9f6c8085a9a973d'
         owner_id: 259885253
         repo_id: 1238000987
-    'step-security/jactionlint@v2.2.0':
-        ref: 'v2.2.0'
-        commit: 'sha1-30b636b51bcfb8cd8404be70a661f28e5564466d'
-        owner_id: 88700172
-        repo_id: 1425176711
-        uses:
-            - 'github/codeql-action@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee'
     'step-security/paths-filter@v4.0.3':
         ref: 'v4.0.3'
         commit: 'sha1-5f3d1a83daa17363d18b529d60375e1e36566799'

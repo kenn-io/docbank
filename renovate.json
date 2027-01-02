@@ -91,11 +91,6 @@
       "groupSlug": "python-dependencies"
     },
     {
-      "matchDepNames": ["golangci-lint", "golangci/golangci-lint"],
-      "groupName": "golangci-lint",
-      "groupSlug": "golangci-lint"
-    },
-    {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
@@ -103,29 +98,14 @@
     },
     {
       "description": [
-        "Each fastgcl release, pinned in the Makefile, supports one golangci-lint version, pinned in .custom-gcl.yml."
+        "Each fastgcl release, set in mise.toml, supports one golangci-lint version, set in .custom-gcl.yml."
       ],
-      "matchDepNames": ["golangci/golangci-lint", "go.kenn.io/fastgcl"],
+      "matchDepNames": ["golangci/golangci-lint", "go:go.kenn.io/fastgcl"],
       "groupName": "golangci-lint",
       "groupSlug": "golangci-lint"
     }
   ],
   "customManagers": [
-    {
-      "description": ["The Node.js version in the docs screenshot image. The rewrite covers the whole address, so the file name changes too."],
-      "customType": "regex",
-      "managerFilePatterns": ["/^frontend/screenshots/Dockerfile$/"],
-      "matchStrings": ["https://nodejs\\.org/dist/v(?<currentValue>\\d+\\.\\d+\\.\\d+)/[^\\s\"]*"],
-      "depNameTemplate": "node",
-      "datasourceTemplate": "node-version"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^Makefile$/"],
-      "matchStrings": ["FASTGCL_VERSION := (?<currentValue>v\\S+)"],
-      "depNameTemplate": "go.kenn.io/fastgcl",
-      "datasourceTemplate": "go"
-    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.custom-gcl\\.yml$/"],

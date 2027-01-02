@@ -6,6 +6,8 @@ on:
       - ".github/actions/**"
       - ".github/workflows/**"
       - "Makefile"
+      - "mise.toml"
+      - "mise.lock"
 
 permissions:
   contents: read
@@ -29,21 +31,13 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
-      - name: Check workflow download retries
-        run: |
-          GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
-          make lint-workflow-retries
-      - name: Build pinned jactionlint
-        env:
-          GOBIN: ${{ runner.temp }}/jactionlint
-        run: kit-retry 3 5 go install github.com/jdx/jactionlint/v2/cmd/jactionlint@v2.3.0
-      - uses: step-security/jactionlint@v2.2.0
+      - uses: jdx/mise-action@v5.6.2
         with:
-          executable: ${{ runner.temp }}/jactionlint/jactionlint
-          profile: correctness
-          online: "false"
-          args: --shellcheck= --pyflakes=
-          working-directory: ${{ github.workspace }}
+          install: false
+      - name: Check workflow download retries
+        run: kit-retry 3 5 make lint-workflow-retries
+      - name: Lint workflows
+        run: mise run lint-actions
 
   # The organization requires SHA-pinned actions. actions.lock pins every
   # action, including ones that other actions call, so a stale lockfile fails

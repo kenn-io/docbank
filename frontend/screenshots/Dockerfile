@@ -1,5 +1,6 @@
 # Everything the screenshot runner needs, for hosts that have only Docker.
-# Versions follow go.mod, CI's Node version, package.json and Playwright.
+# npm follows package.json and Playwright follows package-lock.json. Build with
+# frontend/ as the context.
 FROM golang:1.27.5-bookworm
 # myhostname resolves *.localhost to loopback, as browsers and systemd hosts do.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -7,15 +8,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \
     tmux \
     util-linux \
-    xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && sed -i 's/^hosts:.*/& myhostname/' /etc/nsswitch.conf
-RUN case "$(dpkg --print-architecture)" in arm64) ARCH=arm64 ;; *) ARCH=x64 ;; esac && \
-    curl -fsSL "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-${ARCH}.tar.xz" \
-      | tar -xJ -C /usr/local --strip-components=1 && \
-    npm install -g npm@12.2.1
+COPY --from=node:26.13.0-bookworm /usr/local/ /usr/local/
+COPY package.json package-lock.json .npmrc /tmp/frontend/
+RUN npm install -g "$(node -p 'require("/tmp/frontend/package.json").packageManager')"
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN npx -y playwright@1.64.1 install --with-deps chromium && chmod -R a+rX /ms-playwright
+# The capture installs its own packages; these only provide Playwright.
+RUN cd /tmp/frontend && npm ci --ignore-scripts && npm run browser:install \
+    && chmod -R a+rX /ms-playwright && rm -r /tmp/frontend /root/.npm
 
 # Stable object ordering and content-derived identifiers for the Bates fixture,
 # and sqlite3.h for the CGO sqlite-vec binding.

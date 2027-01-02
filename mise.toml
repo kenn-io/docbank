@@ -1,2 +1,48 @@
+# Oldest mise release tested that reads this lockfile format.
+min_version = "2026.11.16"
+
+[settings]
+locked = true
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64", "windows-arm64"]
+
 [tools]
-"github:mattzcarey/everystate" = "0.4.6"
+# It publishes no Windows ARM64 build, so that platform runs the x64 one.
+"github:mattzcarey/everystate" = { version = "0.4.6", platforms = { windows-arm64 = { asset_pattern = "everystate-win32-x64.tar.gz" } } }
+# The C compiler for the Windows ARM64 CGO build.
+"github:mstorsjo/llvm-mingw" = { version = "20260602", asset_pattern = "llvm-mingw-*-ucrt-aarch64.zip", os = ["windows/arm64"] }
+
+# Task tools install when the task runs, so `mise install` skips them.
+
+[tasks.custom-gcl]
+description = "Build golangci-lint with the plugins in .custom-gcl.yml. Pass the output directory."
+# Each fastgcl release supports exactly one golangci-lint version, so update
+# this and .custom-gcl.yml together.
+tools = { "go:go.kenn.io/fastgcl" = "0.0.6" }
+run = "fastgcl -name custom-gcl -destination"
+
+[tasks.lint-workflow-retries]
+description = "Check that workflow downloads retry"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.86.0" }
+run = "kennlint workflow-retries"
+
+[tasks.lint-actions]
+description = "Lint the GitHub Actions workflows"
+tools = { "github:jdx/jactionlint" = "2.3.0" }
+run = "jactionlint --profile=correctness --no-online --shellcheck= --pyflakes="
+
+[tasks.huma-check]
+description = "Check the Huma API contract"
+tools = { "go:go.kenn.io/kit/cmd/huma-check" = "0.86.0" }
+run = "huma-check -fix=false -tags fts5 ./..."
+
+[tasks.generate-api-client]
+description = "Generate the Go API client from internal/api/openapi.yaml"
+tools = { "go:github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen" = "3.76.5" }
+run = "oapi-codegen --config scripts/oapi-codegen/config.yaml internal/api/openapi.yaml"
+
+[tasks.copy-email-pdf-chrome]
+description = "Copy the reference Chrome for email PDFs to a new directory; see docs/usage/email-pdf.md"
+# The raw block delays {{ version }} until mise reads the tool.
+tools = { "http:chrome-for-testing" = { version = "151.0.7922.34", url = "https://storage.googleapis.com/chrome-for-testing-public/{% raw %}{{ version }}{% endraw %}/linux64/chrome-linux64.zip", os = ["linux/x64"] } }
+run = 'cp -RL "$(dirname "$(command -v chrome)")"'
