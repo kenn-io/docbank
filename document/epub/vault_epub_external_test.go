@@ -149,7 +149,7 @@ func TestEmbeddedEPUBAcceptsWebLinksAndEPUB2(t *testing.T) {
 			overrides: map[string]string{
 				"OPS/book.opf": `<package version="2.0" xmlns="http://www.idpf.org/2007/opf"><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="a"/></spine></package>`,
 				"OPS/toc.ncx":  `<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd"><ncx version="2005-1" xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap/></ncx>`,
-				"OPS/a.xhtml":  `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Chapter on <a href="https://example.invalid/archive">archival</a> records.</p></body></html>`,
+				"OPS/a.xhtml":  `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Chapter&nbsp;1&mdash;on <a href="https://example.invalid/archive">archival</a> records.</p></body></html>`,
 				"OPS/b.xhtml":  "", "OPS/unused.xhtml": "",
 			},
 			needle: "archival",

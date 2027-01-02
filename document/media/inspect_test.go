@@ -1220,6 +1220,7 @@ func TestInspectEPUBLinksAndEPUB2Doctypes(t *testing.T) {
 			{"anchor unc rejected", `<a href="\\example.invalid\share\file">UNC</a>`, false},
 			{"anchor archive escape rejected", `<a href="../../outside">Escape</a>`, false},
 			{"anchor ping rejected", `<a href="https://example.invalid/" ping="https://example.invalid/ping">Ping</a>`, false},
+			{"anchor ping multi-target rejected", `<a href="https://example.invalid/" ping="local.html https://example.invalid/ping">Ping</a>`, false},
 			{"anchor src rejected", `<a href="https://example.invalid/" src="https://example.invalid/t.png">Track</a>`, false},
 			{"link stylesheet rejected", `<link rel="stylesheet" href="https://example.invalid/a.css"/>`, false},
 			{"non-xhtml anchor rejected", `<a xmlns="urn:example" href="https://example.invalid/">Foreign</a>`, false},
@@ -1245,12 +1246,36 @@ func TestInspectEPUBLinksAndEPUB2Doctypes(t *testing.T) {
 		data := zipBytes(t, validEPUBEntries(
 			zipEntry{name: "OPS/content.opf", body: `<package version="2.0" xmlns="http://www.idpf.org/2007/opf"><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="art" href="art.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="c"/></spine></package>`},
 			zipEntry{name: "OPS/toc.ncx", body: `<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd"><ncx version="2005-1" xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap/></ncx>`},
-			zipEntry{name: "OPS/c.xhtml", body: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello <a href="https://example.invalid/info">world</a></p></body></html>`},
+			zipEntry{name: "OPS/c.xhtml", body: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello&nbsp;&mdash; <a href="https://example.invalid/info">world</a></p></body></html>`},
 			zipEntry{name: "OPS/art.svg", body: `<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>`},
 		))
 		record := mustInspect(t, bytes.NewReader(data),
 			inspectionPolicy(data, "book.epub", "application/epub+zip"))
 		assert.True(t, record.Eligible, record.Reason)
+	})
+
+	t.Run("duplicate, misplaced, or root-mismatched standard doctypes rejected", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body string
+		}{
+			{"duplicate", `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body/></html>`},
+			{"after root", `<html xmlns="http://www.w3.org/1999/xhtml"><body/></html><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">`},
+			{"inside root", `<html xmlns="http://www.w3.org/1999/xhtml"><body><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"></body></html>`},
+			{"root mismatch", `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				data := zipBytes(t, validEPUBEntries(
+					zipEntry{name: "OPS/content.opf", body: `<package><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>`},
+					zipEntry{name: "OPS/c.xhtml", body: tc.body},
+				))
+				record := mustInspect(t, bytes.NewReader(data),
+					inspectionPolicy(data, "book.epub", "application/epub+zip"))
+				assert.False(t, record.Eligible)
+				assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
+			})
+		}
 	})
 
 	t.Run("opf rejects standard doctype and anchor", func(t *testing.T) {
