@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -363,4 +364,43 @@ func TestGCLooseRetirementSyncsEachFolderOnceAndRetriesMissingFiles(t *testing.T
 	require.NoError(t, reader.Close())
 	require.NoError(t, err)
 	assert.Equal(t, "keep me", string(data))
+}
+
+func TestGarbageCollectCancellationLeavesRetirementsForRetry(t *testing.T) {
+	root := t.TempDir()
+	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
+	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), filepath.Join(root, "blobs"))
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for _, name := range []string{"one.txt", "two.txt"} {
+		w := mustWriteBlob(t, blobs, bytes.NewBufferString(name))
+		node := mustFile(t, metadata, metadata.RootID(), name, w.Hash, w.Size)
+		_, _, err := metadata.Trash(ctx, node.ID, node.Revision)
+		require.NoError(t, err)
+	}
+	_, err := metadata.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+
+	syncDir := pack.SyncDir
+	t.Cleanup(func() { pack.SyncDir = syncDir })
+	pack.SyncDir = func(dir string) error {
+		cancel()
+		return syncDir(dir)
+	}
+	report, err := GarbageCollect(ctx, metadata, blobs, GCOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 2, report.ReclaimedFiles)
+	pending, err := metadata.PendingGCLooseRetirements(t.Context(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 2)
+
+	pack.SyncDir = syncDir
+	report, err = GarbageCollect(t.Context(), metadata, blobs, GCOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, report.ReclaimedFiles)
+	pending, err = metadata.PendingGCLooseRetirements(t.Context(), 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
 }

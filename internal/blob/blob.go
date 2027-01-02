@@ -998,9 +998,6 @@ func (s *Store) RemoveAllIfExists(ctx context.Context, hashes []packstore.Hash) 
 }
 
 func (s *Store) removeLoose(hash packstore.Hash) (bool, error) {
-	if err := hash.Validate(); err != nil {
-		return false, err
-	}
 	present := false
 	for _, path := range []string{s.layout.LoosePath(hash), s.layout.CompressedLoosePath(hash)} {
 		if _, err := os.Lstat(path); err == nil {

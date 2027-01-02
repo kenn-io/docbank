@@ -674,16 +674,17 @@ func retireGCLooseItems(
 		}
 	}
 
-	// Finish recording confirmed removals even if cancellation stopped the batch.
+	// Count confirmed deletions even if cancellation leaves their records for retry.
 	removed, err := blobs.RemoveAllIfExists(ctx, hashes)
 	firstErr = cmp.Or(firstErr, err)
-	cleanup := context.WithoutCancel(ctx)
-	for i, present := range removed {
-		if err := metadata.CompleteGCLooseRetirement(cleanup, primary[i]); err != nil {
-			return retired, cmp.Or(firstErr, err)
-		}
+	for _, present := range removed {
 		if present {
 			retired++
+		}
+	}
+	for _, item := range primary[:len(removed)] {
+		if err := metadata.CompleteGCLooseRetirement(ctx, item); err != nil {
+			return retired, cmp.Or(firstErr, err)
 		}
 	}
 	return retired, firstErr
