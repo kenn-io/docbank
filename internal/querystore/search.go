@@ -2534,7 +2534,7 @@ func (s *Query) PublishRendition(
 	var generation processingstore.LexicalGeneration
 	err = s.WithStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		generation, err = ExtendLexicalHeadTx(ctx, tx, []string{normalized.BuildID}, s.PostgresSchema != "")
+		generation, err = s.ExtendMigratedLexicalHeadTx(ctx, tx, []string{normalized.BuildID})
 		if err != nil {
 			return err
 		}

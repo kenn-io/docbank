@@ -38,6 +38,22 @@ func (s *Query) MigrateLegacyPlainText(
 	return report, nil
 }
 
+// ExtendMigratedLexicalHeadTx is ExtendLexicalHeadTx, but first migrates
+// legacy text before the first publication. Once a head exists, migration
+// treats legacy failures as final instead of queueing them for retry.
+func (s *Query) ExtendMigratedLexicalHeadTx(
+	ctx context.Context, tx *sql.Tx, buildIDs []string,
+) (processingstore.LexicalGeneration, error) {
+	published, err := HasPublishedLexicalHeadTx(ctx, tx)
+	if err == nil && !published {
+		_, err = s.MigrateLegacyPlainTextTx(ctx, tx, "")
+	}
+	if err != nil {
+		return processingstore.LexicalGeneration{}, err
+	}
+	return ExtendLexicalHeadTx(ctx, tx, buildIDs, s.PostgresSchema != "")
+}
+
 // MigrateLegacyPlainTextTx publishes one blob, or the whole vault when blobHash is empty.
 // A scoped caller must have established that the lexical head exists in tx.
 func (s *Query) MigrateLegacyPlainTextTx(

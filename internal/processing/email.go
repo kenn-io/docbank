@@ -27,7 +27,6 @@ type emailCatalog interface {
 	StageEmailBodyBuild(ctx context.Context, record processingstore.RenditionBuildRecord) error
 	RecordEmailBodyUnavailable(ctx context.Context, attachmentID string, recipe string, path *string, reason string) error
 	RenditionBuild(ctx context.Context, buildID string) (processingstore.RenditionBuildRecord, error)
-	MigrateLegacyPlainText(ctx context.Context) (processingstore.LegacyMigrationReport, error)
 }
 type emailBlobs interface {
 	renditionBlobWriter
