@@ -1136,6 +1136,17 @@ func TestInspectClassifiesPrologueByWhatItNames(t *testing.T) {
 		eligible       bool
 	}{
 		{name: "bare doctype", prologue: `<!DOCTYPE html>`, eligible: true},
+		{name: "standard xhtml 1.1 doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">`, eligible: true},
+		{name: "standard xhtml 1.1 multiline single-quoted", prologue: "<!DOCTYPE html\n\tPUBLIC '-//W3C//DTD XHTML 1.1//EN'\n  'http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd'>", eligible: true},
+		{name: "standard xhtml 1.0 strict doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">`, eligible: true},
+		{name: "standard xhtml 1.0 transitional doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`, eligible: true},
+		{name: "standard xhtml 1.0 frameset doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd">`, eligible: true},
+		{name: "standard xhtml basic 1.1 doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML Basic 1.1//EN" "http://www.w3.org/TR/xhtml-basic/xhtml-basic11.dtd">`, eligible: true},
+		{name: "standard xhtml rdfa 1.0 doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML+RDFa 1.0//EN" "http://www.w3.org/MarkUp/DTD/xhtml-rdfa-1.dtd">`, eligible: true},
+		{name: "standard doctype with internal subset", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd" [<!ENTITY a "b">]>`},
+		{name: "standard doctype with wrong system id", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "https://example.invalid/xhtml11.dtd">`},
+		{name: "standard doctype with wrong root", prologue: `<!DOCTYPE other PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">`},
+		{name: "standard system-only doctype", prologue: `<!DOCTYPE html SYSTEM "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">`},
 		{name: "system doctype", prologue: `<!DOCTYPE html SYSTEM "https://example.invalid/x.dtd">`},
 		{name: "public doctype", prologue: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "x.dtd">`},
 		{name: "internal subset", prologue: `<!DOCTYPE html [<!ENTITY a "b">]>`},
@@ -1184,6 +1195,89 @@ func TestInspectClassifiesPrologueByWhatItNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInspectEPUBLinksAndEPUB2Doctypes(t *testing.T) {
+	t.Parallel()
+	t.Run("passive links", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body string
+			eligible   bool
+		}{
+			{"https anchor", `<a href="https://example.invalid/book">Publisher</a>`, true},
+			{"http anchor with spaces", `<a href="  http://example.invalid/book  ">Publisher</a>`, true},
+			{"mailto anchor", `<a href="mailto:info@example.invalid">Contact</a>`, true},
+			{"area https link", `<map name="m"><area href="https://example.invalid/map" alt="Map"/></map>`, true},
+			{"local anchor", `<a href="chapter2.xhtml#sec">Next</a>`, true},
+			{"svg https anchor", `<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.invalid/art"><text>Art</text></a></svg>`, true},
+			{"svg xlink anchor", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="https://example.invalid/art" xlink:actuate="onRequest"><text>Art</text></a></svg>`, true},
+			{"svg xlink onload rejected", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="https://example.invalid/art" xlink:actuate="onLoad"><text>Art</text></a></svg>`, false},
+			{"anchor file scheme rejected", `<a href="file:///etc/passwd">Secret</a>`, false},
+			{"anchor javascript rejected", `<a href="javascript:alert(1)">Script</a>`, false},
+			{"anchor userinfo rejected", `<a href="https://user-a@example.invalid/">Auth</a>`, false},
+			{"anchor protocol-relative rejected", `<a href="//example.invalid/x">Proto</a>`, false},
+			{"anchor unc rejected", `<a href="\\example.invalid\share\file">UNC</a>`, false},
+			{"anchor archive escape rejected", `<a href="../../outside">Escape</a>`, false},
+			{"anchor ping rejected", `<a href="https://example.invalid/" ping="https://example.invalid/ping">Ping</a>`, false},
+			{"anchor src rejected", `<a href="https://example.invalid/" src="https://example.invalid/t.png">Track</a>`, false},
+			{"link stylesheet rejected", `<link rel="stylesheet" href="https://example.invalid/a.css"/>`, false},
+			{"non-xhtml anchor rejected", `<a xmlns="urn:example" href="https://example.invalid/">Foreign</a>`, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				data := zipBytes(t, validEPUBEntries(
+					zipEntry{name: "OPS/content.opf", body: `<package><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>`},
+					zipEntry{name: "OPS/c.xhtml", body: `<html xmlns="http://www.w3.org/1999/xhtml"><body>` + tc.body + `</body></html>`},
+				))
+				record := mustInspect(t, bytes.NewReader(data),
+					inspectionPolicy(data, "book.epub", "application/epub+zip"))
+				assert.Equal(t, tc.eligible, record.Eligible, "%s: %s", tc.name, record.Reason)
+				if !tc.eligible {
+					assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
+				}
+			})
+		}
+	})
+
+	t.Run("epub2 ncx and svg doctypes", func(t *testing.T) {
+		t.Parallel()
+		data := zipBytes(t, validEPUBEntries(
+			zipEntry{name: "OPS/content.opf", body: `<package version="2.0" xmlns="http://www.idpf.org/2007/opf"><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="art" href="art.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="c"/></spine></package>`},
+			zipEntry{name: "OPS/toc.ncx", body: `<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd"><ncx version="2005-1" xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap/></ncx>`},
+			zipEntry{name: "OPS/c.xhtml", body: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello <a href="https://example.invalid/info">world</a></p></body></html>`},
+			zipEntry{name: "OPS/art.svg", body: `<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>`},
+		))
+		record := mustInspect(t, bytes.NewReader(data),
+			inspectionPolicy(data, "book.epub", "application/epub+zip"))
+		assert.True(t, record.Eligible, record.Reason)
+	})
+
+	t.Run("opf rejects standard doctype and anchor", func(t *testing.T) {
+		t.Parallel()
+		for _, body := range []string{
+			`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><package><manifest/><spine/></package>`,
+			`<package><manifest/><spine/><a xmlns="http://www.w3.org/1999/xhtml" href="https://example.invalid/"/></package>`,
+		} {
+			data := zipBytes(t, validEPUBEntries(zipEntry{name: "OPS/content.opf", body: body}))
+			record := mustInspect(t, bytes.NewReader(data),
+				inspectionPolicy(data, "book.epub", "application/epub+zip"))
+			assert.False(t, record.Eligible)
+			assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
+		}
+	})
+
+	t.Run("ooxml still rejects standard xhtml doctype", func(t *testing.T) {
+		t.Parallel()
+		data := zipBytes(t, validPPTXEntries(zipEntry{
+			name: "ppt/slides/slide1.xml",
+			body: `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>`,
+		}))
+		record := mustInspect(t, bytes.NewReader(data),
+			inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"))
+		assert.False(t, record.Eligible)
+		assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
+	})
 }
 
 // A reader interprets an EPUB resource by its declared media type, so a
