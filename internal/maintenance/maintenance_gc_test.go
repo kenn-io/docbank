@@ -3,12 +3,14 @@ package maintenance
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/internal/blob"
@@ -282,4 +284,83 @@ func TestPurgeDerivativesRunsLocationAwarePhysicalGC(t *testing.T) {
 	recorded, err = metadata.HasBlob(t.Context(), original.Hash)
 	require.NoError(t, err)
 	assert.True(t, recorded)
+}
+
+func TestGCLooseRetirementSyncsEachFolderOnceAndRetriesMissingFiles(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
+	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
+	blobRoot := filepath.Join(root, "blobs")
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	kept := mustWriteBlob(t, blobs, bytes.NewBufferString("keep me"))
+	mustFile(t, metadata, metadata.RootID(), "kept.txt", kept.Hash, kept.Size)
+
+	primary := metadata.PrimaryBlobStoreID()
+	var items []store.GCLooseRetirement
+	var hashes, paths []string
+	// The first three payloads hash to shard 12.
+	for _, payload := range []string{"delete 163", "delete 492", "delete 817", "delete another"} {
+		w := mustWriteBlob(t, blobs, bytes.NewBufferString(payload))
+		encoding, err := w.EncodingName()
+		require.NoError(t, err)
+		require.NoError(t, metadata.RecordRenditionBlob(ctx, w.Hash, w.Size, corestore.BlobPhysical{
+			Encoding: encoding, StoredBytes: w.StoredSize, PackEligible: w.PackEligible, Created: w.Created,
+		}))
+		hashes = append(hashes, w.Hash)
+		paths = append(paths, filepath.Join(blobRoot, w.Hash[:2], w.Hash))
+		require.FileExists(t, paths[len(paths)-1])
+		items = append(items, store.GCLooseRetirement{StoreID: primary, Hash: packstore.Hash(w.Hash), Encoding: w.Encoding})
+	}
+	_, err := metadata.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
+	require.NoError(t, err)
+	require.NoError(t, metadata.DeleteBlobRowsWithGCRetirements(ctx, hashes, items, nil))
+
+	first, second := filepath.Dir(paths[0]), filepath.Dir(paths[3])
+	require.NotEqual(t, first, second)
+	syncDir := pack.SyncDir
+	t.Cleanup(func() { pack.SyncDir = syncDir })
+	var synced []string
+	pending := func() []store.GCLooseRetirement {
+		left, err := metadata.PendingGCLooseRetirements(ctx, 10)
+		require.NoError(t, err)
+		return left
+	}
+	retry := false
+	pack.SyncDir = func(dir string) error {
+		synced = append(synced, dir)
+		for _, path := range paths {
+			if filepath.Dir(path) == dir {
+				assert.NoFileExists(t, path)
+			}
+		}
+		if retry {
+			assert.Equal(t, items[3:], pending())
+		} else if dir == second {
+			return os.ErrPermission
+		}
+		return syncDir(dir)
+	}
+	count, err := retireGCLooseItems(ctx, metadata, blobs, primary, items)
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.Equal(t, 3, count)
+	assert.Equal(t, []string{first, second}, synced)
+	left := pending()
+	require.Equal(t, items[3:], left)
+	require.NoFileExists(t, paths[3])
+
+	retry = true
+	synced = nil
+	count, err = retireGCLooseItems(ctx, metadata, blobs, primary, left)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+	assert.Equal(t, []string{second}, synced)
+	assert.Empty(t, pending())
+	reader, err := blobs.OpenContext(ctx, kept.Hash)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, reader.Close())
+	require.NoError(t, err)
+	assert.Equal(t, "keep me", string(data))
 }

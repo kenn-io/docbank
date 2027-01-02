@@ -4,6 +4,7 @@ package blob
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/gabriel-vasile/mimetype"
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -955,26 +957,60 @@ func (s *Store) Remove(hash string) error {
 	return nil
 }
 
-// RemoveIfExists deletes canonical loose content and reports how many physical
-// representations were present before the durable removal.
-func (s *Store) RemoveIfExists(hash string) (int, error) {
-	parsed, err := packstore.ParseHash(hash)
-	if err != nil {
-		return 0, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
+// RemoveAllIfExists returns one flag per durably removed hash, true if a file
+// was present. On error only the confirmed prefix is returned.
+func (s *Store) RemoveAllIfExists(ctx context.Context, hashes []packstore.Hash) ([]bool, error) {
+	if len(hashes) == 0 {
+		return nil, nil
 	}
 	if s.objects != nil {
-		return 0, ErrObjectStorageUnsupported
+		return nil, ErrObjectStorageUnsupported
 	}
-	present := 0
-	for _, path := range []string{s.layout.LoosePath(parsed), s.layout.CompressedLoosePath(parsed)} {
-		if _, statErr := os.Lstat(path); statErr == nil {
-			present++
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return 0, fmt.Errorf("checking blob %s before removal: %w", hash, statErr)
+
+	removed := make([]bool, 0, len(hashes))
+	first := make(map[string]int)
+	var dirs []string
+	var err error
+	for i, hash := range hashes {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		var present bool
+		present, err = s.removeLoose(hash)
+		if err != nil {
+			break
+		}
+		removed = append(removed, present)
+		dir := filepath.Dir(s.layout.LoosePath(hash))
+		if _, seen := first[dir]; !seen {
+			first[dir] = i
+			dirs = append(dirs, dir)
 		}
 	}
-	if err := s.Remove(hash); err != nil {
-		return 0, err
+	// A previous run may have unlinked a file but stopped before syncing
+	// its directory. Confirm even missing files, including after cancellation.
+	for _, dir := range dirs {
+		if syncErr := pack.SyncDir(dir); syncErr != nil && !errors.Is(syncErr, fs.ErrNotExist) {
+			return removed[:first[dir]], cmp.Or(err, fmt.Errorf("syncing blob directory %s: %w", dir, syncErr))
+		}
+	}
+	return removed, err
+}
+
+func (s *Store) removeLoose(hash packstore.Hash) (bool, error) {
+	if err := hash.Validate(); err != nil {
+		return false, err
+	}
+	present := false
+	for _, path := range []string{s.layout.LoosePath(hash), s.layout.CompressedLoosePath(hash)} {
+		if _, err := os.Lstat(path); err == nil {
+			present = true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("checking blob %s before removal: %w", hash, err)
+		}
+	}
+	if err := s.loose.Remove(hash, packstore.BestEffortRemoval); err != nil {
+		return false, fmt.Errorf("removing blob %s: %w", hash, err)
 	}
 	return present, nil
 }
