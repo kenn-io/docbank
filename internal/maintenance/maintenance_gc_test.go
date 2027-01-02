@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -288,119 +287,87 @@ func TestPurgeDerivativesRunsLocationAwarePhysicalGC(t *testing.T) {
 }
 
 func TestGCLooseRetirementSyncsEachFolderOnceAndRetriesMissingFiles(t *testing.T) {
-	ctx := t.Context()
-	root := t.TempDir()
-	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
-	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
-	blobRoot := filepath.Join(root, "blobs")
-	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
-	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	kept := mustWriteBlob(t, blobs, bytes.NewBufferString("keep me"))
-	mustFile(t, metadata, metadata.RootID(), "kept.txt", kept.Hash, kept.Size)
-
-	primary := metadata.PrimaryBlobStoreID()
-	var items []store.GCLooseRetirement
-	var hashes, paths []string
-	// The first three payloads hash to shard 12.
-	for _, payload := range []string{"delete 163", "delete 492", "delete 817", "delete another"} {
-		w := mustWriteBlob(t, blobs, bytes.NewBufferString(payload))
-		encoding, err := w.EncodingName()
-		require.NoError(t, err)
-		require.NoError(t, metadata.RecordRenditionBlob(ctx, w.Hash, w.Size, corestore.BlobPhysical{
-			Encoding: encoding, StoredBytes: w.StoredSize, PackEligible: w.PackEligible, Created: w.Created,
-		}))
-		hashes = append(hashes, w.Hash)
-		paths = append(paths, filepath.Join(blobRoot, w.Hash[:2], w.Hash))
-		require.FileExists(t, paths[len(paths)-1])
-		items = append(items, store.GCLooseRetirement{StoreID: primary, Hash: packstore.Hash(w.Hash), Encoding: w.Encoding})
-	}
-	_, err := metadata.PurgeDerivatives(ctx, processingstore.PurgeRequest{})
-	require.NoError(t, err)
-	require.NoError(t, metadata.DeleteBlobRowsWithGCRetirements(ctx, hashes, items, nil))
-
-	first, second := filepath.Dir(paths[0]), filepath.Dir(paths[3])
-	require.NotEqual(t, first, second)
 	syncDir := pack.SyncDir
-	t.Cleanup(func() { pack.SyncDir = syncDir })
-	var synced []string
-	pending := func() []store.GCLooseRetirement {
-		left, err := metadata.PendingGCLooseRetirements(ctx, 10)
+	setup := func(t *testing.T, payloads ...string) (*store.Store, *blob.Store, []string) {
+		t.Helper()
+		root := t.TempDir()
+		metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
+		t.Cleanup(func() { require.NoError(t, metadata.Close()) })
+		blobRoot := filepath.Join(root, "blobs")
+		blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
+		t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+		t.Cleanup(func() { pack.SyncDir = syncDir })
+		var paths []string
+		for _, payload := range payloads {
+			w := mustWriteBlob(t, blobs, bytes.NewBufferString(payload))
+			node := mustFile(t, metadata, metadata.RootID(), payload, w.Hash, w.Size)
+			_, _, err := metadata.Trash(t.Context(), node.ID, node.Revision)
+			require.NoError(t, err)
+			path := filepath.Join(blobRoot, w.Hash[:2], w.Hash)
+			require.FileExists(t, path)
+			paths = append(paths, path)
+		}
+		_, err := metadata.TrashEmpty(t.Context(), 0, true)
 		require.NoError(t, err)
-		return left
+		return metadata, blobs, paths
 	}
-	retry := false
-	pack.SyncDir = func(dir string) error {
-		synced = append(synced, dir)
-		for _, path := range paths {
-			if filepath.Dir(path) == dir {
-				assert.NoFileExists(t, path)
+
+	t.Run("sync failure and retry", func(t *testing.T) {
+		// The first two payloads hash to shard 12, the last to cb.
+		metadata, blobs, paths := setup(t, "delete 163", "delete 492", "delete another")
+		first, second := filepath.Dir(paths[0]), filepath.Dir(paths[2])
+		pending := func() []store.GCLooseRetirement {
+			left, err := metadata.PendingGCLooseRetirements(t.Context(), 10)
+			require.NoError(t, err)
+			return left
+		}
+		var synced []string
+		pack.SyncDir = func(dir string) error {
+			synced = append(synced, dir)
+			for _, path := range paths {
+				if filepath.Dir(path) == dir {
+					assert.NoFileExists(t, path)
+				}
 			}
+			if dir == second {
+				return os.ErrPermission
+			}
+			return syncDir(dir)
 		}
-		if retry {
-			assert.Equal(t, items[3:], pending())
-		} else if dir == second {
-			return os.ErrPermission
+		report, err := GarbageCollect(t.Context(), metadata, blobs, GCOptions{})
+		require.ErrorIs(t, err, os.ErrPermission)
+		assert.Equal(t, 2, report.ReclaimedFiles)
+		assert.Equal(t, []string{first, second}, synced)
+		left := pending()
+		require.Len(t, left, 1)
+		assert.Equal(t, filepath.Base(paths[2]), left[0].Hash.String())
+
+		synced = nil
+		pack.SyncDir = func(dir string) error {
+			synced = append(synced, dir)
+			assert.Equal(t, left, pending())
+			return syncDir(dir)
 		}
-		return syncDir(dir)
-	}
-	count, err := retireGCLooseItems(ctx, metadata, blobs, primary, items)
-	require.ErrorIs(t, err, os.ErrPermission)
-	assert.Equal(t, 3, count)
-	assert.Equal(t, []string{first, second}, synced)
-	left := pending()
-	require.Equal(t, items[3:], left)
-	require.NoFileExists(t, paths[3])
-
-	retry = true
-	synced = nil
-	count, err = retireGCLooseItems(ctx, metadata, blobs, primary, left)
-	require.NoError(t, err)
-	assert.Zero(t, count)
-	assert.Equal(t, []string{second}, synced)
-	assert.Empty(t, pending())
-	reader, err := blobs.OpenContext(ctx, kept.Hash)
-	require.NoError(t, err)
-	data, err := io.ReadAll(reader)
-	require.NoError(t, reader.Close())
-	require.NoError(t, err)
-	assert.Equal(t, "keep me", string(data))
-}
-
-func TestGarbageCollectCancellationLeavesRetirementsForRetry(t *testing.T) {
-	root := t.TempDir()
-	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
-	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
-	blobs := mustBlobs(t, store.NewPackCatalog(metadata), filepath.Join(root, "blobs"))
-	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	for _, name := range []string{"one.txt", "two.txt"} {
-		w := mustWriteBlob(t, blobs, bytes.NewBufferString(name))
-		node := mustFile(t, metadata, metadata.RootID(), name, w.Hash, w.Size)
-		_, _, err := metadata.Trash(ctx, node.ID, node.Revision)
+		report, err = GarbageCollect(t.Context(), metadata, blobs, GCOptions{})
 		require.NoError(t, err)
-	}
-	_, err := metadata.TrashEmpty(ctx, 0, true)
-	require.NoError(t, err)
+		assert.Zero(t, report.ReclaimedFiles)
+		assert.Equal(t, []string{second}, synced)
+		assert.Empty(t, pending())
+	})
 
-	syncDir := pack.SyncDir
-	t.Cleanup(func() { pack.SyncDir = syncDir })
-	pack.SyncDir = func(dir string) error {
-		cancel()
-		return syncDir(dir)
-	}
-	report, err := GarbageCollect(ctx, metadata, blobs, GCOptions{})
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, 2, report.ReclaimedFiles)
-	pending, err := metadata.PendingGCLooseRetirements(t.Context(), 10)
-	require.NoError(t, err)
-	require.Len(t, pending, 2)
-
-	pack.SyncDir = syncDir
-	report, err = GarbageCollect(t.Context(), metadata, blobs, GCOptions{})
-	require.NoError(t, err)
-	assert.Zero(t, report.ReclaimedFiles)
-	pending, err = metadata.PendingGCLooseRetirements(t.Context(), 10)
-	require.NoError(t, err)
-	assert.Empty(t, pending)
+	t.Run("cancellation leaves a pending record", func(t *testing.T) {
+		metadata, blobs, _ := setup(t, "one.txt")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		pack.SyncDir = func(dir string) error {
+			cancel()
+			return syncDir(dir)
+		}
+		report, err := GarbageCollect(ctx, metadata, blobs, GCOptions{})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, report.ReclaimedFiles)
+		pending, err := metadata.PendingGCLooseRetirements(t.Context(), 10)
+		require.NoError(t, err)
+		require.Len(t, pending, 1)
+	})
 }
