@@ -158,9 +158,6 @@ func ValidateEmailBodyResult(ctx context.Context, q corestore.MetadataQuerier, v
 	return nil
 }
 
-// EmailBodySearchSQL checks whether the selected rendition serves this email.
-const EmailBodySearchSQL = `SELECT a.build_id,EXISTS(SELECT 1 FROM rendition_heads h JOIN email_heads eh ON eh.content_version_id=h.content_version_id JOIN rendition_lexical_generation_builds gb ON gb.build_id=a.build_id JOIN rendition_lexical_heads lh ON lh.generation_id=gb.generation_id WHERE h.content_version_id=a.content_version_id AND h.profile_fingerprint=a.profile_fingerprint AND h.attachment_id=a.attachment_id AND eh.attachment_id=$1) FROM rendition_attachments a WHERE a.attachment_id=$2`
-
 func emailBodySearch(ctx context.Context, q corestore.MetadataQuerier, v EmailMetadataView) (EmailBodySearch, error) {
 	unavailable := func(reason string) EmailBodySearch { return EmailBodySearch{State: "unavailable", Reason: new(reason)} }
 	if err := ValidateEmailBodyResult(ctx, q, v); err != nil {
@@ -198,7 +195,7 @@ func emailBodySearch(ctx context.Context, q corestore.MetadataQuerier, v EmailMe
 	}
 	var buildID string
 	var serving bool
-	err = q.QueryRowContext(ctx, EmailBodySearchSQL, v.Attachment.ID, *r.RenditionAttachmentID).Scan(&buildID, &serving)
+	err = q.QueryRowContext(ctx, `SELECT a.build_id,EXISTS(SELECT 1 FROM rendition_heads h JOIN email_heads eh ON eh.content_version_id=h.content_version_id JOIN rendition_lexical_generation_builds gb ON gb.build_id=a.build_id JOIN rendition_lexical_heads lh ON lh.generation_id=gb.generation_id WHERE h.attachment_id=a.attachment_id AND eh.attachment_id=$1) FROM rendition_attachments a WHERE a.attachment_id=$2`, v.Attachment.ID, *r.RenditionAttachmentID).Scan(&buildID, &serving)
 	if err != nil {
 		return EmailBodySearch{}, err
 	}
