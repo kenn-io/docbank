@@ -212,6 +212,29 @@ func TestManyDayFirstDatesDoNotStopTheReport(t *testing.T) {
 	}
 }
 
+func TestReportUsesLateDocumentDates(t *testing.T) {
+	identity := Identity{NodeID: 42, VersionID: "version-42"}
+	extract := func(text []byte) []DateCandidate {
+		t.Helper()
+		budget := NewBudget(1 << 20)
+		defer func() { _ = budget.Close() }()
+		got, err := ExtractContentDates(t.Context(), budget, identity, nativeDateBinding(identity, text), text, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	text := strings.Repeat("Paid 2023-03-01.\n", 257) + "Document dated 2024-05-06."
+	got := extract([]byte(text))
+	if len(got) == 0 || got[0].Role != "document_date" || got[0].Value != "2024-05-06" {
+		t.Fatal("missing late document date")
+	}
+	got = extract([]byte(text + "\nDocument dated 2024-06-07."))
+	if _, err := SelectDate("document", got, nil, Request{Timezone: "UTC"}); !errors.Is(err, ErrAmbiguousDate) {
+		t.Fatalf("conflicting document dates: got %v, want review", err)
+	}
+}
+
 func TestContentDatesReadDayFirstOrdinalAndAbbreviatedMonths(t *testing.T) {
 	identity := Identity{NodeID: 1, VersionID: "v1", SHA256: strings.Repeat("a", 64)}
 	text := []byte("Signed on 3 March 2024. Then 3rd Mar 2024, Jan. 9 2024, 21 Sept. 2024 " +

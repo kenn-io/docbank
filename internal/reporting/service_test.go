@@ -124,21 +124,6 @@ func TestReportCountsDateHeavyFiles(t *testing.T) {
 	}
 }
 
-func TestReportUsesLateDocumentDates(t *testing.T) {
-	t.Parallel()
-	text := strings.Repeat("Paid 2023-03-01. ", 5000) + "Document dated 2024-05-06."
-	svc, frame := prepareTextReport(t, testMember(), []byte(text))
-	got, err := svc.Finalize(t.Context(), frame, nil)
-	if err != nil || got.Counts[0].Hits != 1 || got.Frame.Members[0].Selection.Date != "2024-05-06" {
-		t.Fatalf("counts=%v err=%v", got.Counts, err)
-	}
-
-	svc, frame = prepareTextReport(t, testMember(), []byte(text+" Document dated 2024-06-07."))
-	if _, err := svc.Finalize(t.Context(), frame, nil); !errors.Is(err, ErrReportReviewRequired) {
-		t.Fatalf("conflicting document dates: got %v, want review", err)
-	}
-}
-
 // A calendar brings many dates of its own before its text is read.
 func TestPrepareLeavesOutExtraDateMentionsThatWouldPassTheLimit(t *testing.T) {
 	t.Parallel()
