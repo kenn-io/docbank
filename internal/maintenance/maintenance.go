@@ -1,7 +1,6 @@
 package maintenance
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -676,7 +675,9 @@ func retireGCLooseItems(
 
 	// Count confirmed deletions even if cancellation leaves their records for retry.
 	removed, err := blobs.RemoveAllIfExists(ctx, hashes)
-	firstErr = cmp.Or(firstErr, err)
+	if firstErr == nil {
+		firstErr = err
+	}
 	for _, present := range removed {
 		if present {
 			retired++
@@ -684,7 +685,10 @@ func retireGCLooseItems(
 	}
 	for _, item := range primary[:len(removed)] {
 		if err := metadata.CompleteGCLooseRetirement(ctx, item); err != nil {
-			return retired, cmp.Or(firstErr, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			break
 		}
 	}
 	return retired, firstErr

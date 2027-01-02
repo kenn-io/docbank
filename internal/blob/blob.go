@@ -4,7 +4,6 @@ package blob
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -991,7 +990,10 @@ func (s *Store) RemoveAllIfExists(ctx context.Context, hashes []packstore.Hash) 
 	// its directory. Confirm even missing files, including after cancellation.
 	for _, dir := range dirs {
 		if syncErr := pack.SyncDir(dir); syncErr != nil && !errors.Is(syncErr, fs.ErrNotExist) {
-			return removed[:first[dir]], cmp.Or(err, fmt.Errorf("syncing blob directory %s: %w", dir, syncErr))
+			if err == nil {
+				err = fmt.Errorf("syncing blob directory %s: %w", dir, syncErr)
+			}
+			return removed[:first[dir]], err
 		}
 	}
 	return removed, err

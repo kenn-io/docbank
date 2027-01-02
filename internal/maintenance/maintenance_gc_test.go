@@ -286,6 +286,7 @@ func TestPurgeDerivativesRunsLocationAwarePhysicalGC(t *testing.T) {
 	assert.True(t, recorded)
 }
 
+//nolint:paralleltest // Both cases replace the process-wide pack.SyncDir function.
 func TestGCLooseRetirementSyncsEachFolderOnceAndRetriesMissingFiles(t *testing.T) {
 	syncDir := pack.SyncDir
 	setup := func(t *testing.T, payloads ...string) (*store.Store, *blob.Store, []string) {
