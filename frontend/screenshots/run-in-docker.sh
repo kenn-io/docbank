@@ -24,7 +24,17 @@ accounts="$(mktemp -d "$repo_root/.screenshot-accounts.XXXXXX")"
 trap 'rm -rf "$accounts"' EXIT
 printf 'root:x:0:0:root:/root:/bin/sh\ndocbank:x:%s:%s:docbank:/tmp:/bin/bash\n' "$(id -u)" "$(id -g)" >"$accounts/passwd"
 printf 'root:x:0:\ndocbank:x:%s:\n' "$(id -g)" >"$accounts/group"
+# The build writes to its source tree. Mount the checkout read-only and build in
+# a copy, so a capture never changes the checkout or its node_modules.
 docker run --rm --init --user "$container_user" -e HOME=/tmp -e DOCBANK_TELEMETRY_ENABLED=0 \
     -v "$accounts/passwd:/etc/passwd:ro" -v "$accounts/group:/etc/group:ro" \
-    -v "$repo_root:/src" -v "$output:/out" -w /src "$image" \
-    bash -c 'cd frontend && npm ci && cd .. && make docs-screenshots && mkdir -p /out/assets && cp -R .superpowers/screenshots/. /out/assets/'
+    -v "$repo_root:/checkout:ro" -v "$output:/out" "$image" \
+    bash -c 'set -euo pipefail
+        mkdir /tmp/src
+        tar -C /checkout --exclude=node_modules -cf - . | tar -C /tmp/src -xf -
+        cd /tmp/src/frontend
+        npm ci
+        cd ..
+        make docs-screenshots
+        mkdir -p /out/assets
+        cp -R .superpowers/screenshots/. /out/assets/'
