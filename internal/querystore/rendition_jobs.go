@@ -230,14 +230,8 @@ func (s *Query) publishRenditionJob(
 				}
 			}
 		} else {
-			published, err := HasPublishedLexicalHeadTx(ctx, tx)
-			if err != nil {
+			if err := s.MigrateBeforeFirstLexicalHeadTx(ctx, tx); err != nil {
 				return err
-			}
-			if !published {
-				if _, err := s.MigrateLegacyPlainTextTx(ctx, tx, ""); err != nil {
-					return err
-				}
 			}
 			// Capture the final manifest under the publication writer lock so
 			// another publisher cannot make it stale before the head flip.

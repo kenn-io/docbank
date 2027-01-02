@@ -244,9 +244,6 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	if err != nil {
 		return err
 	}
-	if _, err = catalog.MigrateLegacyPlainText(ctx); err != nil {
-		return err
-	}
 	path, _, _ := photostore.EmailBodyAuthority(view.Evidence)
 	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe}
 	publisher, err := NewArtifactPublisher(adapter, blobs)

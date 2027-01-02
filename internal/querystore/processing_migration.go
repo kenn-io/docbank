@@ -38,6 +38,17 @@ func (s *Query) MigrateLegacyPlainText(
 	return report, nil
 }
 
+// MigrateBeforeFirstLexicalHeadTx queues legacy failures for retry before
+// the first publication. Once a head exists, migration treats them as final.
+func (s *Query) MigrateBeforeFirstLexicalHeadTx(ctx context.Context, tx *sql.Tx) error {
+	published, err := HasPublishedLexicalHeadTx(ctx, tx)
+	if err != nil || published {
+		return err
+	}
+	_, err = s.MigrateLegacyPlainTextTx(ctx, tx, "")
+	return err
+}
+
 // MigrateLegacyPlainTextTx publishes one blob, or the whole vault when blobHash is empty.
 // A scoped caller must have established that the lexical head exists in tx.
 func (s *Query) MigrateLegacyPlainTextTx(
