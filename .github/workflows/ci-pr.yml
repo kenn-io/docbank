@@ -13,14 +13,34 @@ jobs:
     cache-mode: read
     uses: kenn-io/docbank/.github/workflows/ci.yml@main
 
+  frontmatter:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test frontmatter check script
+        run: bash scripts/docs-frontmatter.test.sh
+      - name: Check changed documentation
+        env:
+          DOCS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: make docs-frontmatter
+
   gate:
     name: CI gate
-    needs: run
+    needs: [run, frontmatter]
     if: always()
     runs-on: namespace-profile-linux-1cpu
     steps:
       - name: Require successful CI
-        if: needs.run.result != 'success'
+        if: needs.run.result != 'success' || needs.frontmatter.result != 'success'
         run: exit 1
       - uses: actions/checkout@v7.0.1
         with:
