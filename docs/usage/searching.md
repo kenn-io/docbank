@@ -797,7 +797,8 @@ while it processes an item.
 
 The daemon indexes PDF text layers locally when files are added and after a
 restart for existing files. The built-in `docbank-pdf-text` profile accepts
-PDFs up to 500 MiB and 5,000 pages. When no profile is configured, the **Text**
+PDFs up to 500 MiB, 5,000 pages, and about 16 million characters of text.
+When no profile is configured, the **Text**
 tab selects the built-in profile and shows its retained page text, while a
 configured profile keeps its own text and processing state.
 

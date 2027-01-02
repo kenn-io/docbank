@@ -95,7 +95,8 @@ docbank jobs
 ```
 
 Docbank indexes text, Markdown, JSON, JSONL, Ruby files, shell scripts, and
-SubRip (`.srt`) subtitles up to 16 MiB, and the text layer of PDFs up to 500 MiB and 5,000 pages. If a text file is missing from
+SubRip (`.srt`) subtitles up to 16 MiB, and the text layer of PDFs up to 500 MiB, 5,000 pages, and about 16 million characters of text.
+If a text file is missing from
 results or only its non-English words are, save it as UTF-8 and add it again;
 see [which encodings Docbank reads](usage/searching.md#text-extraction).
 Indexing runs in the background and may take a moment after you add a file.

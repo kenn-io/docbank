@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -110,27 +112,49 @@ func TestPDFTextTypedPasswordBypassesUnreadableFile(t *testing.T) {
 	require.Equal(t, "completed", status.State)
 }
 
+func denseTextPDF() []byte {
+	// Share one content stream across pages to keep the input small.
+	// Each WinAnsi euro sign takes three bytes in the extracted UTF-8 text.
+	line := strings.Repeat("\x80", 210)
+	stream := "BT /F1 3 Tf 10 780 Td 5 TL\n" + strings.Repeat("("+line+") '\n", 138) + "ET"
+	last := "BT /F1 12 Tf 10 780 Td (distinctivequartz) Tj ET"
+	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream),
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(last), last)}
+	var kids []string
+	for page := range 101 {
+		contents := 4
+		if page == 100 {
+			contents = 5
+		}
+		kids = append(kids, fmt.Sprintf("%d 0 R", len(objects)+1))
+		objects = append(objects, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>", contents))
+	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Count %d /Kids [%s] >>", len(kids), strings.Join(kids, " "))
+	return mediatest.PDFObjects("dense text", objects)
+}
+
 // Each case publishes real PDFium output through the same lane as the daemon.
 //
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
 func TestPDFTextBackfillRetainsPages(t *testing.T) {
 	for _, test := range []struct {
-		name  string
-		pages []string
-		text  bool
-		gaps  []int
+		name string
+		data []byte
+		text bool
+		gaps []int
 	}{
-		{"born", []string{"first page", "distinctivequartz second page"}, true, nil},
-		{"image-only", []string{"", ""}, false, []int{1, 2}},
-		{"mixed", []string{"distinctivequartz", ""}, true, []int{2}},
+		{"born", mediatest.PDFTextPages([]string{"first page", "distinctivequartz second page"}, false), true, nil},
+		{"dense", denseTextPDF(), true, nil},
+		{"image-only", mediatest.PDFTextPages([]string{"", ""}, false), false, []int{1, 2}},
+		{"mixed", mediatest.PDFTextPages([]string{"distinctivequartz", ""}, false), true, []int{2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			name, profile := mustPDFTextProfile(t)
 			service := newPDFTextService(t, fixture, profile)
 			require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
-			data := mediatest.PDFTextPages(test.pages, false)
-			node := replacePDFSource(t, fixture, data)
+			node := replacePDFSource(t, fixture, test.data)
 			setup := &PDFTextRunner{Service: service}
 			items, err := setup.targets(t.Context(), "", 50)
 			require.NoError(t, err)

@@ -80,7 +80,7 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 	if err != nil {
 		return "", ProfileConfig{}, err
 	}
-	return PDFTextProfileName, builtinTextProfile("pdf-text", pdftext.AdapterContract, provider, PDFTextMaxDocumentBytes, 16<<20, 5_000, 1<<20), nil
+	return PDFTextProfileName, builtinTextProfile("pdf-text", pdftext.AdapterContract, provider, PDFTextMaxDocumentBytes, 256<<20, 5_000, 1<<20), nil
 }
 
 // NewWebPageTextProfile constructs the daemon's local saved web page profile.
