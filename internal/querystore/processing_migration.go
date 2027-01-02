@@ -38,15 +38,20 @@ func (s *Query) MigrateLegacyPlainText(
 	return report, nil
 }
 
-// MigrateBeforeFirstLexicalHeadTx queues legacy failures for retry before
-// the first publication. Once a head exists, migration treats them as final.
-func (s *Query) MigrateBeforeFirstLexicalHeadTx(ctx context.Context, tx *sql.Tx) error {
+// ExtendMigratedLexicalHeadTx is ExtendLexicalHeadTx, but first migrates
+// legacy text before the first publication. Once a head exists, migration
+// treats legacy failures as final instead of queueing them for retry.
+func (s *Query) ExtendMigratedLexicalHeadTx(
+	ctx context.Context, tx *sql.Tx, buildIDs []string,
+) (processingstore.LexicalGeneration, error) {
 	published, err := HasPublishedLexicalHeadTx(ctx, tx)
-	if err != nil || published {
-		return err
+	if err == nil && !published {
+		_, err = s.MigrateLegacyPlainTextTx(ctx, tx, "")
 	}
-	_, err = s.MigrateLegacyPlainTextTx(ctx, tx, "")
-	return err
+	if err != nil {
+		return processingstore.LexicalGeneration{}, err
+	}
+	return ExtendLexicalHeadTx(ctx, tx, buildIDs, s.PostgresSchema != "")
 }
 
 // MigrateLegacyPlainTextTx publishes one blob, or the whole vault when blobHash is empty.

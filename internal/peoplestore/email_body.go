@@ -133,10 +133,7 @@ func (s *People) PublishEmailBody(ctx context.Context, p EmailBodyPublication) (
 		if err != nil && !errors.Is(err, corestore.ErrNotFound) {
 			return err
 		}
-		if err := s.MigrateBeforeFirstLexicalHeadTx(ctx, tx); err != nil {
-			return err
-		}
-		generation, err = querystore.ExtendLexicalHeadTx(ctx, tx, []string{a.BuildID}, s.PostgresSchema != "")
+		generation, err = s.ExtendMigratedLexicalHeadTx(ctx, tx, []string{a.BuildID})
 		if err != nil {
 			return err
 		}

@@ -76,6 +76,13 @@ var backendSuites = []storetest.BackendSuite{
 		}},
 	}},
 	{Name: "lexical-search", Postgres: "native operations", Scope: "Document filename/current-text lexical retrieval, filtering, phrase/prefix queries, excerpts and result limits; native scoring differs from FTS5; excludes photo query compilation.", Scenarios: []storetest.BackendScenario{
+		{Name: "PublishRenditionMigratesLegacyText", SQLite: func(t *testing.T) {
+			t.Helper()
+			checkPublishRenditionMigratesLegacyText(t, storetest.New)
+		}, Postgres: func(t *testing.T) {
+			t.Helper()
+			checkPublishRenditionMigratesLegacyText(t, storetest.NewPostgresQueryStore)
+		}},
 		{Name: "LexicalGenerationReadSnapshotCannotMixPublicationEpochs", SQLite: func(t *testing.T) {
 			t.Helper()
 			checkLexicalGenerationReadSnapshotCannotMixPublicationEpochs(t, storetest.New)

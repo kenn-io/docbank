@@ -230,12 +230,9 @@ func (s *Query) publishRenditionJob(
 				}
 			}
 		} else {
-			if err := s.MigrateBeforeFirstLexicalHeadTx(ctx, tx); err != nil {
-				return err
-			}
 			// Capture the final manifest under the publication writer lock so
 			// another publisher cannot make it stale before the head flip.
-			generation, err := ExtendLexicalHeadTx(ctx, tx, []string{job.ID}, s.PostgresSchema != "")
+			generation, err := s.ExtendMigratedLexicalHeadTx(ctx, tx, []string{job.ID})
 			if err != nil {
 				return err
 			}

@@ -2402,6 +2402,36 @@ func lexicalPublicationPair(
 	}
 }
 
+func checkPublishRenditionMigratesLegacyText(t *testing.T, open func(*testing.T) *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	s := open(t)
+	failed := storetest.SeedLegacyMigrationRow(t, s, "retry.txt", "75", peoplestore.ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1,
+		Status: processingstore.ExtractionFailed, Error: "synthetic failure",
+	})
+	cached := storetest.MustFile(t, s, s.RootID(), "notes.txt", storetest.FakeHash("76"), 32, "text/plain")
+	storetest.SeedCachedPlainText(t, s, cached.BlobHash, "legacyword")
+
+	storetest.SeedRenditionCatalogArtifactBlobs(t, s)
+	profile := storetest.CatalogProcessingProfile(t, false)
+	build, version := storetest.LexicalSearchReplacementBuild(t, s, profile, storetest.FakeHash("ab"), "supplied")
+	require.NoError(t, s.StageRenditionBuild(ctx, build))
+	pair := lexicalPublicationPair(version, storetest.CatalogAttachmentFirst, profile, build)
+	_, err := s.PublishRendition(ctx, pair.Attachment, pair.Head)
+	require.NoError(t, err)
+
+	hits, _, err := s.SearchPage(ctx, "legacyword", 10)
+	require.NoError(t, err)
+	if assert.Len(t, hits, 1) {
+		assert.Equal(t, cached.CurrentVersionID, hits[0].Node.CurrentVersionID)
+	}
+	pending, err := s.PendingTextExtractions(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, failed, pending[0].BlobHash)
+}
+
 func TestLexicalExtensionRejectsCurrentHeadPastCutoff(t *testing.T) {
 	t.Parallel()
 	s, versions := storetest.NewRenditionCatalogFixture(t)
