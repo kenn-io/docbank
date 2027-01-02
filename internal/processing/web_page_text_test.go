@@ -18,7 +18,7 @@ func TestBuiltinPDFTextIdentity(t *testing.T) {
 	_, profile := mustPDFTextProfile(t)
 	_, fingerprints, err := document.CanonicalProfile(profile.Profile)
 	require.NoError(t, err)
-	require.Equal(t, "d42057e1b048fdfed3fc9602d3ee43e3048320fd8be3762eea8595399570f19d", fingerprints.Profile)
+	require.Equal(t, "392bcb9c2f2c2d42061681c6aa21cf024796a316cfa58bf689f5c264b19c3970", fingerprints.Profile)
 }
 
 func TestWebPageTextBackfill(t *testing.T) {
