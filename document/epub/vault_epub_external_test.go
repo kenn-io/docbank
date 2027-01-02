@@ -129,6 +129,63 @@ func TestEmbeddedEPUBVirtualBoundaryThroughPublicAPI(t *testing.T) {
 	}
 }
 
+func TestEmbeddedEPUBAcceptsWebLinksAndEPUB2(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]string
+		needle    string
+	}{
+		{
+			name: "epub3 with web and email links",
+			overrides: map[string]string{
+				"OPS/book.opf": `<package version="3.0" xmlns="http://www.idpf.org/2007/opf"><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>`,
+				"OPS/a.xhtml":  `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Read <a href="https://example.invalid/guide">guidebook</a> or write <a href="mailto:info@example.invalid">support</a>.</p></body></html>`,
+				"OPS/b.xhtml":  "", "OPS/unused.xhtml": "",
+			},
+			needle: "guidebook",
+		},
+		{
+			name: "epub2 with xhtml 1.1 and ncx doctypes",
+			overrides: map[string]string{
+				"OPS/book.opf": `<package version="2.0" xmlns="http://www.idpf.org/2007/opf"><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="a"/></spine></package>`,
+				"OPS/toc.ncx":  `<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd"><ncx version="2005-1" xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap/></ncx>`,
+				"OPS/a.xhtml":  `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Chapter&nbsp;1&mdash;on <a href="https://example.invalid/archive">archival</a> records.</p></body></html>`,
+				"OPS/b.xhtml":  "", "OPS/unused.xhtml": "",
+			},
+			needle: "archival",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, err := epub.New(epub.Profile{MaxDocumentBytes: 1 << 20, MaxUnits: 10})
+			require.NoError(t, err)
+			profile := epubProcessingProfile(t, provider.Descriptor())
+			vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
+				"epub": {Profile: profile, RenditionProvider: provider},
+			}}})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			data := epubBytes(t, tc.overrides)
+			receipt, err := vault.Put(t.Context(), "/book.epub", bytes.NewReader(data), docbank.PutOptions{MediaType: "application/epub+zip"})
+			require.NoError(t, err)
+			selector := docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "epub"}
+			request := docbank.ProcessingPlanRequest{Selector: selector}
+			plan, err := vault.PlanProcessing(t.Context(), request)
+			require.NoError(t, err)
+			require.Empty(t, plan.RenditionIneligibleReason)
+			job, err := vault.StartProcessing(t.Context(), docbank.StartProcessingRequest{PlanRequest: request, PlanFingerprint: plan.Fingerprint, Consent: true})
+			require.NoError(t, err)
+			status, err := vault.ProcessingStatus(t.Context(), docbank.ProcessingStatusRequest{JobID: job.ID})
+			require.NoError(t, err)
+			require.Equal(t, "completed", status.State)
+			fence := docbank.DocumentSourceFence{VaultUID: vault.ID(), ContentVersionIDs: []string{receipt.Version.ID}}
+			report, err := vault.SearchDocuments(t.Context(), docbank.DocumentSearchRequest{Query: tc.needle, Mode: docbank.DocumentSearchLexical, Profile: "epub", Fence: fence})
+			require.NoError(t, err)
+			require.Len(t, report.Results, 1)
+			require.Equal(t, receipt.Version.ID, report.Results[0].ContentVersionID)
+		})
+	}
+}
+
 func epubBytes(t *testing.T, overrides map[string]string) []byte {
 	t.Helper()
 	entries := map[string]string{

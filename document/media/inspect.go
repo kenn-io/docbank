@@ -826,14 +826,21 @@ func inspectXML(
 	}
 	var links officeLinks
 	odf := container != nil && isODFExtension(container.ext)
+	epubContent := container != nil && container.ext == extensionEPUB &&
+		!container.epubPackages[name] && name != "META-INF/container.xml"
 	if container != nil {
 		links = container.links
 	}
 	relationships := false
 	entryHome := home
-	home = documentBaseOrigin(data, home)
+	home = documentBaseOrigin(data, home, epubContent)
 	decoder := xml.NewDecoder(bytes.NewReader(data))
+	if epubContent {
+		decoder.Entity = xml.HTMLEntity
+	}
 	depth, roots := 0, 0
+	var seenDoctype bool
+	var expectedDoctypeRoot string
 	var odpBody, odpPresentation bool
 	styleDepth := 0
 	var styleText []byte
@@ -858,8 +865,18 @@ func inspectXML(
 		}
 		switch value := token.(type) {
 		case xml.Directive:
-			if doctypeReachesOutside(value) {
+			external, standardRoot := inspectDoctypeDirective(value, epubContent)
+			if external {
 				return true, nil
+			}
+			if standardRoot != "" {
+				if roots != 0 || depth != 0 || seenDoctype {
+					return true, nil
+				}
+				expectedDoctypeRoot = standardRoot
+			}
+			if strings.Contains(strings.ToUpper(string(value)), "DOCTYPE") {
+				seenDoctype = true
 			}
 		case xml.ProcInst:
 			if strings.EqualFold(value.Target, "xml-stylesheet") {
@@ -895,6 +912,9 @@ func inspectXML(
 				}
 				if odf && name == "content.xml" && value.Name != (xml.Name{Space: odfOfficeNamespace, Local: "document-content"}) {
 					return false, errors.New("invalid OpenDocument content root")
+				}
+				if expectedDoctypeRoot != "" && value.Name.Local != expectedDoctypeRoot {
+					return true, nil
 				}
 				roots++
 				if roots > 1 {
@@ -1020,18 +1040,105 @@ func inspectXML(
 	}
 }
 
-// doctypeReachesOutside reports whether a document type declaration names
-// something beyond the document. A bare "<!DOCTYPE html>", which nearly every
-// XHTML document carries, names nothing; an external identifier names a DTD to
-// fetch, and an internal subset can declare entities of its own.
-func doctypeReachesOutside(directive xml.Directive) bool {
+// inspectDoctypeDirective reports whether a document type declaration names
+// something beyond the document, and returns the declared root name when a
+// fixed standard EPUB PUBLIC+SYSTEM DOCTYPE is matched. A bare
+// "<!DOCTYPE html>", which nearly every XHTML document carries, names nothing;
+// an external identifier names a DTD to fetch, and an internal subset can
+// declare entities of its own. EPUB content may also carry fixed standard
+// XHTML, NCX, or SVG PUBLIC DOCTYPE declarations without an internal subset.
+func inspectDoctypeDirective(directive xml.Directive, allowStandardEPUB bool) (bool, string) {
 	text := string(directive)
-	if !strings.Contains(strings.ToUpper(text), "DOCTYPE") {
-		return false
-	}
 	upper := strings.ToUpper(text)
-	return strings.Contains(upper, "SYSTEM") || strings.Contains(upper, "PUBLIC") ||
-		strings.Contains(text, "[")
+	if !strings.Contains(upper, "DOCTYPE") {
+		return false, ""
+	}
+	if !strings.Contains(upper, "SYSTEM") && !strings.Contains(upper, "PUBLIC") &&
+		!strings.Contains(text, "[") {
+		return false, ""
+	}
+	if allowStandardEPUB {
+		if root, ok := standardEPUBDoctypeRoot(directive); ok {
+			return false, root
+		}
+	}
+	return true, ""
+}
+
+type standardDoctype struct {
+	root, publicID, systemID string
+}
+
+var standardEPUBDoctypes = []standardDoctype{
+	{"html", "-//W3C//DTD XHTML 1.1//EN", "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"},
+	{"html", "-//W3C//DTD XHTML 1.0 Strict//EN", "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"},
+	{"html", "-//W3C//DTD XHTML 1.0 Transitional//EN", "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"},
+	{"html", "-//W3C//DTD XHTML 1.0 Frameset//EN", "http://www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd"},
+	{"html", "-//W3C//DTD XHTML Basic 1.1//EN", "http://www.w3.org/TR/xhtml-basic/xhtml-basic11.dtd"},
+	{"html", "-//W3C//DTD XHTML+RDFa 1.0//EN", "http://www.w3.org/MarkUp/DTD/xhtml-rdfa-1.dtd"},
+	{"ncx", "-//NISO//DTD ncx 2005-1//EN", "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd"},
+	{"svg", "-//W3C//DTD SVG 1.1//EN", "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"},
+}
+
+func standardEPUBDoctypeRoot(directive xml.Directive) (string, bool) {
+	rest, ok := strings.CutPrefix(string(directive), "DOCTYPE")
+	if !ok {
+		return "", false
+	}
+	var root, keyword, publicID, systemID string
+	rest, root, ok = consumeDoctypeToken(rest)
+	if !ok {
+		return "", false
+	}
+	rest, keyword, ok = consumeDoctypeToken(rest)
+	if !ok || keyword != "PUBLIC" {
+		return "", false
+	}
+	rest, publicID, ok = consumeDoctypeQuoted(rest)
+	if !ok {
+		return "", false
+	}
+	rest, systemID, ok = consumeDoctypeQuoted(rest)
+	if !ok {
+		return "", false
+	}
+	if strings.TrimLeft(rest, " \t\r\n") != "" {
+		return "", false
+	}
+	if !slices.Contains(standardEPUBDoctypes, standardDoctype{
+		root: root, publicID: publicID, systemID: systemID,
+	}) {
+		return "", false
+	}
+	return root, true
+}
+
+func consumeDoctypeToken(rest string) (string, string, bool) {
+	trimmed := strings.TrimLeft(rest, " \t\r\n")
+	if len(trimmed) == len(rest) || trimmed == "" {
+		return "", "", false
+	}
+	end := strings.IndexAny(trimmed, " \t\r\n'\"[")
+	if end <= 0 {
+		return "", "", false
+	}
+	return trimmed[end:], trimmed[:end], true
+}
+
+func consumeDoctypeQuoted(rest string) (string, string, bool) {
+	trimmed := strings.TrimLeft(rest, " \t\r\n")
+	if len(trimmed) == len(rest) || trimmed == "" {
+		return "", "", false
+	}
+	quote := trimmed[0]
+	if quote != '"' && quote != '\'' {
+		return "", "", false
+	}
+	closing := strings.IndexByte(trimmed[1:], quote)
+	if closing < 0 {
+		return "", "", false
+	}
+	return trimmed[2+closing:], trimmed[1 : 1+closing], true
 }
 
 // procInstAttributes returns every value a processing instruction gives for
@@ -1113,6 +1220,9 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 		element.Attr = container.inspectODFLinks(part, scope, element)
 	}
 	office := container != nil && container.links != nil
+	epubContent := container != nil && container.ext == extensionEPUB &&
+		!container.epubPackages[part] && part != "META-INF/container.xml"
+	svgAnchorPassive := epubContent && epubSVGAnchorAllowsPassiveLink(element)
 	for _, attribute := range element.Attr {
 		value := strings.TrimSpace(attribute.Value)
 		switch name := strings.ToLower(attribute.Name.Local); {
@@ -1135,12 +1245,19 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 					return xmlScope{}, true, nil
 				}
 			}
+		case name == "ping":
+			for candidate := range strings.FieldsSeq(value) {
+				if isExternalXMLURI(candidate, scope.url, scope.home) {
+					return xmlScope{}, true, nil
+				}
+			}
 		case office && threadedCommentURL(element.Name, attribute.Name):
 			// Excel stores this click target directly. Non-web targets need the
 			// same explicit approval as external hyperlink relationships.
 			if !formatdetect.OfficeHyperlinkTarget(value) {
 				container.links[officeLinkID{part: part}] = officeLink{external: true, review: true}
 			}
+		case epubContent && epubPassiveLink(element, attribute, value, svgAnchorPassive):
 		case nonLocatorXMLAttribute(attribute), office && officeMetadata(part, scope.sheetData, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
@@ -1164,6 +1281,40 @@ type xmlScope struct {
 // names nothing inside the archive, and clears the directory.
 func resolveArchiveDir(home, base string) string {
 	return formatdetect.ResolveArchiveDir(home, base)
+}
+
+// epubSVGAnchorAllowsPassiveLink reports whether an SVG <a> element lacks any
+// xlink:actuate attribute that triggers outside an explicit user click.
+func epubSVGAnchorAllowsPassiveLink(element xml.StartElement) bool {
+	if element.Name != (xml.Name{Space: "http://www.w3.org/2000/svg", Local: "a"}) {
+		return false
+	}
+	const xlink = "http://www.w3.org/1999/xlink"
+	for _, attr := range element.Attr {
+		if attr.Name == (xml.Name{Space: xlink, Local: "actuate"}) && attr.Value != "onRequest" {
+			return false
+		}
+	}
+	return true
+}
+
+// epubPassiveLink reports whether an attribute on an EPUB markup element is a
+// clickable web or email hyperlink that does not load an external resource.
+func epubPassiveLink(element xml.StartElement, attribute xml.Attr, value string, svgAnchorPassive bool) bool {
+	switch element.Name.Space {
+	case "http://www.w3.org/1999/xhtml":
+		if (element.Name.Local != "a" && element.Name.Local != "area") || attribute.Name != (xml.Name{Local: "href"}) {
+			return false
+		}
+	case "http://www.w3.org/2000/svg":
+		const xlink = "http://www.w3.org/1999/xlink"
+		if !svgAnchorPassive || (attribute.Name != (xml.Name{Local: "href"}) && attribute.Name != (xml.Name{Space: xlink, Local: "href"})) {
+			return false
+		}
+	default:
+		return false
+	}
+	return formatdetect.OfficeHyperlinkTarget(value)
 }
 
 // nonLocatorXMLAttribute reports attributes whose values name a vocabulary
@@ -1201,11 +1352,14 @@ func nonLocatorXMLAttribute(attribute xml.Attr) bool {
 // forward pass, and without it a base of "../../" moved where a renderer
 // resolved while containment was still measured from the entry's own directory,
 // so a later reference could spend the difference and leave the container.
-func documentBaseOrigin(data []byte, home string) string {
+func documentBaseOrigin(data []byte, home string, allowHTMLEntities bool) string {
 	if home == "" {
 		return home
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(data))
+	if allowHTMLEntities {
+		decoder.Entity = xml.HTMLEntity
+	}
 	for {
 		token, err := decoder.Token()
 		if err != nil {
